@@ -1,5 +1,5 @@
-// Package jsonkey AWS 시크릿/파라미터 값에서 점(.)으로 구분된 경로의 값을 꺼낸다.
-// Secrets Manager 와 Parameter Store 가 같은 규칙을 쓴다.
+// Package jsonkey 외부 시크릿/파라미터 값에서 점(.)으로 구분된 경로의 값을 꺼낸다.
+// AWS Secrets Manager 와 Parameter Store 가 같은 규칙을 쓴다.
 package jsonkey
 
 import (

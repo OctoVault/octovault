@@ -28,7 +28,7 @@ import (
 
 	awsps "github.com/octovault/octovault/internal/aws/parameter_store"
 	awssm "github.com/octovault/octovault/internal/aws/secret_manager"
-	"github.com/octovault/octovault/internal/aws/ttlcache"
+	"github.com/octovault/octovault/internal/extsrc/ttlcache"
 	"github.com/octovault/octovault/internal/github"
 
 	corev1 "k8s.io/api/core/v1"
@@ -342,7 +342,7 @@ func main() {
 	AwsSMTtl := controller.ParseDurationOr(os.Getenv("AWS_SM_TTL"), time.Minute)
 	AwsPSTtl := controller.ParseDurationOr(os.Getenv("AWS_PS_TTL"), time.Minute)
 	// 서로 다른 AWS 참조(Parameter Store 는 복호화 여부별로 따로) 수가 이보다 많으면 캐시가 계속
-	// 밀려나 적중률이 떨어진다. octovault_aws_cache_evictions_total 이 늘면 올린다.
+	// 밀려나 적중률이 떨어진다. octovault_external_cache_evictions_total 이 늘면 올린다.
 	awsCacheMax, ok := positiveIntEnv("AWS_CACHE_MAX_ENTRIES", ttlcache.DefaultMaxEntries)
 	if !ok {
 

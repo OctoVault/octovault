@@ -15,7 +15,10 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	sm "github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 
-	"github.com/octovault/octovault/internal/aws/ttlcache"
+	dto "github.com/prometheus/client_model/go"
+
+	"github.com/octovault/octovault/internal/extsrc"
+	ovmetrics "github.com/octovault/octovault/internal/metrics"
 )
 
 // ---- 테스트용 HTTP 클라이언트 ----
@@ -98,8 +101,8 @@ func httpResponse(status int, headers map[string]string, body any) *http.Respons
 	return resp
 }
 
-// 테스트용 Provider 생성 (실제 AWS 통신 없음)
-func newTestProvider(t *testing.T, fh *fakeHTTPClient, ttl time.Duration) *Provider {
+// 테스트용 Provider 생성 (실제 AWS 통신 없음). 캐시는 New 와 같은 newProvider 로 만든다.
+func newTestProvider(t *testing.T, fh *fakeHTTPClient, cache CacheOptions) *Provider {
 	t.Helper()
 
 	cfg := aws.Config{
@@ -112,11 +115,7 @@ func newTestProvider(t *testing.T, fh *fakeHTTPClient, ttl time.Duration) *Provi
 		BaseEndpoint: aws.String("https://example.com"),
 	}
 
-	p := &Provider{
-		client: sm.NewFromConfig(cfg),
-		cache:  ttlcache.New[cacheEntry](ttl),
-	}
-	return p
+	return newProvider(sm.NewFromConfig(cfg), cache)
 }
 
 // ---- 테스트들 ----
@@ -135,7 +134,7 @@ func TestGetSecret_String_CacheAndMeta(t *testing.T) {
 			},
 		},
 	}
-	p := newTestProvider(t, fh, time.Minute)
+	p := newTestProvider(t, fh, CacheOptions{TTL: time.Minute})
 
 	// 첫 호출: 네트워크(가짜) 사용
 	val, meta, err := p.GetSecret(context.Background(), "my/secret")
@@ -177,7 +176,7 @@ func TestGetSecret_Binary(t *testing.T) {
 			},
 		},
 	}
-	p := newTestProvider(t, fh, time.Minute)
+	p := newTestProvider(t, fh, CacheOptions{TTL: time.Minute})
 
 	val, meta, err := p.GetSecret(context.Background(), "bin/secret")
 	if err != nil {
@@ -203,7 +202,7 @@ func TestGetSecret_NotFound(t *testing.T) {
 			})
 		},
 	}
-	p := newTestProvider(t, fh, time.Minute)
+	p := newTestProvider(t, fh, CacheOptions{TTL: time.Minute})
 
 	_, _, err := p.GetSecret(context.Background(), "no/such/secret")
 	if err == nil || !contains(err.Error(), "not found") {
@@ -221,7 +220,7 @@ func TestGetSecret_GenericServerError(t *testing.T) {
 			},
 		},
 	}
-	p := newTestProvider(t, fh, time.Minute)
+	p := newTestProvider(t, fh, CacheOptions{TTL: time.Minute})
 
 	_, _, err := p.GetSecret(context.Background(), "oops")
 	if err == nil || !contains(err.Error(), "get secret value") {
@@ -284,7 +283,7 @@ func TestCacheExpiry(t *testing.T) {
 			},
 		},
 	}
-	p := newTestProvider(t, fh, 30*time.Millisecond)
+	p := newTestProvider(t, fh, CacheOptions{TTL: 30 * time.Millisecond})
 
 	// 1회 호출 → 네트워크
 	if _, _, err := p.GetSecret(context.Background(), "ttl/secret"); err != nil {
@@ -305,6 +304,55 @@ func TestCacheExpiry(t *testing.T) {
 	}
 	if calls := atomic.LoadInt32(&fh.calls); calls != 2 {
 		t.Fatalf("expected 2 http calls after expiry, got %d", calls)
+	}
+}
+
+// MaxEntries 를 넘으면 밀려나고, 그 수가 새 지표와 이전 AWS 지표에 모두 나가야 한다.
+func TestCacheSizeIsConfigurableAndEvictionsAreCounted(t *testing.T) {
+
+	fh := &fakeHTTPClient{
+		defaultHandler: func(secretID string) *http.Response {
+			return httpResponse(200, nil, map[string]any{
+				"Name":         secretID,
+				"SecretString": "v",
+				"VersionId":    "v-1",
+			})
+		},
+	}
+	p := newTestProvider(t, fh, CacheOptions{TTL: time.Minute, MaxEntries: 2})
+
+	value := func(c interface{ Write(*dto.Metric) error }) float64 {
+
+		var m dto.Metric
+		if err := c.Write(&m); err != nil {
+
+			t.Fatalf("write metric: %v", err)
+		}
+
+		return m.GetCounter().GetValue()
+	}
+	external := ovmetrics.ExternalCacheEvictionsTotal.WithLabelValues(extsrc.ProviderAwsSecretsManager)
+	legacy := ovmetrics.AWSCacheEvictionsTotal.WithLabelValues(extsrc.ProviderAwsSecretsManager)
+	beforeExternal, beforeLegacy := value(external), value(legacy)
+
+	for _, name := range []string{"a", "b", "c", "d"} {
+		if _, _, err := p.GetSecret(context.Background(), name); err != nil {
+
+			t.Fatalf("GetSecret(%s) failed: %v", name, err)
+		}
+	}
+
+	if got := p.cache.Len(); got != 2 {
+
+		t.Fatalf("cache len got %d want 2", got)
+	}
+	if got := value(external) - beforeExternal; got != 2 {
+
+		t.Fatalf("external evictions +%v, want +2", got)
+	}
+	if got := value(legacy) - beforeLegacy; got != 2 {
+
+		t.Fatalf("legacy evictions +%v, want +2", got)
 	}
 }
 

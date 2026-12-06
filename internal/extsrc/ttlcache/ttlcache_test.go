@@ -266,7 +266,7 @@ func TestCache_LoadPanicBecomesError(t *testing.T) {
 	_, err := c.Get(context.Background(), "k", func(context.Context) (string, error) {
 		panic("boom")
 	})
-	require.ErrorContains(t, err, "aws lookup panicked: boom")
+	require.ErrorContains(t, err, "lookup panicked: boom")
 	require.Equal(t, 0, c.Len())
 }
 
@@ -321,5 +321,5 @@ func TestCache_EvictHookPanicBecomesError(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = c.Get(ctx, "b", func(context.Context) (int, error) { return 2, nil })
-	require.ErrorContains(t, err, "aws lookup panicked: hook boom")
+	require.ErrorContains(t, err, "lookup panicked: hook boom")
 }

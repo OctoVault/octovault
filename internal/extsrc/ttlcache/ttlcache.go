@@ -1,6 +1,6 @@
-// Package ttlcache AWS 조회 결과를 위한 크기 제한 TTL 캐시.
+// Package ttlcache 외부 시크릿 소스(AWS, NCP 등) 조회 결과를 위한 크기 제한 TTL 캐시.
 //
-// 같은 키를 동시에 조회하면 AWS 호출은 한 번만 나간다(singleflight). 여러 OctoVault 가
+// 같은 키를 동시에 조회하면 외부 호출은 한 번만 나간다(singleflight). 여러 OctoVault 가
 // 같은 시크릿을 참조할 때 TTL 만료 직후 요청이 몰려 throttling 되는 것을 막는다.
 package ttlcache
 
@@ -117,7 +117,7 @@ func (c *Cache[V]) Get(ctx context.Context, key string, load func(context.Contex
 		defer func() {
 			if r := recover(); r != nil {
 
-				err = fmt.Errorf("aws lookup panicked: %v", r)
+				err = fmt.Errorf("lookup panicked: %v", r)
 			}
 		}()
 
@@ -195,7 +195,7 @@ func (c *Cache[V]) lookup(key string) (V, bool) {
 }
 
 // dropIfUnchanged 읽어 온 만료 항목이 그대로 있을 때만 지운다. 확인한 뒤 singleflight 로 새 값이
-// 들어왔다면(만료 시각이 다르다) 그 값은 남긴다. 그렇지 않으면 방금 채운 값을 지워 AWS 호출이
+// 들어왔다면(만료 시각이 다르다) 그 값은 남긴다. 그렇지 않으면 방금 채운 값을 지워 외부 호출이
 // 다시 몰린다.
 func (c *Cache[V]) dropIfUnchanged(key string, seen entry[V]) {
 	c.entries.DropIf(key, func(cur entry[V]) bool {

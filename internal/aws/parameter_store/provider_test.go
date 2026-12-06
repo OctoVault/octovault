@@ -12,8 +12,10 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 
+	"github.com/octovault/octovault/internal/extsrc"
 	ovmetrics "github.com/octovault/octovault/internal/metrics"
 
 	"github.com/stretchr/testify/require"
@@ -319,14 +321,16 @@ func TestProvider_CacheSizeIsConfigurableAndEvictionsAreCounted(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	counter := ovmetrics.AWSCacheEvictionsTotal.WithLabelValues("AwsParameterStore")
-	value := func() float64 {
+	value := func(c prometheus.Counter) float64 {
+
 		var m dto.Metric
-		require.NoError(t, counter.Write(&m))
+		require.NoError(t, c.Write(&m))
 
 		return m.GetCounter().GetValue()
 	}
-	before := value()
+	external := ovmetrics.ExternalCacheEvictionsTotal.WithLabelValues(extsrc.ProviderAwsParameterStore)
+	legacy := ovmetrics.AWSCacheEvictionsTotal.WithLabelValues(extsrc.ProviderAwsParameterStore)
+	beforeExternal, beforeLegacy := value(external), value(legacy)
 
 	for _, name := range []string{"/a", "/b", "/c", "/d"} {
 		_, _, err := p.GetParameter(context.Background(), name, false)
@@ -334,5 +338,7 @@ func TestProvider_CacheSizeIsConfigurableAndEvictionsAreCounted(t *testing.T) {
 	}
 
 	require.Equal(t, 2, p.cache.Len())
-	require.Equal(t, before+2, value())
+	require.Equal(t, beforeExternal+2, value(external))
+	// 이전 지표도 같은 수만큼 늘어야 기존 대시보드가 깨지지 않는다.
+	require.Equal(t, beforeLegacy+2, value(legacy))
 }

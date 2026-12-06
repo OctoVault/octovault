@@ -6,8 +6,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/octovault/octovault/internal/aws/jsonkey"
-	"github.com/octovault/octovault/internal/aws/ttlcache"
+	"github.com/octovault/octovault/internal/extsrc"
+	"github.com/octovault/octovault/internal/extsrc/jsonkey"
+	"github.com/octovault/octovault/internal/extsrc/ttlcache"
 	ovmetrics "github.com/octovault/octovault/internal/metrics"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -61,6 +62,13 @@ func New(ctx context.Context, region string, cache CacheOptions, optFns ...func(
 		return nil, fmt.Errorf("load aws config: %w", err)
 	}
 
+	return newProvider(sm.NewFromConfig(cfg), cache), nil
+}
+
+// newProvider client 와 캐시 설정으로 Provider 를 만든다. 캐시(크기 한도, eviction 지표)는
+// 여기서만 구성하므로 테스트도 같은 경로를 탄다.
+func newProvider(client *sm.Client, cache CacheOptions) *Provider {
+
 	ttl := cache.TTL
 	if ttl <= 0 {
 
@@ -68,13 +76,11 @@ func New(ctx context.Context, region string, cache CacheOptions, optFns ...func(
 	}
 
 	return &Provider{
-		client: sm.NewFromConfig(cfg),
+		client: client,
 		cache: ttlcache.New(ttl,
 			ttlcache.WithMaxEntries[cacheEntry](cache.MaxEntries),
-			ttlcache.WithEvictHook[cacheEntry](func(n int) {
-				ovmetrics.AWSCacheEvictionsTotal.WithLabelValues("AwsSecretsManager").Add(float64(n))
-			})),
-	}, nil
+			ttlcache.WithEvictHook[cacheEntry](ovmetrics.CacheEvictHook(extsrc.ProviderAwsSecretsManager))),
+	}
 }
 
 func (p *Provider) GetSecret(ctx context.Context, name string) ([]byte, Meta, error) {

@@ -391,7 +391,7 @@ kubectl apply -f config/crd/bases/      # CRDs
 | `AWS_REGION`             | Region override for AWS SM (empty → SDK default/IRSA)         | *(auto)*                 |
 | `AWS_SM_TTL`             | AWS SM cache TTL (Go duration)                                | `1m`                     |
 | `AWS_PS_TTL`             | AWS Parameter Store cache TTL (Go duration)                   | `1m`                     |
-| `AWS_CACHE_MAX_ENTRIES`  | Entries per AWS lookup cache (one per provider). Each distinct secret/parameter is one entry; Parameter Store counts each `withDecryption` setting separately. Raise it if `octovault_aws_cache_evictions_total` keeps growing. Capped at 100000; an invalid value is logged and the default is used. | `1024` |
+| `AWS_CACHE_MAX_ENTRIES`  | Entries per AWS lookup cache (one per provider). Each distinct secret/parameter is one entry; Parameter Store counts each `withDecryption` setting separately. Raise it if `octovault_external_cache_evictions_total` keeps growing. Capped at 100000; an invalid value is logged and the default is used. | `1024` |
 
 ---
 
@@ -508,6 +508,16 @@ A healthy deployment shows `conditional_hits_total` growing at roughly the same 
 `requests_total`, and `rate_limit_remaining` staying flat. Alert on
 `octovault_github_rate_limit_remaining` dropping toward zero, or on any increase in
 `octovault_github_rate_limited_total`.
+
+### External source cache metrics
+
+| Metric | Type | Meaning |
+|---|---|---|
+| `octovault_external_cache_evictions_total{provider}` | counter | Entries evicted from an external source lookup cache because it was full. `provider` is `AwsSecretsManager` or `AwsParameterStore` |
+| `octovault_aws_cache_evictions_total{provider}` | counter | **Deprecated.** Same values for the AWS providers, kept for existing dashboards and alerts. Use `octovault_external_cache_evictions_total` |
+
+A steadily growing `octovault_external_cache_evictions_total` means more distinct references than
+`AWS_CACHE_MAX_ENTRIES` allows, so lookups keep missing the cache. Raise the limit.
 
 ---
 

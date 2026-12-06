@@ -33,6 +33,7 @@ import (
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 	awsps "github.com/octovault/octovault/internal/aws/parameter_store"
 	awssm "github.com/octovault/octovault/internal/aws/secret_manager"
+	"github.com/octovault/octovault/internal/extsrc"
 	ghclient "github.com/octovault/octovault/internal/github"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -676,7 +677,7 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 				bytes[k] = val
 
 				extRefs = append(extRefs, octovaultv1alpha1.ExternalRefStatus{
-					Provider:  "AwsSecretsManager",
+					Provider:  extsrc.ProviderAwsSecretsManager,
 					Name:      name,
 					VersionID: meta.VersionID,
 					// 순서가 바뀌어도 같은 상태로 보도록 정렬한다(AWS 가 순서를 보장하지 않는다).
@@ -727,7 +728,7 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 				bytes[k] = pv
 
 				extRefs = append(extRefs, octovaultv1alpha1.ExternalRefStatus{
-					Provider:  "AwsParameterStore",
+					Provider:  extsrc.ProviderAwsParameterStore,
 					Name:      paramName,
 					VersionID: strconv.FormatInt(psMeta.Version, 10),
 					Key:       k,
