@@ -1,0 +1,135 @@
+package ncpsm
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+)
+
+// API Gateway 공통 오류 코드. 요청이 Secret Manager 서비스까지 가지 못했다는 뜻이다.
+// 인증 실패(200)와 권한 없음(210)은 둘 다 HTTP 401 로 온다.
+const (
+	gatewayAuthFailed       = "200"
+	gatewayPermissionDenied = "210"
+	gatewayNotFound         = "300"
+)
+
+// Secret Manager 서비스 오류 코드.
+const (
+	servicePermissionDenied = "501000"
+	serviceNotFound         = "501001"
+	serviceForbidden        = "501006"
+)
+
+// maxMessageLen 서버가 준 message 를 에러에 넣을 때의 최대 길이.
+const maxMessageLen = 200
+
+// APIError Secret Manager 가 200 이 아닌 응답을 줬다. Hint 는 운영자가 먼저 확인할 것.
+type APIError struct {
+	SecretID   string
+	HTTPStatus int
+	Code       string
+	Message    string
+	Hint       string
+}
+
+func (e *APIError) Error() string {
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "ncp sm: secret %q: HTTP %d", e.SecretID, e.HTTPStatus)
+	if e.Code != "" {
+
+		fmt.Fprintf(&b, " errorCode=%s", e.Code)
+	}
+	if e.Message != "" {
+
+		fmt.Fprintf(&b, " (%s)", e.Message)
+	}
+	if e.Hint != "" {
+
+		b.WriteString(": " + e.Hint)
+	}
+
+	return b.String()
+}
+
+// AuthenticationFailed 게이트웨이가 키나 서명을 거절했다. 키를 새로 받아야 할 수 있다. 권한 없음(210,
+// 501000, 501006)은 키를 바꿔도 같으므로 여기에 들지 않는다.
+func (e *APIError) AuthenticationFailed() bool {
+	if isPermissionCode(e.Code) {
+
+		return false
+	}
+
+	return e.Code == gatewayAuthFailed || e.HTTPStatus == http.StatusUnauthorized
+}
+
+func isPermissionCode(code string) bool {
+	return code == gatewayPermissionDenied || code == servicePermissionDenied || code == serviceForbidden
+}
+
+// Temporary 다시 시도하면 될 수 있는 오류(throttling, 서버 오류).
+func (e *APIError) Temporary() bool {
+	return e.HTTPStatus == http.StatusTooManyRequests || e.HTTPStatus >= 500
+}
+
+type errorBody struct {
+	Error struct {
+		ErrorCode string `json:"errorCode"`
+		Message   string `json:"message"`
+	} `json:"error"`
+}
+
+// newAPIError 오류 응답에서는 error.errorCode 와 error.message 만 꺼낸다. 본문을 통째로 넣지 않는다.
+func newAPIError(id string, status int, body []byte) *APIError {
+
+	e := &APIError{SecretID: id, HTTPStatus: status}
+
+	var eb errorBody
+	if json.Unmarshal(body, &eb) == nil {
+
+		e.Code = strings.TrimSpace(eb.Error.ErrorCode)
+		e.Message = truncate(strings.TrimSpace(eb.Error.Message), maxMessageLen)
+	}
+	e.Hint = hint(status, e.Code)
+
+	return e
+}
+
+// hint 권한 코드를 상태 코드보다 먼저 본다. 게이트웨이 210 과 서비스 501000 도 HTTP 401 로 오므로
+// 상태 코드만 보면 인증 실패로 잘못 안내하게 된다.
+func hint(status int, code string) string {
+	switch {
+	case isPermissionCode(code):
+		return "permission denied; the key needs View/getSecretValue, View/getSecretDetail and View/getSecretList"
+	case code == gatewayAuthFailed || status == http.StatusUnauthorized:
+		return "authentication failed; check the access key and secret key, and that the controller clock is within 5 minutes of NCP"
+	case status == http.StatusForbidden:
+		return "permission denied; the key needs View/getSecretValue, View/getSecretDetail and View/getSecretList"
+	case code == serviceNotFound:
+		return "secret not found at this endpoint; a secret is only visible at the endpoint that matches its KMS key isolation type"
+	case code == gatewayNotFound:
+		return "the endpoint has no such API path; check the configured endpoint"
+	case status == http.StatusBadRequest:
+		return "bad request; a secret whose KMS key isolation type does not match the endpoint returns 400"
+	case status == http.StatusTooManyRequests || status >= 500:
+		return "temporary error; will retry on the next poll"
+	case status >= 300 && status < 400:
+		return "unexpected redirect; redirects are not followed because they would resend the signed headers"
+	}
+
+	return ""
+}
+
+// truncate 최대 n 개 문자(rune). 멀티바이트 문자를 중간에 자르지 않는다.
+func truncate(s string, n int) string {
+
+	r := []rune(s)
+	if len(r) <= n {
+
+		return s
+	}
+
+	return string(r[:n]) + "..."
+}

@@ -10,4 +10,7 @@ const (
 
 	// ProviderAwsParameterStore AWS Systems Manager Parameter Store.
 	ProviderAwsParameterStore = "AwsParameterStore"
+
+	// ProviderNcpSecretManager Naver Cloud Platform Secret Manager.
+	ProviderNcpSecretManager = "NcpSecretManager"
 )
