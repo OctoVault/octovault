@@ -680,6 +680,13 @@ type appliedOutput struct {
 
 func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1alpha1.OctoVault, doc valuesDoc, poll time.Duration, resolvedType, rev, targetNS string) (appliedOutput, ctrl.Result, error) {
 
+	// 키 검증은 값을 풀기 전에 한다. 외부 소스를 조회한 뒤에 실패하면 조회가 헛일이 된다.
+	if f := validateDataKeys(doc.Spec.Data); f != nil {
+
+		r.updateStatusIfChanged(ctx, ov, fail(ov.Status, f.reason, f.message))
+		return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
+	}
+
 	var appliedHash string
 	var targetUID types.UID
 	var extRefs []octovaultv1alpha1.ExternalRefStatus
@@ -689,11 +696,6 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 		for _, it := range doc.Spec.Data {
 
 			k := strings.TrimSpace(it.Key)
-			if k == "" {
-
-				r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "InvalidData", "data.key must be non-empty"))
-				return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
-			}
 
 			v, f := resolveConfigMapItem(k, it)
 			if f != nil {
@@ -732,11 +734,6 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 		for _, it := range doc.Spec.Data {
 
 			k := strings.TrimSpace(it.Key)
-			if k == "" {
-
-				r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "InvalidData", "data.key must be non-empty"))
-				return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
-			}
 
 			val, ref, f := r.resolveSecretItem(ctx, k, it)
 			if f != nil {
