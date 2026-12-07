@@ -66,7 +66,7 @@ capabilities:
 {{- end }}
 
 {{/*
-octovault.intEnv renders an integer setting as a quoted env value.
+octovault.intEnv renders an integer setting as an env value (a string; octovault.env quotes it).
 Numbers go through int64, so an unquoted large number does not render as 2e+06.
 Strings are passed through untouched, so an invalid value reaches the controller as written
 and is reported there, instead of being turned into "0". Other values (1.5, true) fail rendering
@@ -74,9 +74,9 @@ instead of silently becoming 1 or 0. Call it through octovault.intEnvFrom, which
 */}}
 {{- define "octovault.intEnv" -}}
 {{- if kindIs "string" . -}}
-{{- quote . -}}
+{{- . -}}
 {{- else if or (kindIs "int" .) (kindIs "int64" .) (and (kindIs "float64" .) (eq (float64 .) (float64 (int64 .)))) -}}
-{{- int64 . | quote -}}
+{{- int64 . -}}
 {{- else -}}
 {{- fail (printf "integer setting has a non-integer value %v (%s); use a whole number" . (kindOf .)) -}}
 {{- end -}}
@@ -124,9 +124,11 @@ use (include "octovault.ncp" .) | fromYaml with "with". A missing ncp block (hel
 release that predates it) counts as disabled. The flags come out as real bools. Settings that cannot work fail
 rendering here instead of making the controller exit at startup:
   - not exactly one credential source;
-  - NCP settings also given through extraEnv, or a volume named ncp-keys in extraVolumes/extraVolumeMounts: the
-    same setting from two places renders duplicates, and an NCLOUD_* key in extraEnv would make the controller
-    pick static keys over the source chosen here.
+  - an extraEnv key that decides the credential source: an NCLOUD_* key would make the controller pick static
+    keys over the source chosen here (or conflict with the key files), and NCP_USE_SERVER_ROLE would let it fall
+    back to the Server Role when Pod Identity is not injected. Other NCP_* keys in extraEnv simply override the
+    chart's value, like any other extraEnv entry (see octovault.env);
+  - a volume named ncp-keys in extraVolumes/extraVolumeMounts, which would clash with the key Secret volume.
 */}}
 {{- define "octovault.ncp" -}}
 {{- $ncp := deepCopy (.Values.controller.ncp | default dict) -}}
@@ -143,8 +145,8 @@ rendering here instead of making the controller exit at startup:
 {{- fail "controller.ncp.enabled needs exactly one credential source: credentials.existingSecret, podIdentity or useServerRole" -}}
 {{- end -}}
 {{- range $.Values.controller.extraEnv -}}
-{{- if or (hasPrefix "NCP_" .name) (hasPrefix "NCLOUD_" .name) -}}
-{{- fail (printf "controller.extraEnv sets %s while controller.ncp.enabled is true; configure NCP only through controller.ncp" .name) -}}
+{{- if or (hasPrefix "NCLOUD_" .name) (eq .name "NCP_USE_SERVER_ROLE") -}}
+{{- fail (printf "controller.extraEnv sets %s while controller.ncp.enabled is true; choose the NCP credential source only through controller.ncp" .name) -}}
 {{- end -}}
 {{- end -}}
 {{- range concat ($.Values.controller.extraVolumes | default list) ($.Values.controller.extraVolumeMounts | default list) -}}
@@ -179,4 +181,66 @@ NKS limits namespace + ServiceAccount name to 38 characters; a longer pair would
 true
 {{- end -}}
 {{- end -}}
+{{- end }}
+
+{{/*
+octovault.envValue a value as an env string: nothing for a missing value, else its string form (false -> "false").
+*/}}
+{{- define "octovault.envValue" -}}
+{{- if not (kindIs "invalid" .) }}{{ toString . }}{{ end -}}
+{{- end }}
+
+{{/*
+octovault.env renders the manager container's env as a YAML list, built as one ordered map keyed by name:
+first the chart-managed variables (controller.env, controller.ncp), then controller.extraEnv in its order.
+Setting a name that is already in the map replaces that entry and moves it to the new position, so every name
+is rendered exactly once and extraEnv wins over the chart (name/value or name/valueFrom). Keeping extraEnv in
+its own order after the chart's variables keeps $(VAR) references between them working.
+A missing controller.env key (helm upgrade --reuse-values from a release that predates it) renders the chart
+default for integer settings and "" for the others, as before.
+*/}}
+{{- define "octovault.env" -}}
+{{- $env := .Values.controller.env | default dict -}}
+{{- $vars := list
+  (dict "name" "MAX_WORKERS" "value" (include "octovault.intEnvFrom" (list $env "MAX_WORKERS" 1)))
+-}}
+{{- range list "GIT_CRED_TTL" "GIT_API_URL" "GIT_REF" "GIT_REVISION_FROM_COMMIT" "GIT_SCHEMA_FILE" "AWS_REGION" "AWS_SM_TTL" "AWS_PS_TTL" -}}
+{{- $vars = append $vars (dict "name" . "value" (include "octovault.envValue" (index $env .))) -}}
+{{- end -}}
+{{- $vars = append $vars (dict "name" "AWS_CACHE_MAX_ENTRIES" "value" (include "octovault.intEnvFrom" (list $env "AWS_CACHE_MAX_ENTRIES" 1024))) -}}
+{{- /* NCP off: no NCP variable at all (the controller's default is off too). */ -}}
+{{- with (include "octovault.ncp" .) | fromYaml -}}
+{{- $vars = append $vars (dict "name" "NCP_SM_ENABLED" "value" "true") -}}
+{{- $vars = append $vars (dict "name" "NCP_SM_TTL" "value" (include "octovault.envValue" (.ttl | default "1m"))) -}}
+{{- $vars = append $vars (dict "name" "NCP_CACHE_MAX_ENTRIES" "value" (include "octovault.intEnvFrom" (list . "cacheMaxEntries" 1024))) -}}
+{{- if .useServerRole -}}
+{{- $vars = append $vars (dict "name" "NCP_USE_SERVER_ROLE" "value" "true") -}}
+{{- end -}}
+{{- with .credentials -}}
+{{- if .existingSecret -}}
+{{- $dir := .mountPath | default "/var/run/secrets/ncp" -}}
+{{- $vars = append $vars (dict "name" "NCLOUD_ACCESS_KEY_ID_FILE" "value" (printf "%s/%s" $dir (.accessKeyKey | default "accessKey"))) -}}
+{{- $vars = append $vars (dict "name" "NCLOUD_SECRET_KEY_FILE" "value" (printf "%s/%s" $dir (.secretKeyKey | default "secretKey"))) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- range .Values.controller.extraEnv -}}
+{{- if not (and (kindIs "map" .) .name) -}}
+{{- fail (printf "controller.extraEnv entries need a name (name/value or name/valueFrom), got %v" .) -}}
+{{- end -}}
+{{- $e := deepCopy . -}}
+{{- if hasKey $e "value" -}}
+{{- $_ := set $e "value" (include "octovault.envValue" $e.value) -}}
+{{- end -}}
+{{- $vars = append $vars $e -}}
+{{- end -}}
+{{- $out := list -}}
+{{- range $e := $vars -}}
+{{- $kept := list -}}
+{{- range $out -}}
+{{- if ne (toString .name) (toString $e.name) }}{{ $kept = append $kept . }}{{ end -}}
+{{- end -}}
+{{- $out = append $kept $e -}}
+{{- end -}}
+{{- toYaml $out -}}
 {{- end }}
