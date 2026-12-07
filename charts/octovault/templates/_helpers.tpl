@@ -37,6 +37,35 @@ Otherwise, fall back to .Chart.AppVersion.
 {{- end }}
 
 {{/*
+octovault.podSecurityContext and octovault.securityContext render the pod and container securityContext as YAML.
+The value from values.yaml is used when its key is present (Helm has already merged it with the chart defaults, so
+single fields are overridden, or removed with null). When the key is missing (helm upgrade --reuse-values from a
+release that predates the setting, or the whole block set to null) they fall back to the restricted defaults
+below, which must stay in sync with values.yaml, so an upgrade never drops the hardening.
+*/}}
+{{- define "octovault.podSecurityContext" -}}
+{{- if hasKey .Values "podSecurityContext" -}}
+{{- toYaml (.Values.podSecurityContext | default dict) -}}
+{{- else -}}
+runAsNonRoot: true
+seccompProfile:
+  type: RuntimeDefault
+{{- end -}}
+{{- end }}
+
+{{- define "octovault.securityContext" -}}
+{{- if hasKey .Values "securityContext" -}}
+{{- toYaml (.Values.securityContext | default dict) -}}
+{{- else -}}
+allowPrivilegeEscalation: false
+readOnlyRootFilesystem: true
+capabilities:
+  drop:
+    - ALL
+{{- end -}}
+{{- end }}
+
+{{/*
 octovault.intEnv renders an integer setting as a quoted env value.
 Numbers go through int64, so an unquoted large number does not render as 2e+06.
 Strings are passed through untouched, so an invalid value reaches the controller as written

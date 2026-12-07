@@ -31,6 +31,24 @@ nodeSelector: {}
 tolerations: []
 affinity: {}
 
+# Pod and container securityContext. The defaults meet the "restricted" Pod Security Standard and match
+# config/manager/manager.yaml. The image already runs as the distroless nonroot user (65532), and the controller
+# writes nothing to its filesystem (the self-signed metrics certificate is kept in memory), so the root filesystem
+# can be read-only. Helm merges what you set with these defaults: override a field by setting it, remove one by
+# setting it to null (e.g. --set securityContext.readOnlyRootFilesystem=null). A missing block (helm upgrade
+# --reuse-values from a release that predates these settings, or the whole block set to null) falls back to
+# these defaults, so an upgrade never drops the hardening.
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
 # Controller flags
 controller:
   metrics:

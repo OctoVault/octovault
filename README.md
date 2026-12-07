@@ -578,6 +578,10 @@ reset instead of continuing to poll. Status moves to `Failed` with reason `RateL
 - **AWS SM** via IRSA/web-identity. Grant `secretsmanager:GetSecretValue` for referenced secrets, plus `kms:Decrypt` on the key if a secret uses a customer-managed KMS key.
 - **NCP Secret Manager** via static keys, NKS Pod Identity or Server Role. See [NCP Secret Manager](#ncp-secret-manager) for the permissions and key rotation.
 - **AWS PS** via IRSA/web-identity. Grant `ssm:GetParameter` for referenced parameters, plus `kms:Decrypt` on the key for `SecureString` parameters encrypted with a customer-managed KMS key and read with `withDecryption: true` (the default `aws/ssm` key needs no extra grant).
+- The Helm chart runs the controller under the "restricted" Pod Security Standard by default: non-root,
+  `RuntimeDefault` seccomp, read-only root filesystem, no privilege escalation and all capabilities dropped
+  (`podSecurityContext` / `securityContext` in the chart values). Override single fields there, or remove
+  one with `null` (e.g. `--set securityContext.readOnlyRootFilesystem=null`).
 - Operator writes into the target namespace. Targets are marked with the owning `OctoVault`'s UID
   (`octovault.it/owner-uid`) plus owner labels, **not** with `ownerReferences`, so Kubernetes garbage
   collection never deletes them: deleting an `OctoVault` keeps its targets with any deletion mode, including
