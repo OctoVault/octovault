@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -47,7 +48,32 @@ func TestOctoVault_EmptyData_NoUpdateWhenUnchanged(t *testing.T) {
 				require.NoError(t, err)
 			}
 
+			// 대상이 실제로 만들어져야 nil 과 빈 맵 비교가 일어난다. 대상이 없으면 Update 0 회가 아무것도 보장하지 않는다.
+			target := targetObjectFor(typ)
+			require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: ov.Spec.TargetName, Namespace: ov.Namespace}, target))
+			assert.Equal(t, string(ov.UID), target.GetAnnotations()[AnnoOVOwnerUID])
+
 			assert.Zero(t, updates, "an unchanged empty target must not be updated")
 		})
 	}
+}
+
+// targetChanged 도 applyConfigMap 과 같은 기준으로 비교한다. nil 과 빈 맵 차이로 reconcile 하면 apply 는
+// 바뀐 것이 없다고 보므로 헛 reconcile 이다.
+func TestTargetChanged_EmptyAndNilDataAreEqual(t *testing.T) {
+
+	meta := metav1.ObjectMeta{Name: "t", Namespace: "ns"}
+	oldCM := &corev1.ConfigMap{ObjectMeta: meta, Data: map[string]string{}, BinaryData: map[string][]byte{}}
+	newCM := &corev1.ConfigMap{ObjectMeta: meta}
+
+	assert.False(t, targetChanged(oldCM, newCM))
+}
+
+func targetObjectFor(typ string) client.Object {
+	if typ == "Secret" {
+
+		return &corev1.Secret{}
+	}
+
+	return &corev1.ConfigMap{}
 }

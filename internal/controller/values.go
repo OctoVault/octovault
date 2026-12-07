@@ -9,6 +9,7 @@ import (
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 	"go.yaml.in/yaml/v3"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 // values.yaml 모델
@@ -87,7 +88,44 @@ func parseValues(valuesYAML []byte) (valuesDoc, string, *syncFailure) {
 		return doc, "", &syncFailure{reason: "InvalidType", msg: "metadata.type must be 'ConfigMap' or 'Secret'"}
 	}
 
+	if f := validateDataKeys(doc.Spec.Data); f != nil {
+
+		return doc, "", f
+	}
+
 	return doc, resolvedType, nil
+}
+
+// validateDataKeys data 항목의 키가 대상(ConfigMap/Secret)에 쓸 수 있는 키인지 본다. 키는 앞뒤 공백을 뗀
+// 값으로 본다(대상에 쓰는 키와 같은 기준).
+//   - 비어 있거나 API 서버가 받지 않는 키(공백, '/' 등)는 values.yaml 을 고치기 전까지 apply 가 같은 이유로
+//     실패한다.
+//   - 겹치는 키를 받으면 뒤 항목이 앞 항목을 조용히 덮어쓰는데, status.externalRefs 에는 둘 다 남아 실제
+//     값과 어긋난다.
+//
+// 문서 모양 검사이므로 parseValues 에서 한다. 그래서 외부 소스 조회나 다른 검사보다 먼저 실패한다.
+func validateDataKeys(items []valuesItem) *syncFailure {
+
+	firstIdx := make(map[string]int, len(items))
+	for i, it := range items {
+
+		k := strings.TrimSpace(it.Key)
+		if k == "" {
+
+			return &syncFailure{reason: "InvalidData", msg: fmt.Sprintf("data[%d].key must be non-empty", i)}
+		}
+		if errs := validation.IsConfigMapKey(k); len(errs) > 0 {
+
+			return &syncFailure{reason: "InvalidData", msg: fmt.Sprintf("data[%d].key %q is not a valid key: %s", i, k, strings.Join(errs, "; "))}
+		}
+		if j, dup := firstIdx[k]; dup {
+
+			return &syncFailure{reason: "InvalidData", msg: fmt.Sprintf("duplicate data.key %q: data[%d].key %q and data[%d].key %q", k, j, items[j].Key, i, it.Key)}
+		}
+		firstIdx[k] = i
+	}
+
+	return nil
 }
 
 // decodeValues values.yaml 을 푼다. 쓴 것과 다른 값이 조용히 동기화되지 않도록 다음은 에러다.

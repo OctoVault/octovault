@@ -383,6 +383,9 @@ func (p *Provider) lookupNames(ctx context.Context) (map[string]listedSecret, er
 	return names, err
 }
 
+// codeSuccess 성공 응답(목록, 상세, 값)의 code 값.
+const codeSuccess = "SUCCESS"
+
 type listResponse struct {
 	Code string `json:"code"`
 	Data struct {
