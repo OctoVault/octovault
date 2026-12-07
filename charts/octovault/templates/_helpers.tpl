@@ -31,9 +31,10 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 Return the image tag.
 If .Values.image.tag is set, use it.
 Otherwise, fall back to .Chart.AppVersion.
+A numeric tag (a values file reads image.tag: 20241207 as a float64) renders as written, not as 2.0241207e+07.
 */}}
 {{- define "octovault.imageTag" -}}
-{{- default .Chart.AppVersion .Values.image.tag -}}
+{{- include "octovault.envValue" (.Values.image.tag | default .Chart.AppVersion) -}}
 {{- end }}
 
 {{/*
@@ -100,28 +101,60 @@ values.yaml since the first chart version, so helm upgrade --reuse-values always
 {{- end }}
 
 {{/*
-octovault.intEnvFrom renders key from the map as an integer env value (a string; octovault.env quotes it), or
-default when the key is missing (e.g. helm upgrade --reuse-values from a release that predates the setting; a
-null in values also removes the key). values.schema.json allows only whole numbers and digit strings here.
-Numbers go through int64, so a large number does not render as 2e+06. A value that is present is passed through
-as is, so 0 or "" still reaches the controller and lets a --max-workers flag in extraArgs take over.
+octovault.intEnv renders an integer setting as an env value (a string; octovault.env quotes it).
+Numbers go through int64, so an unquoted large number does not render as 2e+06.
+Strings are passed through untouched, so an invalid value reaches the controller as written
+and is reported there, instead of being turned into "0". Other values (1.5, true) fail rendering
+instead of silently becoming 1 or 0. values.schema.json reports the same values earlier, but it can be skipped
+(helm --skip-schema-validation), so this check is the last line of defense.
+Call it through octovault.intEnvFrom, which handles a missing key.
+*/}}
+{{- define "octovault.intEnv" -}}
+{{- if kindIs "string" . -}}
+{{- . -}}
+{{- else if or (kindIs "int" .) (kindIs "int64" .) (and (kindIs "float64" .) (eq (float64 .) (float64 (int64 .)))) -}}
+{{- int64 . -}}
+{{- else -}}
+{{- fail (printf "integer setting has a non-integer value %v (%s); use a whole number" . (kindOf .)) -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+octovault.intEnvFrom renders key from the env map with octovault.intEnv, or default when the key is missing
+(e.g. helm upgrade --reuse-values from a release that predates the setting; a null in values also removes
+the key). A value that is present is passed through as is, so 0 or "" still reaches the controller and lets
+a --max-workers flag in extraArgs take over.
 Usage: include "octovault.intEnvFrom" (list .Values.controller.env "MAX_WORKERS" 1)
 */}}
 {{- define "octovault.intEnvFrom" -}}
 {{- $env := index . 0 | default dict -}}
-{{- $v := index . 2 -}}
-{{- if hasKey $env (index . 1) }}{{ $v = index $env (index . 1) }}{{ end -}}
-{{- if kindIs "string" $v }}{{ $v }}{{ else }}{{ int64 $v }}{{ end -}}
+{{- $key := index . 1 -}}
+{{- if hasKey $env $key -}}
+{{- include "octovault.intEnv" (index $env $key) -}}
+{{- else -}}
+{{- include "octovault.intEnv" (index . 2) -}}
+{{- end -}}
 {{- end }}
 
 {{/*
-octovault.bool reads a flag like the controller does: a real bool, or the string "true"/"false" in any case
-(e.g. from --set-string; values.schema.json rejects anything else). A missing value or "" is false. Go templates
-treat every non-empty string as true, so such a flag must not be tested with a bare if.
-Returns "true" or "". Usage: include "octovault.bool" .Values.x
+octovault.bool reads a flag strictly, like the controller does: a real bool, or the string "true"/"false"
+(any case, e.g. from --set-string). A missing value or "" is false. Anything else fails rendering, because Go
+templates treat every non-empty string as true, so "false" or "no" would turn the setting on, and the controller
+reads anything but "true" as off, so a typo would turn it off without a word. values.schema.json reports the same
+values earlier, but it can be skipped (helm --skip-schema-validation), so this check is the last line of defense.
+Returns "true" or "". Usage: include "octovault.bool" (list .Values.x "x")
 */}}
 {{- define "octovault.bool" -}}
-{{- if eq (lower (trim (toString .))) "true" }}true{{ end -}}
+{{- $v := index . 0 -}}
+{{- $name := index . 1 -}}
+{{- if kindIs "bool" $v -}}
+{{- if $v }}true{{ end -}}
+{{- else if kindIs "invalid" $v -}}
+{{- else if and (kindIs "string" $v) (has (lower (trim $v)) (list "true" "false" "")) -}}
+{{- if eq (lower (trim $v)) "true" }}true{{ end -}}
+{{- else -}}
+{{- fail (printf "%s must be true or false, got %v (%s)" $name $v (kindOf $v)) -}}
+{{- end -}}
 {{- end }}
 
 {{/*
@@ -139,10 +172,10 @@ rendering here instead of making the controller exit at startup:
 */}}
 {{- define "octovault.ncp" -}}
 {{- $ncp := deepCopy (.Values.controller.ncp | default dict) -}}
-{{- if include "octovault.bool" $ncp.enabled -}}
+{{- if include "octovault.bool" (list $ncp.enabled "controller.ncp.enabled") -}}
 {{- $_ := set $ncp "enabled" true -}}
-{{- $_ = set $ncp "podIdentity" (eq (include "octovault.bool" $ncp.podIdentity) "true") -}}
-{{- $_ = set $ncp "useServerRole" (eq (include "octovault.bool" $ncp.useServerRole) "true") -}}
+{{- $_ = set $ncp "podIdentity" (eq (include "octovault.bool" (list $ncp.podIdentity "controller.ncp.podIdentity")) "true") -}}
+{{- $_ = set $ncp "useServerRole" (eq (include "octovault.bool" (list $ncp.useServerRole "controller.ncp.useServerRole")) "true") -}}
 {{- $creds := $ncp.credentials | default dict -}}
 {{- $sources := 0 -}}
 {{- if $creds.existingSecret }}{{ $sources = add1 $sources }}{{ end -}}
@@ -248,6 +281,10 @@ default for integer settings and "" for the others, as before.
 -}}
 {{- range list "GIT_CRED_TTL" "GIT_API_URL" "GIT_REF" "GIT_REVISION_FROM_COMMIT" "GIT_SCHEMA_FILE" "AWS_REGION" "AWS_SM_TTL" "AWS_PS_TTL" -}}
 {{- $value := include "octovault.envValue" (index $env .) -}}
+{{- if eq . "GIT_REVISION_FROM_COMMIT" -}}
+{{- /* 컨트롤러는 "true" 외에는 모두 꺼짐으로 읽으므로, 오타("yes")가 조용히 꺼지지 않게 엄격하게 읽는다. */ -}}
+{{- $value = ternary "true" "false" (eq (include "octovault.bool" (list (index $env .) "controller.env.GIT_REVISION_FROM_COMMIT")) "true") -}}
+{{- end -}}
 {{- if or $value (ne . "GIT_SCHEMA_FILE") -}}
 {{- $vars = append $vars (dict "name" . "value" $value) -}}
 {{- end -}}

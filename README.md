@@ -293,8 +293,10 @@ helm upgrade --install --create-namespace --namespace=octovault-system \
 The chart ships a `values.schema.json`, so `helm install`, `upgrade`, `template` and `lint` reject values of the
 wrong type or range (e.g. `replicaCount: "2"`, `rbac.create: "false"` as a string, `controller.metrics.port: 0`,
 `MAX_WORKERS: four`). No key is required, so `--reuse-values` from an older release still renders the defaults
-for settings that release lacks. The NCP flags also accept `"true"`/`"false"` strings (e.g. from `--set-string`);
-other booleans must be real booleans.
+for settings that release lacks. The NCP flags and `GIT_REVISION_FROM_COMMIT` also accept `"true"`/`"false"`
+strings (e.g. from `--set-string`); other booleans must be real booleans. String settings that are often numeric
+(`image.tag`, `GIT_REF`, the TTLs) accept numbers too. The schema only reports mistakes early: the templates keep
+their own checks, so the same values still fail rendering with `--skip-schema-validation`.
 
 Common values:
 ```yaml

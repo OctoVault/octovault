@@ -8,7 +8,9 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// 사용자 값은 쓴 그대로 컨테이너에 도착해야 한다. "..." 안에 이스케이프 없이 넣으면 " 가 든 값이 YAML 을
+// 사용자 값은 쓴 그대로 컨테이너에 도착해야 한다. 템플릿의 quote 를 보는 테스트이므로, schema 가 거부하는
+// 값(enum 밖의 pullPolicy/scheme, 문자열 bool)은 schema 검증 없이 렌더링한다(renderNoSchema).
+// "..." 안에 이스케이프 없이 넣으면 " 가 든 값이 YAML 을
 // 깨거나(렌더링 실패) 구조를 바꾼다.
 
 // tricky YAML 따옴표, 이스케이프, 주석, 키-값 구분자를 모두 담은 값.
@@ -19,13 +21,12 @@ func TestUserValuesAreQuoted(t *testing.T) {
 	values := map[string]any{
 		"controller": map[string]any{
 			"env": map[string]any{
-				"GIT_CRED_TTL":             tricky,
-				"GIT_API_URL":              tricky,
-				"GIT_REF":                  tricky,
-				"GIT_REVISION_FROM_COMMIT": tricky,
-				"AWS_REGION":               tricky,
-				"AWS_SM_TTL":               tricky,
-				"AWS_PS_TTL":               tricky,
+				"GIT_CRED_TTL": tricky,
+				"GIT_API_URL":  tricky,
+				"GIT_REF":      tricky,
+				"AWS_REGION":   tricky,
+				"AWS_SM_TTL":   tricky,
+				"AWS_PS_TTL":   tricky,
 			},
 			"extraArgs": []string{"--zap-log-level=" + tricky},
 			"probes":    map[string]any{"healthz": tricky},
@@ -33,7 +34,7 @@ func TestUserValuesAreQuoted(t *testing.T) {
 		"metrics": map[string]any{"existingSecret": tricky, "certPath": tricky},
 		"image":   map[string]any{"repository": tricky, "tag": tricky, "pullPolicy": tricky},
 	}
-	d := deployment(t, values)
+	d := deploymentNoSchema(t, values)
 	c := manager(t, d)
 
 	assert.Equal(t, tricky+":"+tricky, c.Image)
@@ -43,7 +44,7 @@ func TestUserValuesAreQuoted(t *testing.T) {
 
 	env := envOf(t, c)
 	for _, name := range []string{
-		"GIT_CRED_TTL", "GIT_API_URL", "GIT_REF", "GIT_REVISION_FROM_COMMIT", "AWS_REGION", "AWS_SM_TTL", "AWS_PS_TTL",
+		"GIT_CRED_TTL", "GIT_API_URL", "GIT_REF", "AWS_REGION", "AWS_SM_TTL", "AWS_PS_TTL",
 	} {
 
 		assert.Equal(t, tricky, env[name].Value, name)
@@ -76,7 +77,7 @@ func TestNamesAreQuoted(t *testing.T) {
 // bool/숫자를 요구해 문자열을 넣을 수 없으므로 기본값으로 렌더링 결과만 확인한다.
 func TestFlagArgsAreQuoted(t *testing.T) {
 
-	c := manager(t, deployment(t, map[string]any{
+	c := manager(t, deploymentNoSchema(t, map[string]any{
 		"leaderElection": map[string]any{"enabled": tricky},
 		"controller":     map[string]any{"enableHTTP2": tricky},
 	}))
@@ -154,11 +155,12 @@ func TestExtraArgsCannotAddStructure(t *testing.T) {
 
 func TestServiceMonitorValuesAreQuoted(t *testing.T) {
 
-	out := mustRender(t, map[string]any{
+	out, err := renderNoSchema(t, map[string]any{
 		"prometheus": map[string]any{"serviceMonitor": map[string]any{
 			"enabled": true, "interval": "30s # x", "scrapeTimeout": tricky, "scheme": tricky,
 		}},
 	})
+	require.NoError(t, err, out)
 
 	var sm struct {
 		Spec struct {
