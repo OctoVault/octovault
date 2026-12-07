@@ -24,10 +24,6 @@ func (p *versionedParamProvider) GetParameter(ctx context.Context, name string, 
 	return []byte("same-value"), awsps.Meta{Version: p.version}, nil
 }
 
-func (p *versionedParamProvider) ExtractJSONKey(value []byte, jsonKey string) ([]byte, error) {
-	return value, nil
-}
-
 var singleParameterYAML = []byte(`
 metadata:
   type: Secret

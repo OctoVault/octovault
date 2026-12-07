@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -90,11 +91,8 @@ func resolveConfigMapItem(key string, it valuesItem) (string, *itemFailure) {
 	return it.Value, nil
 }
 
-// itemResolver 외부 소스 타입 하나의 값을 가져온다. 성공하면 값과 status.externalRefs 항목을 돌려준다.
-type itemResolver func(ctx context.Context, key string, it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *itemFailure)
-
 // resolveSecretItem Secret 항목 하나의 값을 정한다. Text 는 values.yaml 의 값을 그대로 쓰고, 외부 소스
-// 타입은 해당 resolver 로 가져온다. 외부 소스가 아니면 ref 는 nil 이다.
+// 타입은 resolveExternalItem 으로 가져온다. 외부 소스가 아니면 ref 는 nil 이다.
 func (r *OctoVaultReconciler) resolveSecretItem(ctx context.Context, key string, it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *itemFailure) {
 
 	if isTextType(it.Type) {
@@ -106,149 +104,194 @@ func (r *OctoVaultReconciler) resolveSecretItem(ctx context.Context, key string,
 		return []byte(it.Value), nil, nil
 	}
 
-	resolve, ncpFieldsAllowed := r.resolverFor(strings.ToLower(strings.TrimSpace(it.Type)))
-	if resolve == nil {
+	return r.resolveExternalItem(ctx, key, it)
+}
+
+// resolveExternalItem 모든 외부 소스가 같은 순서로 거치는 파이프라인:
+// 타입 찾기 → 전용 필드 확인 → 설정 확인 → name 확인 → 조회 → jsonKey 추출 → status.externalRefs 항목.
+// provider 마다 다른 것(reason, 메시지, jsonKey 규칙, 조회)은 extsrc.Spec 과 extsrc.Source 에만 있다.
+func (r *OctoVaultReconciler) resolveExternalItem(ctx context.Context, key string, it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *itemFailure) {
+
+	spec, src, ok := r.externalSources().Lookup(it.Type)
+	if !ok {
 
 		return nil, nil, &itemFailure{reason: "UnsupportedDataType", message: fmt.Sprintf("unsupported data.type %q for key %q", it.Type, key)}
 	}
-	if f := ncpOnlyField(it); f != "" && !ncpFieldsAllowed {
+	if f := ncpOnlyField(it); f != "" && !spec.StageSupported {
 
 		return nil, nil, ncpFieldNotSupported(key, f)
 	}
+	if src == nil {
 
-	return resolve(ctx, key, it)
-}
-
-// resolverFor 타입 이름(소문자)에 맞는 resolver 와, 그 타입이 NCP 전용 필드(stage)를 받는지.
-func (r *OctoVaultReconciler) resolverFor(typ string) (itemResolver, bool) {
-	switch typ {
-	case "awssecretmanager":
-		return r.resolveAwsSecretManager, false
-	case "awsparameterstore", "parameterstore", "ssm":
-		return r.resolveAwsParameterStore, false
-	case "ncpsecretmanager":
-		return r.resolveNcpSecretManager, true
-	}
-
-	return nil, false
-}
-
-func (r *OctoVaultReconciler) resolveAwsSecretManager(ctx context.Context, k string, it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *itemFailure) {
-	if r.AwsSM == nil {
-
-		return nil, nil, &itemFailure{reason: "AwsNotConfigured", message: "AwsSecretManager type requires controller to be configured with AWS provider"}
+		return nil, nil, &itemFailure{reason: spec.Reasons.NotConfigured, message: spec.NotConfiguredMessage(key)}
 	}
 
 	name := strings.TrimSpace(it.Name)
 	if name == "" {
 
-		return nil, nil, invalidData("Secret data item %q missing 'name' for AwsSecretManager", k)
+		return nil, nil, invalidData(spec.MissingNameFormat, key)
 	}
 
-	val, meta, err := r.AwsSM.GetSecret(ctx, name)
+	v, err := src.Fetch(ctx, extsrc.Ref{
+		Key:            key,
+		Name:           name,
+		Stage:          it.Stage,
+		WithDecryption: it.WithDecryption == nil || *it.WithDecryption,
+	})
+	var invalid *extsrc.InvalidRefError
+	if errors.As(err, &invalid) {
+
+		// 잘못된 입력은 조회해 봐야 결과가 같으므로 재시도할 실패가 아니라 InvalidData 다.
+		return nil, nil, invalidData("Secret data item %q: %v", key, invalid.Err)
+	}
 	if err != nil {
 
-		return nil, nil, &itemFailure{reason: "AwsSecretFetchFailed", message: fmt.Sprintf("failed to fetch from AWS secret manager %q: %v", name, err)}
+		return nil, nil, &itemFailure{reason: spec.Reasons.FetchFailed, message: fmt.Sprintf("failed to fetch from %s %q: %v", spec.FetchSubject, name, err)}
 	}
 
+	val := v.Data
 	if jk := strings.TrimSpace(it.JSONKey); jk != "" {
 
-		val, err = r.AwsSM.ExtractJSONKey(val, jk)
-		if err != nil {
+		if val, err = spec.ExtractJSONKey(val, jk); err != nil {
 
-			return nil, nil, &itemFailure{reason: "AWSSecretJSONKeyError", message: fmt.Sprintf("aws secret %q jsonKey=%q: %v", name, jk, err)}
+			return nil, nil, &itemFailure{reason: spec.Reasons.JSONKeyFailed, message: fmt.Sprintf("%s %q jsonKey=%q: %v", spec.JSONKeySubject, name, jk, err)}
 		}
 	}
 
 	return val, &octovaultv1alpha1.ExternalRefStatus{
-		Provider:  extsrc.ProviderAwsSecretsManager,
-		Name:      name,
-		VersionID: meta.VersionID,
+		Provider:      spec.Provider,
+		Name:          name,
+		VersionID:     v.VersionID,
+		VersionStages: v.VersionStages,
+		Key:           key,
+	}, nil
+}
+
+// externalSources 설정된 provider 로 만든 외부 소스 Registry. 처음 쓸 때 한 번 만든다.
+func (r *OctoVaultReconciler) externalSources() *extsrc.Registry {
+
+	r.sourcesOnce.Do(func() {
+
+		r.sources = newExternalSources(r.AwsSM, r.AwsPS, r.NcpSM)
+	})
+
+	return r.sources
+}
+
+// Spec 의 reason 과 메시지는 status 로 나가는 공개 API 다. 이전 값과 한 글자도 다르지 않아야 한다.
+var (
+	awsSecretsManagerSpec = extsrc.Spec{
+		Provider: extsrc.ProviderAwsSecretsManager,
+		Types:    []string{"AwsSecretManager"},
+		Reasons:  extsrc.Reasons{NotConfigured: "AwsNotConfigured", FetchFailed: "AwsSecretFetchFailed", JSONKeyFailed: "AWSSecretJSONKeyError"},
+		NotConfiguredMessage: func(string) string {
+			return "AwsSecretManager type requires controller to be configured with AWS provider"
+		},
+		MissingNameFormat: "Secret data item %q missing 'name' for AwsSecretManager",
+		FetchSubject:      "AWS secret manager",
+		JSONKeySubject:    "aws secret",
+	}
+
+	awsParameterStoreSpec = extsrc.Spec{
+		Provider: extsrc.ProviderAwsParameterStore,
+		Types:    []string{"AwsParameterStore", "ParameterStore", "SSM"},
+		Reasons:  extsrc.Reasons{NotConfigured: "ExternalSourceUnavailable", FetchFailed: "ExternalSourceFetchFailed", JSONKeyFailed: "ExternalJSONExtractFailed"},
+		NotConfiguredMessage: func(key string) string {
+			return fmt.Sprintf("AwsParameterStore provider unavailable for %q", key)
+		},
+		MissingNameFormat: "Secret data item %q requires .name for AwsParameterStore",
+		FetchSubject:      "AWS parameter store",
+		JSONKeySubject:    "aws parameter",
+	}
+
+	// NCP 시크릿 값은 평평한 key-value 라 "db.password" 같은 최상위 키를 먼저 찾는다(ncpsm.ExtractJSONKey).
+	ncpSecretManagerSpec = extsrc.Spec{
+		Provider:       extsrc.ProviderNcpSecretManager,
+		Types:          []string{"NcpSecretManager"},
+		StageSupported: true,
+		Extract:        ncpsm.ExtractJSONKey,
+		Reasons:        extsrc.Reasons{NotConfigured: "NcpNotConfigured", FetchFailed: "NcpSecretFetchFailed", JSONKeyFailed: "NcpSecretJSONKeyError"},
+		NotConfiguredMessage: func(string) string {
+			return "NcpSecretManager type requires the controller to be configured with NCP Secret Manager (NCP_SM_ENABLED=true and credentials)"
+		},
+		MissingNameFormat: "Secret data item %q missing 'name' (secret name or id) for NcpSecretManager",
+		FetchSubject:      "NCP secret manager",
+		JSONKeySubject:    "ncp secret",
+	}
+)
+
+// newExternalSources 지원하는 모든 외부 소스를 등록한다. nil provider 는 "설정되지 않음"으로 등록한다
+// (인터페이스에 nil 포인터를 감싸 넣지 않도록 provider 가 있을 때만 Source 를 만든다).
+func newExternalSources(sm AwsSecretsProvider, ps AwsParamProvider, ncp NcpSecretsProvider) *extsrc.Registry {
+
+	reg := extsrc.NewRegistry()
+
+	var smSrc, psSrc, ncpSrc extsrc.Source
+	if sm != nil {
+
+		smSrc = awsSecretsManagerSource(sm)
+	}
+	if ps != nil {
+
+		psSrc = awsParameterStoreSource(ps)
+	}
+	if ncp != nil {
+
+		ncpSrc = ncpSecretManagerSource(ncp)
+	}
+
+	reg.Register(awsSecretsManagerSpec, smSrc)
+	reg.Register(awsParameterStoreSpec, psSrc)
+	reg.Register(ncpSecretManagerSpec, ncpSrc)
+
+	return reg
+}
+
+func awsSecretsManagerSource(p AwsSecretsProvider) extsrc.Source {
+	return extsrc.SourceFunc(func(ctx context.Context, ref extsrc.Ref) (extsrc.Value, error) {
+
+		val, meta, err := p.GetSecret(ctx, ref.Name)
+		if err != nil {
+
+			return extsrc.Value{}, err
+		}
+
 		// 순서가 바뀌어도 같은 상태로 보도록 정렬한다(AWS 가 순서를 보장하지 않는다).
-		VersionStages: sortedCopy(meta.VersionStages),
-		Key:           k,
-	}, nil
+		return extsrc.Value{Data: val, VersionID: meta.VersionID, VersionStages: sortedCopy(meta.VersionStages)}, nil
+	})
 }
 
-func (r *OctoVaultReconciler) resolveAwsParameterStore(ctx context.Context, k string, it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *itemFailure) {
-	if r.AwsPS == nil {
+func awsParameterStoreSource(p AwsParamProvider) extsrc.Source {
+	return extsrc.SourceFunc(func(ctx context.Context, ref extsrc.Ref) (extsrc.Value, error) {
 
-		return nil, nil, &itemFailure{reason: "ExternalSourceUnavailable", message: fmt.Sprintf("AwsParameterStore provider unavailable for %q", k)}
-	}
-
-	paramName := strings.TrimSpace(it.Name)
-	if paramName == "" {
-
-		return nil, nil, invalidData("Secret data item %q requires .name for AwsParameterStore", k)
-	}
-
-	withDecryption := it.WithDecryption == nil || *it.WithDecryption
-	val, meta, err := r.AwsPS.GetParameter(ctx, paramName, withDecryption)
-	if err != nil {
-
-		return nil, nil, &itemFailure{reason: "ExternalSourceFetchFailed", message: fmt.Sprintf("failed to fetch from AWS parameter store %q: %v", paramName, err)}
-	}
-
-	if jk := strings.TrimSpace(it.JSONKey); jk != "" {
-
-		// 값이 JSON일 때 특정 키만
-		val, err = r.AwsPS.ExtractJSONKey(val, jk)
+		val, meta, err := p.GetParameter(ctx, ref.Name, ref.WithDecryption)
 		if err != nil {
 
-			return nil, nil, &itemFailure{reason: "ExternalJSONExtractFailed", message: fmt.Sprintf("aws parameter %q jsonKey=%q: %v", paramName, jk, err)}
+			return extsrc.Value{}, err
 		}
-	}
 
-	return val, &octovaultv1alpha1.ExternalRefStatus{
-		Provider:  extsrc.ProviderAwsParameterStore,
-		Name:      paramName,
-		VersionID: strconv.FormatInt(meta.Version, 10),
-		Key:       k,
-	}, nil
+		return extsrc.Value{Data: val, VersionID: strconv.FormatInt(meta.Version, 10)}, nil
+	})
 }
 
-// resolveNcpSecretManager name 은 시크릿 이름(3~15자) 또는 ID(64자 hex)다. stage 를 비우면 active.
+// ncpSecretManagerSource name 은 시크릿 이름(3~15자) 또는 ID(64자 hex)다. stage 를 비우면 active.
 // VersionID 는 시크릿이 마지막으로 바뀐 시각이다(ncpsm.Meta.VersionID). NCP 에는 값 버전 ID 가 없다.
-func (r *OctoVaultReconciler) resolveNcpSecretManager(ctx context.Context, k string, it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *itemFailure) {
-	if r.NcpSM == nil {
+func ncpSecretManagerSource(p NcpSecretsProvider) extsrc.Source {
+	return extsrc.SourceFunc(func(ctx context.Context, ref extsrc.Ref) (extsrc.Value, error) {
 
-		return nil, nil, &itemFailure{reason: "NcpNotConfigured",
-			message: "NcpSecretManager type requires the controller to be configured with NCP Secret Manager (NCP_SM_ENABLED=true and credentials)"}
-	}
-
-	secretID := strings.TrimSpace(it.Name)
-	if secretID == "" {
-
-		return nil, nil, invalidData("Secret data item %q missing 'name' (secret name or id) for NcpSecretManager", k)
-	}
-
-	// 잘못된 stage 는 조회해 봐야 결과가 같으므로 요청 전에 InvalidData 로 알린다.
-	stage, err := ncpsm.NormalizeStage(it.Stage)
-	if err != nil {
-
-		return nil, nil, invalidData("Secret data item %q: %v", k, err)
-	}
-
-	val, meta, err := r.NcpSM.GetSecret(ctx, secretID, stage)
-	if err != nil {
-
-		return nil, nil, &itemFailure{reason: "NcpSecretFetchFailed", message: fmt.Sprintf("failed to fetch from NCP secret manager %q: %v", secretID, err)}
-	}
-
-	if jk := strings.TrimSpace(it.JSONKey); jk != "" {
-
-		val, err = r.NcpSM.ExtractJSONKey(val, jk)
+		// 잘못된 stage 는 조회해 봐야 결과가 같으므로 요청 전에 거부한다.
+		stage, err := ncpsm.NormalizeStage(ref.Stage)
 		if err != nil {
 
-			return nil, nil, &itemFailure{reason: "NcpSecretJSONKeyError", message: fmt.Sprintf("ncp secret %q jsonKey=%q: %v", secretID, jk, err)}
+			return extsrc.Value{}, &extsrc.InvalidRefError{Err: err}
 		}
-	}
 
-	return val, &octovaultv1alpha1.ExternalRefStatus{
-		Provider:      extsrc.ProviderNcpSecretManager,
-		Name:          secretID,
-		VersionID:     meta.VersionID,
-		VersionStages: []string{meta.Stage},
-		Key:           k,
-	}, nil
+		val, meta, err := p.GetSecret(ctx, ref.Name, stage)
+		if err != nil {
+
+			return extsrc.Value{}, err
+		}
+
+		return extsrc.Value{Data: val, VersionID: meta.VersionID, VersionStages: []string{meta.Stage}}, nil
+	})
 }

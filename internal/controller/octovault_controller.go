@@ -28,6 +28,7 @@ import (
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 	awsps "github.com/octovault/octovault/internal/aws/parameter_store"
 	awssm "github.com/octovault/octovault/internal/aws/secret_manager"
+	"github.com/octovault/octovault/internal/extsrc"
 	ghclient "github.com/octovault/octovault/internal/github"
 	ncpsm "github.com/octovault/octovault/internal/ncp/secretmanager"
 	corev1 "k8s.io/api/core/v1"
@@ -53,19 +54,18 @@ type Validator interface {
 	Validate(valuesYAML []byte, schemaJSON []byte) error
 }
 
+// 외부 소스 provider 는 값을 가져오기만 한다. jsonKey 추출은 파이프라인(resolveExternalItem)이 provider 별
+// 규칙(extsrc.Spec.Extract)으로 한 번 한다.
 type AwsSecretsProvider interface {
 	GetSecret(ctx context.Context, name string) (value []byte, meta awssm.Meta, err error)
-	ExtractJSONKey(value []byte, jsonKey string) ([]byte, error)
 }
 
 type NcpSecretsProvider interface {
 	GetSecret(ctx context.Context, secret, stage string) (value []byte, meta ncpsm.Meta, err error)
-	ExtractJSONKey(value []byte, jsonKey string) ([]byte, error)
 }
 
 type AwsParamProvider interface {
 	GetParameter(ctx context.Context, name string, withDecryption bool) (value []byte, meta awsps.Meta, err error)
-	ExtractJSONKey(value []byte, jsonKey string) (out []byte, err error)
 }
 
 type OctoVaultReconciler struct {
@@ -80,6 +80,10 @@ type OctoVaultReconciler struct {
 	AwsSM AwsSecretsProvider
 	AwsPS AwsParamProvider
 	NcpSM NcpSecretsProvider
+
+	// sources 위 provider 로 만든 외부 소스 Registry(externalSources). 처음 쓸 때 한 번 만든다.
+	sourcesOnce sync.Once
+	sources     *extsrc.Registry
 
 	// reservedWarned UID → 이미 알린, values.yaml 에서 무시한 octovault.it 키 목록.
 	reservedWarned sync.Map

@@ -460,8 +460,6 @@ func TestNew_RejectsUnsafeEndpoints(t *testing.T) {
 
 func TestExtractJSONKey(t *testing.T) {
 
-	p := &Provider{}
-
 	cases := []struct {
 		name, value, key, want string
 	}{
@@ -472,17 +470,17 @@ func TestExtractJSONKey(t *testing.T) {
 		{"number keeps notation", `{"port":5432}`, "port", "5432"},
 	}
 	for _, tc := range cases {
-		got, err := p.ExtractJSONKey([]byte(tc.value), tc.key)
+		got, err := ExtractJSONKey([]byte(tc.value), tc.key)
 		require.NoError(t, err, tc.name)
 		require.Equal(t, tc.want, string(got), tc.name)
 	}
 
-	_, err := p.ExtractJSONKey([]byte(testSecretValue), "missing")
+	_, err := ExtractJSONKey([]byte(testSecretValue), "missing")
 	require.Error(t, err)
 
 	// 빈 jsonKey 는 최상위 "" 키와 매칭하지 않고 거부한다(다른 provider 와 같은 동작).
 	for _, k := range []string{"", "  "} {
-		_, err = p.ExtractJSONKey([]byte(`{"":"x","a":"b"}`), k)
+		_, err = ExtractJSONKey([]byte(`{"":"x","a":"b"}`), k)
 		require.ErrorContains(t, err, "jsonKey required")
 	}
 }

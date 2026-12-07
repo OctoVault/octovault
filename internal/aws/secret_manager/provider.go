@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/octovault/octovault/internal/extsrc"
-	"github.com/octovault/octovault/internal/extsrc/jsonkey"
 	"github.com/octovault/octovault/internal/extsrc/ttlcache"
 	ovmetrics "github.com/octovault/octovault/internal/metrics"
 
@@ -24,7 +23,6 @@ type Meta struct {
 
 type AWSSecretsProvider interface {
 	GetSecret(ctx context.Context, name string) (value []byte, meta Meta, err error)
-	ExtractJSONKey(value []byte, jsonKey string) (out []byte, err error)
 }
 
 type Provider struct {
@@ -139,8 +137,4 @@ func (p *Provider) fetch(ctx context.Context, name string) (cacheEntry, error) {
 	}
 
 	return cacheEntry{value: val, meta: meta}, nil
-}
-
-func (p *Provider) ExtractJSONKey(value []byte, jsonKey string) ([]byte, error) {
-	return jsonkey.Extract(value, jsonKey)
 }
