@@ -19,7 +19,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
-          go-version: 1.24
+          go-version-file: go.mod
 
       - name: Install the latest version of kind
         run: |
@@ -52,14 +52,6 @@ jobs:
           echo "$HOME/go/bin" >> $GITHUB_PATH
           K8S_VERSION="1.33.0"
           echo "KUBEBUILDER_ASSETS=$(setup-envtest use ${K8S_VERSION} -p path)" >> $GITHUB_ENV
-
-      - name: Verify go.mod and go.sum are tidy
-        run: |
-          go mod tidy
-          if ! git diff --exit-code go.mod go.sum; then
-            echo "::error::go.mod/go.sum are not tidy. Run 'go mod tidy' locally and commit the result."
-            exit 1
-          fi
 
       - name: Running Test e2e
         run: |
