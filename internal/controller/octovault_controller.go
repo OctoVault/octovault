@@ -36,6 +36,7 @@ import (
 	ghclient "github.com/octovault/octovault/internal/github"
 	ncpsm "github.com/octovault/octovault/internal/ncp/secretmanager"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
@@ -588,7 +589,44 @@ func parseValues(valuesYAML []byte) (valuesDoc, string, *syncFailure) {
 		return doc, "", &syncFailure{reason: "InvalidType", msg: "metadata.type must be 'ConfigMap' or 'Secret'"}
 	}
 
+	if f := validateDataKeys(doc.Spec.Data); f != nil {
+
+		return doc, "", f
+	}
+
 	return doc, resolvedType, nil
+}
+
+// validateDataKeys data 항목의 키가 대상(ConfigMap/Secret)에 쓸 수 있는 키인지 본다. 키는 앞뒤 공백을 뗀
+// 값으로 본다(대상에 쓰는 키와 같은 기준).
+//   - 비어 있거나 API 서버가 받지 않는 키(공백, '/' 등)는 values.yaml 을 고치기 전까지 apply 가 같은 이유로
+//     실패한다.
+//   - 겹치는 키를 받으면 뒤 항목이 앞 항목을 조용히 덮어쓰는데, status.externalRefs 에는 둘 다 남아 실제
+//     값과 어긋난다.
+//
+// 문서 모양 검사이므로 parseValues 에서 한다. 그래서 외부 소스 조회나 다른 검사보다 먼저 실패한다.
+func validateDataKeys(items []valuesItem) *syncFailure {
+
+	firstIdx := make(map[string]int, len(items))
+	for i, it := range items {
+
+		k := strings.TrimSpace(it.Key)
+		if k == "" {
+
+			return &syncFailure{reason: "InvalidData", msg: fmt.Sprintf("data[%d].key must be non-empty", i)}
+		}
+		if errs := validation.IsConfigMapKey(k); len(errs) > 0 {
+
+			return &syncFailure{reason: "InvalidData", msg: fmt.Sprintf("data[%d].key %q is not a valid key: %s", i, k, strings.Join(errs, "; "))}
+		}
+		if j, dup := firstIdx[k]; dup {
+
+			return &syncFailure{reason: "InvalidData", msg: fmt.Sprintf("duplicate data.key %q: data[%d].key %q and data[%d].key %q", k, j, items[j].Key, i, it.Key)}
+		}
+		firstIdx[k] = i
+	}
+
+	return nil
 }
 
 // decodeValues values.yaml 을 푼다. 쓴 것과 다른 값이 조용히 동기화되지 않도록 다음은 에러다.
@@ -679,13 +717,6 @@ type appliedOutput struct {
 
 func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1alpha1.OctoVault, doc valuesDoc, poll time.Duration, resolvedType, rev, targetNS string) (appliedOutput, ctrl.Result, error) {
 
-	// 키 검증은 값을 풀기 전에 한다. 외부 소스를 조회한 뒤에 실패하면 조회가 헛일이 된다.
-	if f := validateDataKeys(doc.Spec.Data); f != nil {
-
-		r.updateStatusIfChanged(ctx, ov, fail(ov.Status, f.reason, f.message))
-		return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
-	}
-
 	var appliedHash string
 	var targetUID types.UID
 	var extRefs []octovaultv1alpha1.ExternalRefStatus
@@ -756,6 +787,17 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 // 재시도해도 결과가 같은 실패는 err 없이 poll 주기로 물러난다. err 를 반환하면 RequeueAfter 가 무시되고
 // 5ms 부터 시작하는 백오프로 재시도하면서, 매번 GitHub 과 외부 소스를 다시 조회한다.
 func (r *OctoVaultReconciler) handleApplyError(ctx context.Context, ov *octovaultv1alpha1.OctoVault, kind string, err error, poll time.Duration) (ctrl.Result, error) {
+	if apierrors.IsConflict(err) {
+		if r.tolerateTargetConflict(ov) {
+
+			return ctrl.Result{RequeueAfter: StatusRetryInterval}, nil
+		}
+	} else {
+
+		// tolerateTargetConflict 는 "연속" conflict 를 센다. conflict 가 아닌 결과는 성공이든 실패든 연속을 끊는다.
+		r.targetConflicts.Delete(string(ov.UID))
+	}
+
 	// 소유하지 않은 리소스는 재시도해도 결과가 같다. 사용자가 이름을 바꾸거나
 	// 기존 리소스를 정리할 때까지 poll 주기로 물러난다.
 	if errors.Is(err, errTargetNotOwned) {
@@ -764,30 +806,29 @@ func (r *OctoVaultReconciler) handleApplyError(ctx context.Context, ov *octovaul
 		return ctrl.Result{RequeueAfter: poll}, nil
 	}
 
-	if apierrors.IsConflict(err) && r.tolerateTargetConflict(ov) {
-
-		return ctrl.Result{RequeueAfter: StatusRetryInterval}, nil
-	}
-
 	r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "ApplyFailed", fmt.Sprintf("failed to apply %s: %v", kind, err)))
 	if isPermanentAPIError(err) {
 
+		// err 를 반환하지 않으므로 reconcile 도 controller-runtime 도 로그를 남기지 않는다. 여기서 남긴다.
+		logf.FromContext(ctx).Error(err, "failed to apply target; retrying after the poll interval", "kind", kind, "pollInterval", poll)
 		return ctrl.Result{RequeueAfter: poll}, nil
 	}
 
 	return ctrl.Result{}, err
 }
 
-// isPermanentAPIError 같은 요청을 다시 보내도 API 서버가 같은 이유로 거부하는 에러인지.
-// 객체가 잘못되었거나(Invalid, BadRequest, 크기 초과) 권한이 없는(Forbidden) 경우로, values.yaml 이나
-// RBAC 을 고쳐야 풀린다. 타임아웃, 서버 에러, 충돌 같은 일시적 에러는 false.
+// isPermanentAPIError 같은 요청을 다시 보내도 API 서버가 같은 이유로 거부하는 에러인지. 거부 이유가
+// 요청한 객체 자체에 있어(Invalid, BadRequest, 크기 초과) values.yaml 을 고쳐야만 풀리는 경우다.
+//
+// Forbidden 은 넣지 않는다. 403 은 객체가 아니라 클러스터 상태에 달려 있다: RBAC 거부뿐 아니라
+// ResourceQuota 초과/상태 미확정, 네임스페이스가 아직 요청을 받을 준비가 안 된 경우도 403 이고, 이들은
+// 이벤트 없이 저절로 풀린다. RBAC 을 고쳐도 이 OctoVault 에 이벤트가 오지 않는다. poll 주기로 물러나면
+// 원인이 사라진 뒤에도 최대 한 주기 동안 대상이 없거나 낡은 채로 남으므로, 일시적 에러처럼 백오프로 다시 시도한다.
 func isPermanentAPIError(err error) bool {
 
 	return apierrors.IsInvalid(err) ||
 		apierrors.IsBadRequest(err) ||
-		apierrors.IsForbidden(err) ||
-		apierrors.IsRequestEntityTooLargeError(err) ||
-		apierrors.IsMethodNotSupported(err)
+		apierrors.IsRequestEntityTooLargeError(err)
 }
 
 // targetNotOwned TargetNotOwned 실패 상태. 대상이 더는 이 OctoVault 의 것이 아니므로(예: 다른 OctoVault 가
