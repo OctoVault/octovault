@@ -208,7 +208,23 @@ var errTargetNotOwned = errors.New("target exists and is not controlled by this 
 type GitFetcher interface {
 	// Fetch fetches values.yaml from the given GitHub repository.
 	// org: github.com/<org>, repo: <repo>, ref: <ref> path: path/to/values.yaml
+	//
+	// err 가 github.RevisionLookupError 면 내용(valuesYAML, schemaJSON)은 유효하고 revision 만 알아내지 못한 것이다.
 	Fetch(ctx context.Context, org, repo, path, ref, token string) (valuesYAML []byte, schemaJSON []byte, revision string, err error)
+}
+
+// RevisionUnresolved 커밋 revision 을 알아내지 못한 채 바뀐 내용을 적용했을 때 대상 라벨과 status 에 기록하는 값.
+// 라벨 값으로 쓸 수 있는 문자열이다. 다음 주기에 커밋 조회가 성공하면 커밋 SHA 로 바뀐다.
+const RevisionUnresolved = "unresolved"
+
+// ReasonRevisionUnresolved 내용은 적용했지만 커밋 조회가 실패해 revision 을 확정하지 못했다(Ready=True).
+const ReasonRevisionUnresolved = "RevisionUnresolved"
+
+// gitRevision 조회한 values.yaml 의 revision. lookupErr 가 있으면 value 는 비어 있고, 기록할 revision 은
+// 적용할 내용을 계산한 뒤 revisionFor 로 정한다.
+type gitRevision struct {
+	value     string
+	lookupErr error
 }
 
 type Validator interface {
@@ -375,8 +391,8 @@ func (r *OctoVaultReconciler) reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	// revision 은 라벨 값으로도 쓰이므로 라벨에 허용되지 않는 ':' 를 쓰지 않는다.
-	if rev == "" {
-		rev = "sha256-" + shortSHA(valuesYAML)
+	if rev.value == "" && rev.lookupErr == nil {
+		rev.value = "sha256-" + shortSHA(valuesYAML)
 	}
 
 	if f := r.validate(valuesYAML, schemaJSON); f != nil {
@@ -521,7 +537,7 @@ func (r *OctoVaultReconciler) loadRepoAndToken(ctx context.Context, ov *octovaul
 	return &orepo, token, ctrl.Result{}, nil
 }
 
-func (r *OctoVaultReconciler) tryFetch(ctx context.Context, ov *octovaultv1alpha1.OctoVault, orepo *octovaultv1alpha1.OctoRepository, token string, poll time.Duration) ([]byte, []byte, string, ctrl.Result) {
+func (r *OctoVaultReconciler) tryFetch(ctx context.Context, ov *octovaultv1alpha1.OctoVault, orepo *octovaultv1alpha1.OctoRepository, token string, poll time.Duration) ([]byte, []byte, gitRevision, ctrl.Result) {
 
 	logger := logf.FromContext(ctx)
 
@@ -531,6 +547,16 @@ func (r *OctoVaultReconciler) tryFetch(ctx context.Context, ov *octovaultv1alpha
 	repo := normalizeRepoName(ov.Spec.Repository)
 	// ctx context.Context, org, repo, path, ref, token string
 	valuesYAML, schemaJSON, rev, err := r.fetch(ctx, org, repo, ov.Spec.Path, ref, token)
+
+	// 내용은 받았고 커밋 revision 만 알아내지 못했다. 동기화는 그대로 진행한다. 커밋 조회가 rate limit 에
+	// 걸렸어도 마찬가지다. 다음 조회는 Fetcher 가 리셋 시각까지 막고, 그때 아래의 RateLimited 로 물러난다.
+	if lookupErr, ok := ghclient.AsRevisionLookupError(err); ok {
+
+		logger.Info("commit revision lookup failed; syncing the fetched values without a resolved revision",
+			"repository", repo, "path", ov.Spec.Path, "error", lookupErr.Error())
+
+		return valuesYAML, schemaJSON, gitRevision{lookupErr: lookupErr}, ctrl.Result{}
+	}
 
 	if err != nil {
 
@@ -543,16 +569,38 @@ func (r *OctoVaultReconciler) tryFetch(ctx context.Context, ov *octovaultv1alpha
 
 			r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "RateLimited", fmt.Sprintf("github rate limit: %v", err)))
 
-			return nil, nil, "", ctrl.Result{RequeueAfter: retryAfter}
+			return nil, nil, gitRevision{}, ctrl.Result{RequeueAfter: retryAfter}
 		}
 
 		logger.Error(err, "failed to fetch values", "repository", repo, "path", ov.Spec.Path)
 		r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "FetchFailed", fmt.Sprintf("failed to fetch values: %v", err)))
 
-		return nil, nil, "", ctrl.Result{RequeueAfter: poll}
+		return nil, nil, gitRevision{}, ctrl.Result{RequeueAfter: poll}
 	}
 
-	return valuesYAML, schemaJSON, rev, ctrl.Result{}
+	return valuesYAML, schemaJSON, gitRevision{value: rev}, ctrl.Result{}
+}
+
+// revisionFor 대상 라벨과 status 에 기록할 revision.
+//
+// 커밋 조회가 실패했으면 blob SHA 로 대신하지 않는다. 그러면 조회가 실패할 때마다 라벨이 commit SHA 와
+// blob SHA 를 오가며 내용이 같아도 대상을 다시 쓴다. 대신 적용할 내용이 지난번과 같으면(같은 ref, 종류,
+// data hash) 대상도 그대로이므로 이전 revision 을 유지하고, 내용이 바뀌었으면 어느 커밋인지 모르므로
+// RevisionUnresolved 로 표시한다. 라벨이 바뀌는 것은 내용이 실제로 바뀌었을 때와, 그 뒤 조회가 성공해
+// 커밋 SHA 를 확정할 때뿐이다.
+func (r *OctoVaultReconciler) revisionFor(ov *octovaultv1alpha1.OctoVault, rev gitRevision, resolvedType, dataHash string) string {
+	if rev.lookupErr == nil {
+
+		return rev.value
+	}
+
+	prev := ov.Status
+	if prev.ObservedRevision != "" && prev.AppliedDataHash == dataHash && prev.ResolvedType == resolvedType && prev.ObservedRef == r.effectiveRef(ov) {
+
+		return prev.ObservedRevision
+	}
+
+	return RevisionUnresolved
 }
 
 // syncFailure 상태에 기록할 실패. 호출자가 reconcile 의 ctx 로 기록한다.
@@ -676,10 +724,14 @@ type appliedOutput struct {
 	rev          string
 	hash         string
 	extRefs      []octovaultv1alpha1.ExternalRefStatus
+
+	// revLookupErr 커밋 조회가 실패해 rev 를 확정하지 못했다(revisionFor).
+	revLookupErr error
 }
 
-func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1alpha1.OctoVault, doc valuesDoc, poll time.Duration, resolvedType, rev, targetNS string) (appliedOutput, ctrl.Result, error) {
+func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1alpha1.OctoVault, doc valuesDoc, poll time.Duration, resolvedType string, gitRev gitRevision, targetNS string) (appliedOutput, ctrl.Result, error) {
 
+	var rev string
 	var appliedHash string
 	var targetUID types.UID
 	var extRefs []octovaultv1alpha1.ExternalRefStatus
@@ -704,6 +756,7 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 			data[k] = v
 		}
 		appliedHash = sha256OfStringMap(data)
+		rev = r.revisionFor(ov, gitRev, resolvedType, appliedHash)
 
 		uid, err := r.applyConfigMap(ctx, ov, targetNS, ov.Spec.TargetName, rev, appliedHash, data, doc.Metadata.Labels, doc.Metadata.Annotations)
 		if err != nil {
@@ -755,6 +808,7 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 		}
 
 		appliedHash = sha256OfBytesMap(secretData)
+		rev = r.revisionFor(ov, gitRev, resolvedType, appliedHash)
 		uid, err := r.applySecret(ctx, ov, targetNS, ov.Spec.TargetName, rev, appliedHash, secretData, doc.Metadata.Labels, doc.Metadata.Annotations)
 		if err != nil {
 			// 소유하지 않은 리소스는 재시도해도 결과가 같다. 사용자가 이름을 바꾸거나
@@ -779,7 +833,7 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 		targetUID = uid
 	}
 
-	return appliedOutput{resolvedType: resolvedType, targetUID: targetUID, rev: rev, hash: appliedHash, extRefs: extRefs}, ctrl.Result{}, nil
+	return appliedOutput{resolvedType: resolvedType, targetUID: targetUID, rev: rev, hash: appliedHash, extRefs: extRefs, revLookupErr: gitRev.lookupErr}, ctrl.Result{}, nil
 }
 
 // targetNotOwned TargetNotOwned 실패 상태. 대상이 더는 이 OctoVault 의 것이 아니므로(예: 다른 OctoVault 가
@@ -836,6 +890,11 @@ func (r *OctoVaultReconciler) setSyncedStatus(ctx context.Context, ov *octovault
 
 		r.Recorder.Eventf(ov, corev1.EventTypeNormal, "Synced",
 			"OctoVault synced: revision=%s, type=%s, target=%s/%s", out.rev, out.resolvedType, targetNS, ov.Spec.TargetName)
+
+		if out.revLookupErr != nil {
+
+			r.Recorder.Eventf(ov, corev1.EventTypeWarning, ReasonRevisionUnresolved, "%s", revisionUnresolvedMessage(out))
+		}
 	}
 }
 
@@ -856,7 +915,18 @@ func (r *OctoVaultReconciler) syncedStatus(ov *octovaultv1alpha1.OctoVault, out 
 	next.ExternalRefsSummary = summarizeExtRefs(out.extRefs)
 	next.Conditions = upsertReadyCondition(next.Conditions, metav1.ConditionTrue, "Synced", "values applied")
 
+	if out.revLookupErr != nil {
+
+		next.Message = statusMessage(revisionUnresolvedMessage(out))
+		next.Conditions = upsertReadyCondition(next.Conditions, metav1.ConditionTrue, ReasonRevisionUnresolved, next.Message)
+	}
+
 	return next
+}
+
+func revisionUnresolvedMessage(out appliedOutput) string {
+
+	return fmt.Sprintf("values applied, but the commit revision could not be resolved (%v); recorded revision %q", out.revLookupErr, out.rev)
 }
 
 // maxSilentTargetConflicts 대상 Update conflict 를 실패로 기록하지 않고 다시 시도하는 연속 횟수.

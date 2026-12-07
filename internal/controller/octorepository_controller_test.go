@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"testing"
+	"time"
 
 	"k8s.io/client-go/tools/record"
 
@@ -371,7 +372,8 @@ func TestOctoRepository_TransientCheckFailure_NotAccessDenied(t *testing.T) {
 	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}})
 	require.NoError(t, err)
 	require.Greater(t, int64(res.RequeueAfter), int64(0))
-	require.LessOrEqual(t, res.RequeueAfter, transientAccessRetryInterval)
+	require.LessOrEqual(t, res.RequeueAfter, ghclient.DefaultAccessTransientTTL)
+	require.Greater(t, res.RequeueAfter, ghclient.DefaultAccessTransientTTL-5*time.Second, "Checker 가 결과를 캐시하는 기간이 끝날 때 다시 검증한다")
 
 	var got octovaultv1alpha1.OctoRepository
 	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: "orepo"}, &got))
@@ -379,6 +381,37 @@ func TestOctoRepository_TransientCheckFailure_NotAccessDenied(t *testing.T) {
 	require.NotNil(t, ready)
 	require.Equal(t, "AccessCheckFailed", ready.Reason)
 	require.Equal(t, metav1.ConditionFalse, ready.Status)
+	require.Equal(t, `cannot verify organization "octovault": 503 Service Unavailable`, got.Status.Message)
+}
+
+// "." 로 시작하는 owner 는 프로브 URL 에서 경로 세그먼트로 해석된다. 접근 거부가 아니라 형식 오류로 보고한다.
+func TestOctoRepository_DotOwner_InvalidOrganization(t *testing.T) {
+	ctx := context.Background()
+	scheme := schemeForRepoTests(t)
+
+	for _, org := range []string{"github.com/.", "github.com/..", "github.com/.x"} {
+		t.Run(org, func(t *testing.T) {
+			orepo := &octovaultv1alpha1.OctoRepository{
+				ObjectMeta: metav1.ObjectMeta{Name: "orepo"},
+				Spec: octovaultv1alpha1.OctoRepositorySpec{
+					Organization:   org,
+					CredentialsRef: octovaultv1alpha1.NamespacedObjectRef{Name: "creds", Namespace: "devops"},
+				},
+			}
+
+			cl := fakeClientRepo(t, scheme, orepo)
+			r := &OctoRepositoryReconciler{Client: cl, Scheme: scheme, Recorder: record.NewFakeRecorder(64)}
+
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}})
+			require.NoError(t, err)
+
+			var got octovaultv1alpha1.OctoRepository
+			require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: "orepo"}, &got))
+			ready := getReady(got.Status.Conditions)
+			require.NotNil(t, ready)
+			require.Equal(t, "InvalidOrganization", ready.Reason)
+		})
+	}
 }
 
 func TestOctoRepository_Success_Synced(t *testing.T) {

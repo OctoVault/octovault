@@ -439,7 +439,7 @@ kubectl apply -f config/crd/bases/      # CRDs
 | `GIT_CRED_TTL`           | How long a PAT access check is trusted, and the `OctoRepository` recheck period. At most one GitHub probe per period. | `10m`                    |
 | `GIT_API_URL`            | GitHub API base (`https://api.github.com` or GHES URL)        | `https://api.github.com` |
 | `GIT_REF`                | **Global** default git ref if `OctoVault.spec.gitRef` is empty | *(none)*                 |
-| `GIT_REVISION_FROM_COMMIT` | Record `observedRevision` as the latest commit SHA. Costs **one extra request per poll**; when `false`, the blob SHA from the `contents` response is used instead. If the commit lookup fails, the sync fails with `FetchFailed` and the current target is kept (no fallback to the blob SHA). | `false`                  |
+| `GIT_REVISION_FROM_COMMIT` | Record `observedRevision` as the latest commit SHA. Costs **one extra request per poll**; when `false`, the blob SHA from the `contents` response is used instead. If the commit lookup fails, the fetched values are still synced and the blob SHA is never used in its place: when the applied data is unchanged the previous revision is kept (the target is not rewritten), otherwise the revision is recorded as `unresolved` until a later lookup succeeds. Either way `Ready` stays `True` with reason `RevisionUnresolved`. | `false`                  |
 | `GIT_SCHEMA_FILE`        | Schema file to fetch alongside `values.yaml`. Empty disables the request. Ignored (nothing is fetched) until a validator is wired in; this build has none. With a validator, a missing schema file is ignored; any other failure to fetch it (over 1MB, a symlink, no access) fails the sync. | *(none)*                 |
 | `AWS_REGION`             | Region override for AWS SM (empty → SDK default/IRSA)         | *(auto)*                 |
 | `AWS_SM_TTL`             | AWS SM cache TTL (Go duration)                                | `1m`                     |
@@ -554,8 +554,11 @@ The controller reads `X-RateLimit-Remaining`, `X-RateLimit-Reset` and `Retry-Aft
 distinguishes a primary limit from a secondary one, and requeues only after the reported
 reset instead of continuing to poll. Status moves to `Failed` with reason `RateLimited`
 (distinct from `AccessDenied`, which means the token genuinely lacks access). A probe that
-fails for a reason unrelated to the token — a network error, a timeout or a GitHub `5xx` — is
-reported as `AccessCheckFailed`, is not cached, and is retried within a minute.
+fails for a reason unrelated to the token — a network error, a timeout, a `408` or a GitHub `5xx` —
+is reported as `AccessCheckFailed` and retried after a minute. That result is cached for the
+minute and shared by every `OctoRepository` using the same owner and token, so an outage does not
+multiply probes. Other unexpected statuses (`400`, `410`, `422`, …) do not change on retry and are
+reported as `AccessDenied`.
 
 **If you still exhaust the limit**, in order of effect:
 

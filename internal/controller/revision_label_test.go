@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
@@ -44,8 +45,10 @@ func TestOctoVault_FallbackRevision_IsValidLabelValue(t *testing.T) {
 	assert.Empty(t, validation.IsValidLabelValue(rev), "revision label %q must be a valid label value", rev)
 }
 
-// commitLookupRT values.yaml 은 항상 같은 내용과 blob SHA 로, /commits 는 failCommits 에 따라 응답한다.
+// commitLookupRT values.yaml 은 content 와 그 blob SHA 로, /commits 는 failCommits 에 따라 응답한다.
 type commitLookupRT struct {
+	content     []byte
+	commit      string
 	failCommits bool
 }
 
@@ -55,13 +58,13 @@ func (s *commitLookupRT) RoundTrip(r *http.Request) (*http.Response, error) {
 	var payload any = map[string]string{
 		"type":     "file",
 		"encoding": "base64",
-		"content":  base64.StdEncoding.EncodeToString(sampleConfigMapYAML),
-		"sha":      "blob-sha",
+		"content":  base64.StdEncoding.EncodeToString(s.content),
+		"sha":      "blob-" + shortSHA(s.content),
 	}
 
 	if strings.HasSuffix(r.URL.Path, "/commits") {
 
-		payload = []map[string]string{{"sha": "commit-sha"}}
+		payload = []map[string]string{{"sha": s.commit}}
 		if s.failCommits {
 
 			status = http.StatusBadGateway
@@ -74,28 +77,34 @@ func (s *commitLookupRT) RoundTrip(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(body))}, nil
 }
 
-// RevisionFromCommit 에서 커밋 조회가 실패하면 blob SHA 로 대신하지 않는다. 대상과 revision 라벨은 그대로 두고,
-// FetchFailed 로 기록한 뒤 poll 주기로 다시 시도해야 한다(에러를 반환해 5ms 백오프로 재시도하지 않는다).
-func TestOctoVault_CommitLookupFailure_KeepsRevision(t *testing.T) {
+func newCommitLookupReconciler(t *testing.T) (*OctoVaultReconciler, client.Client, reconcile.Request, *commitLookupRT, string) {
+	t.Helper()
 
-	ctx := context.Background()
-	const path = "values/rev.yaml"
+	rec, cl, ov := newUpdateMetaReconciler(t, "values/rev.yaml", &staticFetcher{})
 
-	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{})
-
-	rt := &commitLookupRT{}
+	rt := &commitLookupRT{content: sampleConfigMapYAML, commit: "commit-sha"}
 	rec.Git = ghclient.NewFetcher(ghclient.Options{
 		HTTPClient:         &http.Client{Transport: rt},
 		RevisionFromCommit: true,
+		// ETag 캐시가 바뀐 내용을 가리지 않게 조건부 요청을 끈다.
+		DisableConditionalRequests: true,
 	})
 
-	req := reconcile.Request{NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}}
+	return rec, cl, reconcile.Request{NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}}, rt, ov.Spec.TargetName
+}
+
+// RevisionFromCommit 에서 커밋 조회가 실패해도 내용이 그대로면 대상과 revision 라벨을 그대로 둔다.
+// blob SHA 로 대신하지 않고, 동기화도 실패시키지 않는다(Ready=True, reason RevisionUnresolved).
+func TestOctoVault_CommitLookupFailure_UnchangedContent_KeepsRevision(t *testing.T) {
+
+	ctx := context.Background()
+	rec, cl, req, rt, target := newCommitLookupReconciler(t)
 
 	_, err := rec.Reconcile(ctx, req)
 	require.NoError(t, err)
 
 	var cm corev1.ConfigMap
-	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: ov.Spec.TargetName, Namespace: ov.Namespace}, &cm))
+	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: target, Namespace: req.Namespace}, &cm))
 	require.Equal(t, "commit-sha", cm.Labels["reconcile.octovault.it/revision"])
 	before := cm.ResourceVersion
 
@@ -105,13 +114,66 @@ func TestOctoVault_CommitLookupFailure_KeepsRevision(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, DefaultPollInterval, res.RequeueAfter)
 
-	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: ov.Spec.TargetName, Namespace: ov.Namespace}, &cm))
+	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: target, Namespace: req.Namespace}, &cm))
 	assert.Equal(t, "commit-sha", cm.Labels["reconcile.octovault.it/revision"], "blob SHA 로 바뀌면 안 된다")
-	assert.Equal(t, before, cm.ResourceVersion, "대상을 다시 쓰면 안 된다")
+	assert.Equal(t, before, cm.ResourceVersion, "내용이 같으면 대상을 다시 쓰면 안 된다")
 
 	var got octovaultv1alpha1.OctoVault
 	require.NoError(t, cl.Get(ctx, req.NamespacedName, &got))
+	assert.Equal(t, octovaultv1alpha1.OVPhaseSynced, got.Status.Phase)
+	assert.Equal(t, "commit-sha", got.Status.ObservedRevision)
 	ready := getReady(got.Status.Conditions)
 	require.NotNil(t, ready)
-	assert.Equal(t, "FetchFailed", ready.Reason)
+	assert.Equal(t, metav1.ConditionTrue, ready.Status)
+	assert.Equal(t, ReasonRevisionUnresolved, ready.Reason)
+	assert.Contains(t, ready.Message, "commit revision lookup failed")
+}
+
+// 커밋 조회가 실패하는 동안 values.yaml 이 바뀌면 내용은 동기화하고 revision 은 미확정으로 표시한다.
+// 조회가 회복되면 커밋 SHA 로 확정한다. 어느 단계에서도 blob SHA 를 라벨에 쓰지 않는다.
+func TestOctoVault_CommitLookupFailure_ChangedContent_SyncsWithUnresolvedRevision(t *testing.T) {
+
+	ctx := context.Background()
+	rec, cl, req, rt, target := newCommitLookupReconciler(t)
+
+	_, err := rec.Reconcile(ctx, req)
+	require.NoError(t, err)
+
+	rt.failCommits = true
+	rt.content = []byte("metadata:\n  type: ConfigMap\nspec:\n  data:\n    - key: foo\n      value: changed\n")
+
+	_, err = rec.Reconcile(ctx, req)
+	require.NoError(t, err)
+
+	var cm corev1.ConfigMap
+	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: target, Namespace: req.Namespace}, &cm))
+	assert.Equal(t, "changed", cm.Data["foo"], "커밋 조회가 실패해도 바뀐 내용은 반영해야 한다")
+	assert.Equal(t, RevisionUnresolved, cm.Labels["reconcile.octovault.it/revision"])
+
+	var got octovaultv1alpha1.OctoVault
+	require.NoError(t, cl.Get(ctx, req.NamespacedName, &got))
+	assert.Equal(t, RevisionUnresolved, got.Status.ObservedRevision)
+	assert.Equal(t, ReasonRevisionUnresolved, getReady(got.Status.Conditions).Reason)
+
+	// 조회가 계속 실패하는 동안에는 같은 표시를 유지하고 대상을 다시 쓰지 않는다.
+	before := cm.ResourceVersion
+	_, err = rec.Reconcile(ctx, req)
+	require.NoError(t, err)
+	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: target, Namespace: req.Namespace}, &cm))
+	assert.Equal(t, before, cm.ResourceVersion)
+
+	// 조회가 회복되면 커밋 SHA 로 확정한다.
+	rt.failCommits = false
+	rt.commit = "commit-sha-2"
+
+	_, err = rec.Reconcile(ctx, req)
+	require.NoError(t, err)
+
+	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: target, Namespace: req.Namespace}, &cm))
+	assert.Equal(t, "commit-sha-2", cm.Labels["reconcile.octovault.it/revision"])
+
+	require.NoError(t, cl.Get(ctx, req.NamespacedName, &got))
+	assert.Equal(t, "commit-sha-2", got.Status.ObservedRevision)
+	assert.Equal(t, "Synced", getReady(got.Status.Conditions).Reason)
+	assert.Empty(t, got.Status.Message)
 }

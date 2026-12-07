@@ -266,30 +266,44 @@ func (g *RateLimitGate) stillLimited(fp tokenFingerprint) *RateLimitError {
 // 권한 문제로 보고하면 원인을 찾기 어렵다.
 var errTooLarge = errors.New("file is larger than 1MB: GitHub's contents API does not return it inline, and a ConfigMap or Secret cannot exceed 1MiB")
 
+// transientStatusError 서버 쪽의 일시적 실패(408, 5xx). 다시 보내면 결과가 달라질 수 있다.
+type transientStatusError struct {
+	StatusCode int
+}
+
+func (e *transientStatusError) Error() string {
+
+	return fmt.Sprintf("%d unexpected", e.StatusCode)
+}
+
 // responseError 성공이 아닌 응답을 분류한다. Fetcher 와 AccessChecker 가 공유하는 단일 분류기다.
 //
 // rate limit 인 403/429 는 gateTransport 가 이미 RateLimitError 로 바꿨으므로 여기 오는 403 은 권한 문제다.
-// 401/403/404 는 확정적인 거절(AccessDeniedError)이고, 404 는 errors.Is(err, errNotFound) 로도 알 수 있다.
-// 그 밖의 코드(5xx 등)는 일시적 실패로 본다.
+// 408 과 5xx 는 일시적 실패(transientStatusError)다. 그 밖의 코드(401, 403, 404, 400, 410, 422, 451, 따라가지
+// 않은 3xx 등)는 같은 요청을 다시 보내도 결과가 같으므로 확정적인 거절(AccessDeniedError)이고, 404 는
+// errors.Is(err, errNotFound) 로도 알 수 있다.
 func responseError(resp *http.Response) error {
 
-	switch resp.StatusCode {
-	case http.StatusUnauthorized:
-		return &AccessDeniedError{StatusCode: resp.StatusCode, Message: "401 unauthorized: invalid token or scope"}
+	switch code := resp.StatusCode; {
+	case code == http.StatusUnauthorized:
+		return &AccessDeniedError{StatusCode: code, Message: "401 unauthorized: invalid token or scope"}
 
-	case http.StatusForbidden:
+	case code == http.StatusForbidden:
 		peek, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 		if bytes.Contains(peek, []byte("too_large")) {
 
 			return errTooLarge
 		}
 
-		return &AccessDeniedError{StatusCode: resp.StatusCode, Message: "403 forbidden: token lacks access to the resource"}
+		return &AccessDeniedError{StatusCode: code, Message: "403 forbidden: token lacks access to the resource"}
 
-	case http.StatusNotFound:
-		return &AccessDeniedError{StatusCode: resp.StatusCode, Message: errNotFound.Error()}
+	case code == http.StatusNotFound:
+		return &AccessDeniedError{StatusCode: code, Message: errNotFound.Error()}
+
+	case code == http.StatusRequestTimeout || code >= http.StatusInternalServerError:
+		return &transientStatusError{StatusCode: code}
 
 	default:
-		return fmt.Errorf("%d unexpected", resp.StatusCode)
+		return &AccessDeniedError{StatusCode: code, Message: fmt.Sprintf("%d unexpected: GitHub rejected the request", code)}
 	}
 }
