@@ -10,13 +10,14 @@
 {{- end }}
 {{- end }}
 
+{{/*
+octovault.serviceaccount the ServiceAccount name. Every template (the ServiceAccount, the Deployment, the
+RoleBindings, the Pod Identity check) must use this helper so they cannot disagree. Empty falls back to the
+fullname, which the Deployment and RoleBindings have always used.
+*/}}
 {{- define "octovault.serviceaccount" -}}
-{{- if .Values.serviceAccount.name }}
-{{- .Values.serviceAccount.name }}
-{{- else }}
-{{- printf "octovault-controller-manager" }}
+{{- default (include "octovault.fullname" .) .Values.serviceAccount.name -}}
 {{- end }}
-{{- end }}}}
 
 
 {{- define "octovault.labels" -}}
@@ -66,5 +67,95 @@ Usage: include "octovault.intEnvFrom" (list .Values.controller.env "MAX_WORKERS"
 {{- include "octovault.intEnv" (index $env $key) -}}
 {{- else -}}
 {{- include "octovault.intEnv" (index . 2) -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+octovault.bool reads a flag strictly, like the controller does: a real bool, or the string "true"/"false"
+(any case, e.g. from --set-string). A missing value or "" is false. Anything else fails rendering, because Go
+templates treat every non-empty string as true, so "false" or "no" would turn the setting on.
+Returns "true" or "". Usage: include "octovault.bool" (list .Values.x "x")
+*/}}
+{{- define "octovault.bool" -}}
+{{- $v := index . 0 -}}
+{{- $name := index . 1 -}}
+{{- if kindIs "bool" $v -}}
+{{- if $v }}true{{ end -}}
+{{- else if kindIs "invalid" $v -}}
+{{- else if and (kindIs "string" $v) (has (lower (trim $v)) (list "true" "false" "")) -}}
+{{- if eq (lower (trim $v)) "true" }}true{{ end -}}
+{{- else -}}
+{{- fail (printf "%s must be true or false, got %v (%s)" $name $v (kindOf $v)) -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+octovault.ncp renders .Values.controller.ncp as YAML when NCP is enabled, and nothing otherwise, so callers can
+use (include "octovault.ncp" .) | fromYaml with "with". A missing ncp block (helm upgrade --reuse-values from a
+release that predates it) counts as disabled. The flags come out as real bools. Settings that cannot work fail
+rendering here instead of making the controller exit at startup:
+  - not exactly one credential source;
+  - an endpoint name the controller does not know (keep the list in sync with endpointURLs in
+    internal/ncp/secretmanager/endpoints.go and the README "Endpoints" table);
+  - NCP settings also given through extraEnv, or a volume named ncp-keys in extraVolumes/extraVolumeMounts: the
+    same setting from two places renders duplicates, and an NCLOUD_* key in extraEnv would make the controller
+    pick static keys over the source chosen here.
+*/}}
+{{- define "octovault.ncp" -}}
+{{- $ncp := deepCopy (.Values.controller.ncp | default dict) -}}
+{{- if include "octovault.bool" (list $ncp.enabled "controller.ncp.enabled") -}}
+{{- $_ := set $ncp "enabled" true -}}
+{{- $_ = set $ncp "podIdentity" (eq (include "octovault.bool" (list $ncp.podIdentity "controller.ncp.podIdentity")) "true") -}}
+{{- $_ = set $ncp "useServerRole" (eq (include "octovault.bool" (list $ncp.useServerRole "controller.ncp.useServerRole")) "true") -}}
+{{- $creds := $ncp.credentials | default dict -}}
+{{- $sources := 0 -}}
+{{- if $creds.existingSecret }}{{ $sources = add1 $sources }}{{ end -}}
+{{- if $ncp.podIdentity }}{{ $sources = add1 $sources }}{{ end -}}
+{{- if $ncp.useServerRole }}{{ $sources = add1 $sources }}{{ end -}}
+{{- if ne $sources 1 -}}
+{{- fail "controller.ncp.enabled needs exactly one credential source: credentials.existingSecret, podIdentity or useServerRole" -}}
+{{- end -}}
+{{- $known := list "kr" "kr-global" "jp" -}}
+{{- range $i, $e := prepend ($ncp.allowedEndpoints | default list) ($ncp.endpoint | default "kr") -}}
+{{- if not (has (lower (trim (toString $e))) $known) -}}
+{{- fail (printf "controller.ncp: unknown endpoint %q (want one of kr, kr-global, jp; URLs are not accepted)" (toString $e)) -}}
+{{- end -}}
+{{- end -}}
+{{- range $.Values.controller.extraEnv -}}
+{{- if or (hasPrefix "NCP_" .name) (hasPrefix "NCLOUD_" .name) -}}
+{{- fail (printf "controller.extraEnv sets %s while controller.ncp.enabled is true; configure NCP only through controller.ncp" .name) -}}
+{{- end -}}
+{{- end -}}
+{{- range concat ($.Values.controller.extraVolumes | default list) ($.Values.controller.extraVolumeMounts | default list) -}}
+{{- if eq .name "ncp-keys" -}}
+{{- fail "controller.extraVolumes/extraVolumeMounts use the name ncp-keys, which controller.ncp uses for the key Secret; rename it" -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $ncp -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+octovault.ncpKeySecret the Secret holding the NCP static keys, or nothing.
+*/}}
+{{- define "octovault.ncpKeySecret" -}}
+{{- with (include "octovault.ncp" .) | fromYaml -}}
+{{- with .credentials }}{{ .existingSecret | default "" }}{{ end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+octovault.ncpPodIdentity "true" when the pod should get the nks.ncloud.com/pod-identity label, or nothing.
+NKS limits namespace + ServiceAccount name to 38 characters; a longer pair would never get credentials.
+*/}}
+{{- define "octovault.ncpPodIdentity" -}}
+{{- with (include "octovault.ncp" .) | fromYaml -}}
+{{- if .podIdentity -}}
+{{- $sa := include "octovault.serviceaccount" $ -}}
+{{- if gt (add (len $.Release.Namespace) (len $sa)) 38 -}}
+{{- fail (printf "controller.ncp.podIdentity: namespace %q + ServiceAccount %q is longer than the 38 characters NKS Pod Identity allows; set a shorter serviceAccount.name (e.g. octovault)" $.Release.Namespace $sa) -}}
+{{- end -}}
+true
+{{- end -}}
 {{- end -}}
 {{- end }}

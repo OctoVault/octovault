@@ -23,7 +23,7 @@ It also supports external secret sources referenced from your Git-backed `values
 3. In your workload namespace, create an **OctoVault** referencing the `OctoRepository` by name, plus `repository`, `path` to `values.yaml`, and optional `gitRef` (branch/tag/SHA).
 4. The operator:
     - fetches `values.yaml` via GitHub API (one request per poll, conditional via `ETag`),
-    - **optionally** pulls individual keys from **AWS Secrets Manager** (`type: AwsSecretManager`) or **AWS SSM Parameter Store** (`type: AwsParameterStore`),
+    - **optionally** pulls individual keys from **AWS Secrets Manager** (`type: AwsSecretManager`), **AWS SSM Parameter Store** (`type: AwsParameterStore`) or **NCP Secret Manager** (`type: NcpSecretManager`, see [NCP Secret Manager](#ncp-secret-manager)),
     - validates and applies as a **ConfigMap** or **Secret**,
     - records status and emits Events.
 
@@ -197,7 +197,9 @@ spec:
       value: "bar"
 ```
 - If `metadata.type` is `ConfigMap`, values become `.data[string]`.
-- Only `Text` (default) type is supported.
+- Only `Text` (default) type is supported. An item with any other `type` (an external secret source) fails the
+  sync with `UnsupportedDataType`, because a `ConfigMap` is not meant to hold secrets. The NCP-only fields
+  `stage` and `ncpEndpoint` fail it with `InvalidData`.
 - **OctoVault owns the labels and annotations of the resource it creates.** System keys are always preserved even if they are not declared in `values.yaml`. For user/third-party `metadata.labels` and `metadata.annotations`, only keys declared in `values.yaml` are retained; any undeclared keys are removed on every reconcile. Keys in the `octovault.it` domain (`octovault.it/...`, `*.octovault.it/...`) are reserved for the controller and are ignored if set in `values.yaml`.
 
 #### Secret
@@ -224,10 +226,19 @@ spec:
       name: "/prod/app/param"       # parameter name (supporting path-style)
       withDecryption: true          # optional, default true; false returns SecureString ciphertext
       jsonKey: "nested.key"         # optional dot-path into JSON. Omit for whole value.
+
+    - key: DB_PASSWORD              # from NCP Secret Manager (see "NCP Secret Manager")
+      type: NcpSecretManager
+      name: "db-pass"               # secret name (3-15 chars) or secret ID (64 hex chars)
+      jsonKey: "password"           # optional; NCP values are flat JSON key-value pairs
+      stage: active                 # optional: active (default) | previous | pending
+      ncpEndpoint: kr               # optional: kr | kr-global | jp; default is the controller's NCP_SM_ENDPOINT
 ```
 
 - If `metadata.type` is `Secret`, values become `.data[bytes]` (`Opaque`).
-- Only Secret types `Text` (default), `AwsSecretManager`, and `AwsParameterStore` are supported.
+- Only Secret types `Text` (default), `AwsSecretManager`, `AwsParameterStore`, and `NcpSecretManager` are supported.
+- `stage` and `ncpEndpoint` are only accepted on `NcpSecretManager` items; on any other type they fail the sync
+  with `InvalidData`. A value of only spaces counts as not set.
 
 > Notes
 >
@@ -248,6 +259,15 @@ spec:
 > -	If the parameter value is JSON, you may extract a field via jsonKey. Non-string nodes are serialized to JSON.
 > 
 > -	StringList is returned as-is (comma-separated); OctoVault does not split it automatically.
+>
+> **NcpSecretManager**
+>
+> -	`jsonKey` first looks for a top-level key with exactly that name (so `db.password` works as a key), then
+>   falls back to the dot-path rule used by the AWS types.
+>
+> -	`status.externalRefs[].versionID` is the time the secret last changed in NCP (`updateDate`, RFC 3339).
+>   NCP has no per-value version ID, so this is what shows a rotation, even one that keeps the same value.
+>   It also changes when only the description (memo) is edited.
 >
 
 ---
@@ -320,6 +340,14 @@ Breaking changes to check before upgrading:
   points at a number, it is copied exactly as written; when it points at an object or array, that value is
   re-encoded as compact JSON (whitespace dropped, object keys sorted) with its numbers left as written. The
   resulting Secret value can change on the first sync after upgrading.
+- **`stage` (and `ncpEndpoint`) on non-NCP items now fail the sync.** `values.yaml` is parsed leniently, so a
+  `stage:` on a `Text`, `AwsSecretManager` or `AwsParameterStore` item used to be ignored silently. Those items
+  now fail with `InvalidData` ("stage is only supported for NcpSecretManager"): someone who wrote
+  `stage: previous` on an AWS item expects the previous value and would otherwise get the current one. Remove the
+  field.
+- **`ConfigMap` output rejects external source types.** The `ConfigMap` path used to ignore `type`, so an
+  `AwsSecretManager`/`AwsParameterStore` item was written as an empty value and the sync reported `Synced`.
+  It now fails with `UnsupportedDataType`. Switch `metadata.type` to `Secret` or drop the item.
 - **CRDs must be updated by hand.** Helm installs CRDs from the chart's `crds/` folder only on first install
   and never upgrades them. Apply the new CRDs before upgrading the chart, otherwise newer fields and
   values (for example `pollInterval: 90s` or `allowedNamespaces`) are rejected or dropped by the old schema.
@@ -392,6 +420,101 @@ kubectl apply -f config/crd/bases/      # CRDs
 | `AWS_SM_TTL`             | AWS SM cache TTL (Go duration)                                | `1m`                     |
 | `AWS_PS_TTL`             | AWS Parameter Store cache TTL (Go duration)                   | `1m`                     |
 | `AWS_CACHE_MAX_ENTRIES`  | Entries per AWS lookup cache (one per provider). Each distinct secret/parameter is one entry; Parameter Store counts each `withDecryption` setting separately. Raise it if `octovault_external_cache_evictions_total` keeps growing. Capped at 100000; an invalid value is logged and the default is used. | `1024` |
+| `NCP_SM_ENABLED`         | Enable NCP Secret Manager. When off, nothing is sent to NCP and the other `NCP_*` settings are not read. When on, an invalid NCP configuration stops the controller at startup. A value that is not a boolean is an error, not "off". | `false` |
+| `NCP_SM_ENDPOINT`        | Endpoint **name** for items without `ncpEndpoint`: `kr`, `kr-global` or `jp`. URLs are not accepted. | `kr` |
+| `NCP_SM_ALLOWED_ENDPOINTS` | Other endpoint names items may pick with `ncpEndpoint` (comma-separated). The default endpoint is always allowed. | *(none)* |
+| `NCP_SM_TTL`             | NCP cache TTL (Go duration), for values and for the name → ID map. | `1m` |
+| `NCP_CACHE_MAX_ENTRIES`  | Entries per NCP value cache. There is **one cache per allowed endpoint**, like one per provider for AWS. Same cap and fallback as `AWS_CACHE_MAX_ENTRIES`. | `1024` |
+| `NCLOUD_ACCESS_KEY_ID` / `NCLOUD_SECRET_KEY` | NCP static keys from environment variables. | *(none)* |
+| `NCLOUD_ACCESS_KEY_ID_FILE` / `NCLOUD_SECRET_KEY_FILE` | NCP static keys from files (a mounted `Secret`); re-read when the files change. Setting both these and the variables above is an error. | *(none)* |
+| `NCP_USE_SERVER_ROLE`    | Use the VPC server's Server Role when no other NCP credential source is set. | `false` |
+
+---
+
+## NCP Secret Manager
+
+`type: NcpSecretManager` reads a secret from [NCP (Naver Cloud Platform) Secret Manager](https://guide.ncloud-docs.com/docs/secretmanager-overview).
+It is off by default.
+
+### Enable it with the chart
+
+```yaml
+controller:
+  ncp:
+    enabled: true
+    endpoint: kr                   # kr | kr-global | jp
+    allowedEndpoints: []           # e.g. [kr-global] to let items pick it with ncpEndpoint
+    credentials:
+      existingSecret: octovault-ncp-keys   # keys: accessKey, secretKey
+```
+
+```bash
+kubectl -n octovault-system create secret generic octovault-ncp-keys \
+  --from-literal=accessKey=<access key> --from-literal=secretKey=<secret key>
+```
+
+The chart checks what the controller would reject at startup and fails to render instead: the flags must be
+`true` or `false`, the endpoint names must be known, NCP settings must not also come from `controller.extraEnv`
+(`NCP_*`, `NCLOUD_*`) or reuse the volume name `ncp-keys`, and there must be **exactly one** credential source:
+
+| Source | Chart value | Notes |
+|---|---|---|
+| Static keys in a `Secret` | `credentials.existingSecret` | Mounted as a volume (not `subPath`), so a rotated key is picked up without a restart. Recommended. |
+| NKS Pod Identity | `podIdentity: true` | Adds the `nks.ncloud.com/pod-identity: "true"` pod label; link the ServiceAccount to a Service Role in NCP. Needs Kubernetes 1.36+ and the NKS Pod Identity Webhook add-on. NKS limits namespace + ServiceAccount name to 38 characters, so the default `octovault-system` / `octovault-controller-manager` pair is too long: set `serviceAccount.name` (e.g. `octovault`). **Not yet verified end to end.** |
+| Server Role | `useServerRole: true` | VPC servers only. Opt-in because the metadata address and path are the same as AWS EC2 IMDS: on by default, an EKS node's AWS credentials could be taken for NCP keys. |
+
+The controller uses the first configured source in that order and never falls back to the next one when a
+source fails, so it cannot switch credentials silently.
+
+### Endpoints
+
+A secret is only visible at the endpoint that matches its KMS key isolation type.
+
+| Name | URL | Secrets | Verified |
+|---|---|---|---|
+| `kr` | `https://ocapi-kr.ncloud.com/secretmanager` | Korea, region-isolated key (default for new secrets) | yes |
+| `kr-global` | `https://secretmanager.apigw.ntruss.com` | Korea, global key | no (from the API docs) |
+| `jp` | `https://ocapi-jp.ncloud.com/secretmanager` | Japan (region-isolated keys only) | no (from the API docs) |
+
+`values.yaml` can only pick one of these names, never a URL. The request signature does not cover the host, so
+a signed request sent to another host could be replayed to NCP within 5 minutes to read the secret. An item that
+picks an endpoint not in `NCP_SM_ALLOWED_ENDPOINTS` fails with `NcpEndpointNotAllowed`; an unknown name fails
+with `InvalidData` before any request is sent.
+
+### Names and IDs
+
+`name` takes a secret name (3-15 characters) or a secret ID (64 hex characters); they are told apart by length.
+A name is resolved with the list API, read to the end (at most 50 pages of 20), and the name → ID map is cached
+for `NCP_SM_TTL`, so a newly created secret can be found by name after up to one TTL. If two secrets share a
+name, the item fails and asks for the ID. Names are case-sensitive. If the ID found for a name no longer
+exists (the secret was deleted and recreated under the same name), the name is looked up again once. A failed
+list call is not retried for 30 seconds (or `NCP_SM_TTL` if shorter). With more than 1,000 secrets, use IDs.
+
+### Permissions
+
+Grant the key or role `View/getSecretValue` and `View/getSecretDetail` (the detail supplies the version shown
+in `status.externalRefs`). Add `View/getSecretList` if any item uses a name instead of an ID.
+
+### Rotating static keys
+
+1. Create a new access key for the sub account in NCP. Keep the old key active.
+2. Update the `Secret`: `kubectl -n octovault-system create secret generic octovault-ncp-keys --from-literal=accessKey=<new> --from-literal=secretKey=<new> --dry-run=client -o yaml | kubectl apply -f -`.
+3. Wait for the kubelet to update the mounted files (up to about a minute plus its cache TTL). The controller re-reads
+   the files when they change; no restart is needed. Check that NCP items keep syncing (`kubectl get octovault -A`).
+4. Deactivate, then delete, the old key in NCP.
+
+If the old key is deleted before the controller picks up the new one, NCP items fail with
+`NcpSecretFetchFailed` (authentication failed) until it does.
+
+### Status reasons
+
+| Reason | Meaning |
+|---|---|
+| `NcpNotConfigured` | The controller runs without NCP (`NCP_SM_ENABLED` is not `true`). |
+| `NcpEndpointNotAllowed` | The item's `ncpEndpoint` is not in `NCP_SM_ALLOWED_ENDPOINTS`. |
+| `NcpSecretFetchFailed` | NCP returned an error, or the name was not found. The message carries the NCP error code and a hint (permission, endpoint mismatch, authentication). |
+| `NcpSecretJSONKeyError` | `jsonKey` was not found in the value. |
+| `InvalidData` | Missing `name`, an unknown `stage` or `ncpEndpoint`, or an NCP-only field on another type. |
 
 ---
 
@@ -441,6 +564,7 @@ reset instead of continuing to poll. Status moves to `Failed` with reason `RateL
     - The `OctoRepository` check confirms the token is valid and the owner is visible; access to each repository shows up in the `OctoVault` that fetches from it. A classic PAT whose scopes are listed but do not include `repo` is reported with reason `AccessibleLimitedToPublic` and a Warning event, since it can only read public repositories. Fine-grained PATs and GitHub App tokens are never flagged (they have no scopes), and neither is a classic PAT with no scopes at all, because GitHub's response for it looks the same. The result is cached with the access check for `GIT_CRED_TTL` (10m by default), so after adding the `repo` scope to the same token the warning clears within that period; putting a new token in the Secret is re-checked immediately if the Secret carries the `octovault.it/repository: "true"` label (otherwise at the next `GIT_CRED_TTL` recheck).
     - The token is read from the Secret's `data.password` only (annotations are not accepted).
 - **AWS SM** via IRSA/web-identity. Grant `secretsmanager:GetSecretValue` for referenced secrets, plus `kms:Decrypt` on the key if a secret uses a customer-managed KMS key.
+- **NCP Secret Manager** via static keys, NKS Pod Identity or Server Role. See [NCP Secret Manager](#ncp-secret-manager) for the permissions and key rotation.
 - **AWS PS** via IRSA/web-identity. Grant `ssm:GetParameter` for referenced parameters, plus `kms:Decrypt` on the key for `SecureString` parameters encrypted with a customer-managed KMS key and read with `withDecryption: true` (the default `aws/ssm` key needs no extra grant).
 - Operator writes into the target namespace. Targets are marked with the owning `OctoVault`'s UID
   (`octovault.it/owner-uid`) plus owner labels, **not** with `ownerReferences`, so Kubernetes garbage
@@ -513,11 +637,12 @@ A healthy deployment shows `conditional_hits_total` growing at roughly the same 
 
 | Metric | Type | Meaning |
 |---|---|---|
-| `octovault_external_cache_evictions_total{provider}` | counter | Entries evicted from an external source lookup cache because it was full. `provider` is `AwsSecretsManager` or `AwsParameterStore` |
+| `octovault_external_cache_evictions_total{provider}` | counter | Entries evicted from an external source lookup cache because it was full. `provider` is `AwsSecretsManager`, `AwsParameterStore` or `NcpSecretManager` |
 | `octovault_aws_cache_evictions_total{provider}` | counter | **Deprecated.** Same values for the AWS providers, kept for existing dashboards and alerts. Use `octovault_external_cache_evictions_total` |
 
 A steadily growing `octovault_external_cache_evictions_total` means more distinct references than
-`AWS_CACHE_MAX_ENTRIES` allows, so lookups keep missing the cache. Raise the limit.
+`AWS_CACHE_MAX_ENTRIES` (or `NCP_CACHE_MAX_ENTRIES`, per endpoint) allows, so lookups keep missing the cache.
+Raise the limit.
 
 ---
 

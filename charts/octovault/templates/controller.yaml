@@ -15,8 +15,11 @@ spec:
     metadata:
       labels:
         {{- include "octovault.labels" . | nindent 8 }}
+        {{- if include "octovault.ncpPodIdentity" . }}
+        nks.ncloud.com/pod-identity: "true"
+        {{- end }}
     spec:
-      serviceAccountName: {{ default (include "octovault.fullname" .) .Values.serviceAccount.name }}
+      serviceAccountName: {{ include "octovault.serviceaccount" . }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -68,6 +71,33 @@ spec:
               value: "{{ .Values.controller.env.AWS_PS_TTL }}"
             - name: AWS_CACHE_MAX_ENTRIES
               value: {{ include "octovault.intEnvFrom" (list .Values.controller.env "AWS_CACHE_MAX_ENTRIES" 1024) }}
+            {{- with (include "octovault.ncp" .) | fromYaml }}
+            {{- /* 꺼져 있으면 NCP env 를 하나도 렌더링하지 않는다(컨트롤러 기본값도 꺼짐). */}}
+            - name: NCP_SM_ENABLED
+              value: "true"
+            - name: NCP_SM_ENDPOINT
+              value: {{ .endpoint | default "kr" | quote }}
+            {{- with .allowedEndpoints }}
+            - name: NCP_SM_ALLOWED_ENDPOINTS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            - name: NCP_SM_TTL
+              value: {{ .ttl | default "1m" | quote }}
+            - name: NCP_CACHE_MAX_ENTRIES
+              value: {{ include "octovault.intEnvFrom" (list . "cacheMaxEntries" 1024) }}
+            {{- if .useServerRole }}
+            - name: NCP_USE_SERVER_ROLE
+              value: "true"
+            {{- end }}
+            {{- with .credentials }}
+            {{- if .existingSecret }}
+            - name: NCLOUD_ACCESS_KEY_ID_FILE
+              value: {{ printf "%s/%s" (.mountPath | default "/var/run/secrets/ncp") (.accessKeyKey | default "accessKey") | quote }}
+            - name: NCLOUD_SECRET_KEY_FILE
+              value: {{ printf "%s/%s" (.mountPath | default "/var/run/secrets/ncp") (.secretKeyKey | default "secretKey") | quote }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
             {{- range .Values.controller.extraEnv }}
             - name: {{ .name }}
               value: {{ .value | quote }}
@@ -95,6 +125,12 @@ spec:
               mountPath: {{ .Values.metrics.certPath }}
               readOnly: true
             {{- end }}
+            {{- with include "octovault.ncpKeySecret" . }}
+            {{- /* subPath 를 쓰지 않는다. subPath 마운트는 Secret 이 바뀌어도 갱신되지 않아 키 교체가 반영되지 않는다. */}}
+            - name: ncp-keys
+              mountPath: {{ (include "octovault.ncp" $ | fromYaml).credentials.mountPath | default "/var/run/secrets/ncp" }}
+              readOnly: true
+            {{- end }}
             {{- with .Values.controller.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -103,6 +139,11 @@ spec:
         - name: metrics-certs
           secret:
             secretName: {{ .Values.metrics.existingSecret }}
+        {{- end }}
+        {{- with include "octovault.ncpKeySecret" . }}
+        - name: ncp-keys
+          secret:
+            secretName: {{ . }}
         {{- end }}
         {{- with .Values.controller.extraVolumes }}
         {{- toYaml . | nindent 8 }}

@@ -63,6 +63,34 @@ controller:
     AWS_PS_TTL: "3m"
     AWS_CACHE_MAX_ENTRIES: "1024" # per provider; raise if octovault_external_cache_evictions_total keeps growing
 
+  # NCP (Naver Cloud Platform) Secret Manager. Off unless enabled; when off nothing is sent to NCP.
+  # When enabled with an invalid configuration (unknown endpoint, no credentials) the controller does not start.
+  # See README "NCP Secret Manager".
+  ncp:
+    enabled: false
+    # Endpoint used by items without ncpEndpoint: kr | kr-global | jp. URLs are not accepted.
+    endpoint: kr
+    # Other endpoints items may pick with ncpEndpoint, e.g. [kr-global]. The default endpoint is always allowed.
+    allowedEndpoints: []
+    ttl: "1m"
+    cacheMaxEntries: 1024    # per endpoint
+    # Pick exactly one credential source (static keys, Pod Identity, or Server Role). Flags must be true or false.
+    # While enabled, do not also set NCP_*/NCLOUD_* in extraEnv or use the volume name ncp-keys: rendering fails.
+    credentials:
+      # Static keys from an existing Secret, mounted as a volume (not subPath) so a key rotation is picked up
+      # without a restart.
+      existingSecret: ""     # e.g. octovault-ncp-keys
+      accessKeyKey: accessKey
+      secretKeyKey: secretKey
+      mountPath: /var/run/secrets/ncp
+    # NKS Pod Identity (Kubernetes 1.36+, NKS Pod Identity Webhook add-on). Adds the
+    # nks.ncloud.com/pod-identity label to the pod; link the ServiceAccount to a Service Role in NCP.
+    # Namespace + ServiceAccount name must be 38 characters or fewer. Not yet verified end to end.
+    podIdentity: false
+    # VPC server Server Role through the instance metadata API. Opt-in because the metadata address and path are
+    # the same as AWS EC2 IMDS.
+    useServerRole: false
+
   extraEnv: []             # [{name: FOO, value: BAR}, ...]
   extraVolumeMounts: []
   extraVolumes: []
