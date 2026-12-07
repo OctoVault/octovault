@@ -21,7 +21,7 @@ fullname, which the Deployment and RoleBindings have always used.
 
 
 {{- define "octovault.labels" -}}
-app.kubernetes.io/name: {{ include "octovault.name" . }}
+app.kubernetes.io/name: {{ include "octovault.name" . | quote }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
@@ -84,6 +84,19 @@ The map is rendered with toYaml directly: no include/fromYaml round trip, which 
 {{- if and $enabled $body -}}
 {{- toYaml $body -}}
 {{- end -}}
+{{- end }}
+
+{{/*
+octovault.flag renders a "--name=value" container arg, quoted. Takes (list name value valuesPath). A null value (the
+key set to null) fails rendering instead of reaching the controller as "--name=<nil>". These keys have been in
+values.yaml since the first chart version, so helm upgrade --reuse-values always has them.
+*/}}
+{{- define "octovault.flag" -}}
+{{- $value := index . 1 -}}
+{{- if kindIs "invalid" $value -}}
+{{- fail (printf "%s must be set" (index . 2)) -}}
+{{- end -}}
+{{- printf "%s=%v" (index . 0) $value | quote -}}
 {{- end }}
 
 {{/*

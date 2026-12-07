@@ -2,7 +2,7 @@
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ include "octovault.fullname" . }}
+  name: {{ include "octovault.fullname" . | quote }}
   labels:
     {{- include "octovault.labels" . | nindent 4 }}
 # Mirrors config/rbac/role.yaml, which controller-gen generates from the
@@ -50,7 +50,7 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ include "octovault.fullname" . }}-metrics-reader
+  name: {{ printf "%s-metrics-reader" (include "octovault.fullname" .) | quote }}
   labels:
     {{- include "octovault.labels" . | nindent 4 }}
 rules:
@@ -62,13 +62,13 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ include "octovault.fullname" $ }}-metrics-reader
+  name: {{ printf "%s-metrics-reader" (include "octovault.fullname" $) | quote }}
   labels:
     {{- include "octovault.labels" $ | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ include "octovault.fullname" $ }}-metrics-reader
+  name: {{ printf "%s-metrics-reader" (include "octovault.fullname" $) | quote }}
 subjects:
   {{- toYaml . | nindent 2 }}
 {{- end }}
