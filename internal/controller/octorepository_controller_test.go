@@ -317,6 +317,54 @@ func TestOctoRepository_AccessDenied(t *testing.T) {
 	require.Equal(t, metav1.ConditionFalse, ready.Status)
 }
 
+// 프로브가 5xx 로 실패하면 토큰 문제가 아니다. AccessDenied 대신 AccessCheckFailed 로 기록하고
+// 재검증 주기보다 짧게 다시 시도한다.
+func TestOctoRepository_TransientCheckFailure_NotAccessDenied(t *testing.T) {
+	ctx := context.Background()
+	scheme := schemeForRepoTests(t)
+
+	sec := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "creds", Namespace: "devops"},
+		Data:       map[string][]byte{"password": []byte("dummy")},
+	}
+	orepo := &octovaultv1alpha1.OctoRepository{
+		ObjectMeta: metav1.ObjectMeta{Name: "orepo"},
+		Spec: octovaultv1alpha1.OctoRepositorySpec{
+			Organization: "github.com/octovault",
+			CredentialsRef: octovaultv1alpha1.NamespacedObjectRef{
+				Name:      "creds",
+				Namespace: "devops",
+			},
+		},
+	}
+
+	cl := fakeClientRepo(t, scheme, sec, orepo)
+	r := &OctoRepositoryReconciler{
+		Client:   cl,
+		Scheme:   scheme,
+		Recorder: record.NewFakeRecorder(64),
+		Checker:  testChecker(),
+	}
+
+	restore := withHTTPStub(t, map[string]int{
+		"https://api.github.com/orgs/octovault/repos?per_page=1":  503,
+		"https://api.github.com/users/octovault/repos?per_page=1": 503,
+	})
+	defer restore()
+
+	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}})
+	require.NoError(t, err)
+	require.Greater(t, int64(res.RequeueAfter), int64(0))
+	require.LessOrEqual(t, res.RequeueAfter, transientAccessRetryInterval)
+
+	var got octovaultv1alpha1.OctoRepository
+	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: "orepo"}, &got))
+	ready := getReady(got.Status.Conditions)
+	require.NotNil(t, ready)
+	require.Equal(t, "AccessCheckFailed", ready.Reason)
+	require.Equal(t, metav1.ConditionFalse, ready.Status)
+}
+
 func TestOctoRepository_Success_Synced(t *testing.T) {
 	ctx := context.Background()
 	scheme := schemeForRepoTests(t)

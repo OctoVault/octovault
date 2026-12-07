@@ -79,6 +79,10 @@ type OctoRepositoryReconciler struct {
 // 1분이던 이전 기본값은 OctoRepository 하나당 시간당 60~120 요청을 소모했다.
 const DefaultCredentialRecheckInterval = 10 * time.Minute
 
+// transientAccessRetryInterval 자격증명 검증이 일시적 오류로 실패했을 때 다시 시도하기까지의 간격.
+// 에러를 반환해 controller-runtime 의 지수 백오프(5ms 부터)에 맡기면 GitHub 장애 중에 프로브가 몰린다.
+const transientAccessRetryInterval = time.Minute
+
 var (
 	orgURLPattern = regexp.MustCompile(`^github\.com/([A-Za-z0-9_.-]+)$`)
 
@@ -256,9 +260,21 @@ func (r *OctoRepositoryReconciler) checkAccessAndMaybeFail(ctx context.Context, 
 		return access, ctrl.Result{RequeueAfter: retryAfter}, true
 	}
 
-	r.setFailed(ctx, o, "AccessDenied", err.Error())
+	if ghclient.IsAccessDenied(err) {
 
-	return access, ctrl.Result{RequeueAfter: pollInterval}, true
+		r.setFailed(ctx, o, "AccessDenied", err.Error())
+
+		return access, ctrl.Result{RequeueAfter: pollInterval}, true
+	}
+
+	// 네트워크 오류, 타임아웃, 5xx 처럼 토큰과 무관한 일시적 실패. 접근 거부로 보고하지 않고,
+	// Checker 도 캐시하지 않으므로 재검증 주기보다 짧게 다시 시도한다.
+	logger.Info("credential check failed transiently; retrying",
+		"organization", o.Spec.Organization, "error", err.Error())
+
+	r.setFailed(ctx, o, "AccessCheckFailed", err.Error())
+
+	return access, ctrl.Result{RequeueAfter: min(pollInterval, transientAccessRetryInterval)}, true
 }
 
 // syncedAccess 검증에 성공했을 때 상태에 반영할 내용.

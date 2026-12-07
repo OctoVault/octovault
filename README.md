@@ -553,7 +553,9 @@ At the defaults (`pollInterval: 5m`, `GIT_CRED_TTL: 10m`), a single `OctoVault` 
 The controller reads `X-RateLimit-Remaining`, `X-RateLimit-Reset` and `Retry-After`,
 distinguishes a primary limit from a secondary one, and requeues only after the reported
 reset instead of continuing to poll. Status moves to `Failed` with reason `RateLimited`
-(distinct from `AccessDenied`, which means the token genuinely lacks access).
+(distinct from `AccessDenied`, which means the token genuinely lacks access). A probe that
+fails for a reason unrelated to the token — a network error, a timeout or a GitHub `5xx` — is
+reported as `AccessCheckFailed`, is not cached, and is retried within a minute.
 
 **If you still exhaust the limit**, in order of effect:
 

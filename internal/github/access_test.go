@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -298,4 +299,192 @@ func TestAccessChecker_PersonalAccount_ReportsPublicOnlyScope(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, res.LimitedToPublic)
 	require.Len(t, stub.requests, 3, "a known personal account goes straight to the user probe")
+}
+
+// 캐시된 rate limit 은 RetryAfter 를 지금 기준으로 다시 계산해야 한다. 처음 값을 그대로 주면
+// 호출자가 리셋 시각을 넘겨서까지 기다린다.
+func TestAccessChecker_CachedRateLimit_RecomputesRetryAfter(t *testing.T) {
+	ctx := context.Background()
+
+	now := time.Unix(1_700_000_000, 0)
+	reset := now.Add(9 * time.Minute)
+
+	stub := &stubRT{t: t}
+	stub.handler = func(r *http.Request) (*http.Response, error) {
+
+		resp := jsonResp(http.StatusForbidden, nil)
+		resp.Header.Set("X-RateLimit-Remaining", "0")
+		resp.Header.Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+
+		return resp, nil
+	}
+
+	c := newTestChecker(t, stub, &now)
+
+	first := c.Check(ctx, "github.com/acme", "tok")
+	retryAfter, limited := RetryAfterFor(first)
+	require.True(t, limited)
+	require.Equal(t, 9*time.Minute, retryAfter)
+
+	now = now.Add(5 * time.Minute)
+	cached := c.Check(ctx, "github.com/acme", "tok")
+	require.Len(t, stub.requests, 1, "리셋 전에는 캐시에서 돌려줘야 한다")
+
+	retryAfter, limited = RetryAfterFor(cached)
+	require.True(t, limited)
+	require.Equal(t, 4*time.Minute, retryAfter, "캐시 적중 시 남은 시간으로 다시 계산해야 한다")
+
+	// 캐시된 에러를 고쳐 쓰지 않아야 한다. 처음 받은 에러는 그대로다.
+	retryAfter, _ = RetryAfterFor(first)
+	require.Equal(t, 9*time.Minute, retryAfter)
+}
+
+// 네트워크 오류, 타임아웃, 5xx 같은 일시적 실패는 접근 거부가 아니며 캐시하지 않는다.
+func TestAccessChecker_TransientFailure_NotCachedNorDenied(t *testing.T) {
+	ctx := context.Background()
+
+	cases := []struct {
+		name    string
+		failure func() (*http.Response, error)
+	}{
+		{name: "5xx", failure: func() (*http.Response, error) { return jsonResp(http.StatusBadGateway, nil), nil }},
+		{name: "network error", failure: func() (*http.Response, error) { return nil, errors.New("connection reset by peer") }},
+		{name: "deadline", failure: func() (*http.Response, error) { return nil, context.DeadlineExceeded }},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Unix(1_700_000_000, 0)
+			failing := true
+
+			stub := &stubRT{t: t}
+			stub.handler = func(r *http.Request) (*http.Response, error) {
+				if failing {
+
+					return tc.failure()
+				}
+
+				return jsonResp(http.StatusOK, []any{}), nil
+			}
+
+			c := newTestChecker(t, stub, &now)
+
+			err := c.Check(ctx, "github.com/acme", "tok")
+			require.Error(t, err)
+			require.False(t, IsAccessDenied(err), "일시적 실패를 접근 거부로 분류하면 안 된다")
+
+			_, limited := RetryAfterFor(err)
+			require.False(t, limited)
+
+			// 바로 다음 검증에서 다시 프로브해 회복을 확인해야 한다.
+			failing = false
+			require.NoError(t, c.Check(ctx, "github.com/acme", "tok"))
+		})
+	}
+}
+
+// 401, 403(rate limit 아님), 404 는 확정적 거절이다.
+func TestAccessChecker_DefinitiveDenials(t *testing.T) {
+	ctx := context.Background()
+
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			now := time.Unix(1_700_000_000, 0)
+			stub := &stubRT{t: t}
+			stub.handler = func(r *http.Request) (*http.Response, error) {
+
+				return jsonResp(status, nil), nil
+			}
+
+			c := newTestChecker(t, stub, &now)
+
+			err := c.Check(ctx, "github.com/acme", "tok")
+			require.True(t, IsAccessDenied(err), "got %v", err)
+		})
+	}
+}
+
+// 조직 프로브는 거절, 사용자 프로브는 일시적 오류면 접근 거부로 확정하지 않는다.
+func TestAccessChecker_MixedFailure_IsNotDenied(t *testing.T) {
+	ctx := context.Background()
+
+	now := time.Unix(1_700_000_000, 0)
+	stub := &stubRT{t: t}
+	stub.handler = func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "/orgs/") {
+
+			return jsonResp(http.StatusNotFound, nil), nil
+		}
+
+		return jsonResp(http.StatusServiceUnavailable, nil), nil
+	}
+
+	c := newTestChecker(t, stub, &now)
+
+	err := c.Check(ctx, "github.com/someone", "tok")
+	require.Error(t, err)
+	require.False(t, IsAccessDenied(err))
+
+	require.Error(t, c.Check(ctx, "github.com/someone", "tok"))
+	require.Len(t, stub.requests, 4, "일시적 실패는 캐시하지 않으므로 다시 프로브한다")
+}
+
+// 개인 계정으로 기억된 owner 의 사용자 프로브가 rate limit 이면 조직 프로브를 보내지 않는다.
+func TestAccessChecker_PreferUser_RateLimit_SkipsOrgProbe(t *testing.T) {
+	ctx := context.Background()
+
+	now := time.Unix(1_700_000_000, 0)
+	reset := now.Add(30 * time.Minute)
+	limitedNow := false
+
+	stub := &stubRT{t: t}
+	stub.handler = func(r *http.Request) (*http.Response, error) {
+		if limitedNow {
+
+			resp := jsonResp(http.StatusForbidden, nil)
+			resp.Header.Set("X-RateLimit-Remaining", "0")
+			resp.Header.Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+
+			return resp, nil
+		}
+
+		if strings.Contains(r.URL.Path, "/users/eugene/repos") {
+
+			return jsonResp(http.StatusOK, []any{}), nil
+		}
+
+		return jsonResp(http.StatusNotFound, nil), nil
+	}
+
+	c := newTestChecker(t, stub, &now)
+
+	require.NoError(t, c.Check(ctx, "github.com/eugene", "tok"))
+	require.Len(t, stub.requests, 2)
+
+	now = now.Add(11 * time.Minute)
+	limitedNow = true
+
+	err := c.Check(ctx, "github.com/eugene", "tok")
+	_, limited := RetryAfterFor(err)
+	require.True(t, limited)
+	require.Len(t, stub.requests, 3, "사용자 프로브가 rate limit 이면 조직 프로브를 보내지 않아야 한다")
+	require.Contains(t, stub.requests[2].URL.Path, "/users/eugene/repos")
+}
+
+// owner 는 경로 세그먼트 하나로 이스케이프돼야 한다. 그렇지 않으면 "/" 가 다른 엔드포인트를 가리킨다.
+func TestAccessChecker_EscapesOwnerInProbeURL(t *testing.T) {
+	ctx := context.Background()
+
+	now := time.Unix(1_700_000_000, 0)
+	stub := &stubRT{t: t}
+	stub.handler = func(r *http.Request) (*http.Response, error) {
+
+		return jsonResp(http.StatusOK, []any{}), nil
+	}
+
+	c := newTestChecker(t, stub, &now)
+
+	require.NoError(t, c.Check(ctx, "github.com/acme/x", "tok"))
+	require.Len(t, stub.requests, 1)
+	require.Equal(t, "/orgs/acme%2Fx/repos", stub.requests[0].URL.EscapedPath())
 }

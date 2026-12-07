@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -57,6 +58,33 @@ type AccessResult struct {
 	// LimitedToPublic 클래식 PAT 의 X-OAuth-Scopes 에 "repo" 가 없어 public 저장소만 읽을 수 있다.
 	// fine-grained PAT 나 GitHub App 토큰은 이 헤더를 보내지 않으므로 항상 false 다.
 	LimitedToPublic bool
+}
+
+// AccessDeniedError GitHub 가 자격증명이나 대상을 확정적으로 거절했다(401, rate limit 이 아닌 403, 404).
+//
+// 같은 토큰으로 바로 다시 물어도 결과가 같으므로 negative TTL 동안 캐시한다. 네트워크 오류, 타임아웃,
+// 5xx 같은 일시적 실패는 이 타입이 아니며 캐시하지 않는다. 그런 실패를 접근 거부로 보고하면
+// GitHub 가 잠깐 흔들린 것만으로 negative TTL 내내 Failed/AccessDenied 로 남는다.
+type AccessDeniedError struct {
+	msg string
+}
+
+func (e *AccessDeniedError) Error() string {
+
+	return e.msg
+}
+
+// IsAccessDenied 에러 체인에 확정적인 접근 거부(AccessDeniedError)가 있는지 확인한다.
+func IsAccessDenied(err error) bool {
+
+	var denied *AccessDeniedError
+
+	return errors.As(err, &denied)
+}
+
+func denied(format string, args ...any) error {
+
+	return &AccessDeniedError{msg: fmt.Sprintf(format, args...)}
 }
 
 type accessEntry struct {
@@ -143,7 +171,7 @@ func (a *AccessChecker) CheckAccess(ctx context.Context, org, token string) (Acc
 
 		ovmetrics.CredentialCheckCacheTotal.WithLabelValues("hit").Inc()
 
-		return prev.result, prev.err
+		return prev.result, cachedError(prev, now)
 	}
 
 	ovmetrics.CredentialCheckCacheTotal.WithLabelValues("miss").Inc()
@@ -154,6 +182,8 @@ func (a *AccessChecker) CheckAccess(ctx context.Context, org, token string) (Acc
 		preferUser: hadPrev && prev.preferUser,
 	})
 
+	// 일시적 실패는 TTL 0 으로 넣어 다음 검증에서 바로 다시 프로브하게 한다. 항목은 남겨 두어야
+	// preferUser 기억이 사라지지 않는다.
 	result := AccessResult{LimitedToPublic: outcome.limitedToPublic}
 	a.cache.Put(key, accessEntry{
 		err:        err,
@@ -176,18 +206,35 @@ type probeOutcome struct {
 	limitedToPublic bool
 }
 
+// cachedError 캐시된 실패를 돌려준다. rate limit 이면 RetryAfter 를 지금 기준으로 다시 계산한다.
+// 처음 계산한 값을 그대로 돌려주면 캐시에 오래 머물수록 호출자가 리셋 시각을 넘겨서까지 기다린다.
+func cachedError(e accessEntry, now time.Time) error {
+
+	rle, ok := AsRateLimitError(e.err)
+	if !ok {
+
+		return e.err
+	}
+
+	fresh := *rle
+	fresh.RetryAfter = clampBackoff(e.expiresAt.Sub(now))
+
+	return &fresh
+}
+
 // probe 접근 가능 여부를 실제로 확인한다.
 func (a *AccessChecker) probe(ctx context.Context, target probeTarget) (probeOutcome, error) {
 
+	owner := url.PathEscape(target.owner)
 	orgProbe := probeSpec{
-		url:     fmt.Sprintf("%s/orgs/%s/repos?per_page=1", a.baseURL, target.owner),
+		url:     fmt.Sprintf("%s/orgs/%s/repos?per_page=1", a.baseURL, owner),
 		kind:    "org-probe",
 		subject: "organization",
 		owner:   target.owner,
 		token:   target.token,
 	}
 	userProbe := probeSpec{
-		url:     fmt.Sprintf("%s/users/%s/repos?per_page=1", a.baseURL, target.owner),
+		url:     fmt.Sprintf("%s/users/%s/repos?per_page=1", a.baseURL, owner),
 		kind:    "user-probe",
 		subject: "user",
 		owner:   target.owner,
@@ -195,9 +242,18 @@ func (a *AccessChecker) probe(ctx context.Context, target probeTarget) (probeOut
 	}
 
 	if target.preferUser {
-		if limited, err := a.probeList(ctx, userProbe); err == nil {
+
+		limited, err := a.probeList(ctx, userProbe)
+		if err == nil {
 
 			return probeOutcome{preferUser: true, limitedToPublic: limited}, nil
+		}
+
+		// 조직 프로브로 넘어가는 것은 owner 가 조직으로 바뀌었을 수 있는 확정적 거절일 때뿐이다.
+		// rate limit 이나 일시적 오류면 조직 프로브도 같은 이유로 실패하고 한도만 더 쓴다.
+		if !IsAccessDenied(err) {
+
+			return probeOutcome{preferUser: true}, err
 		}
 	}
 
@@ -220,10 +276,23 @@ func (a *AccessChecker) probe(ctx context.Context, target probeTarget) (probeOut
 		return probeOutcome{preferUser: true, limitedToPublic: limited}, nil
 	}
 
+	// 사용자 프로브에서 rate limit 에 걸렸으면 그 에러를 그대로 돌려줘야 호출자가 리셋 시각까지 기다린다.
+	if _, rateLimited := AsRateLimitError(userErr); rateLimited {
+
+		return probeOutcome{preferUser: target.preferUser}, userErr
+	}
+
+	// 두 프로브가 모두 확정적으로 거절됐을 때만 접근 거부다. 하나라도 일시적 오류면 다시 물어볼 가치가 있다.
+	if IsAccessDenied(orgErr) && IsAccessDenied(userErr) {
+
+		return probeOutcome{preferUser: target.preferUser}, denied("org probe failed: %v; user probe failed: %v", orgErr, userErr)
+	}
+
 	return probeOutcome{preferUser: target.preferUser}, fmt.Errorf("org probe failed: %v; user probe failed: %v", orgErr, userErr)
 }
 
-// cacheTTLFor rate limit 이면 리셋 시점까지 캐시해 재시도를 막는다.
+// cacheTTLFor rate limit 이면 리셋 시점까지 캐시해 재시도를 막는다. 확정적인 거절은 negative TTL 동안,
+// 그 밖의 실패(네트워크 오류, 타임아웃, 컨텍스트 취소, 5xx)는 캐시하지 않는다.
 func (a *AccessChecker) cacheTTLFor(err error) time.Duration {
 	if err == nil {
 
@@ -235,7 +304,12 @@ func (a *AccessChecker) cacheTTLFor(err error) time.Duration {
 		return rle.RetryAfter
 	}
 
-	return a.negativeTTL
+	if IsAccessDenied(err) {
+
+		return a.negativeTTL
+	}
+
+	return 0
 }
 
 type probeSpec struct {
@@ -280,7 +354,7 @@ func (a *AccessChecker) probeList(ctx context.Context, spec probeSpec) (bool, er
 		return limitedToPublic(resp.Header), nil
 
 	case http.StatusUnauthorized:
-		return false, errors.New("401 unauthorized: invalid token or scope")
+		return false, denied("401 unauthorized: invalid token or scope")
 
 	case http.StatusForbidden, http.StatusTooManyRequests:
 		peek, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
@@ -290,10 +364,10 @@ func (a *AccessChecker) probeList(ctx context.Context, spec probeSpec) (bool, er
 			return false, rle
 		}
 
-		return false, errors.New("403 forbidden: token lacks access to the resource")
+		return false, denied("403 forbidden: token lacks access to the resource")
 
 	case http.StatusNotFound:
-		return false, fmt.Errorf("404 not found: no access to the %s %q or it does not exist", spec.subject, spec.owner)
+		return false, denied("404 not found: no access to the %s %q or it does not exist", spec.subject, spec.owner)
 
 	default:
 		return false, fmt.Errorf("%d unexpected: cannot verify %s %q", resp.StatusCode, spec.subject, spec.owner)
