@@ -45,7 +45,8 @@ type targetKind interface {
 // targetKinds 모든 대상 종류. 삭제 때 놓아주기와 이전 버전 이관은 종류와 상관없이 모두 본다.
 var targetKinds = []targetKind{configMapKind{}, secretKind{}}
 
-// targetKindOf metadata.type(parseValues 가 검증한 값)에 맞는 종류.
+// targetKindOf metadata.type 에 맞는 종류. 모르는 이름이면 nil 이다. 문자열을 종류로 바꾸는 곳은 parseValues
+// 하나이고, 그 뒤로는 targetKind 로 다룬다.
 func targetKindOf(name string) targetKind {
 	for _, k := range targetKinds {
 		if k.name() == name {
@@ -57,14 +58,19 @@ func targetKindOf(name string) targetKind {
 	return nil
 }
 
-// otherTargetKind metadata.type 이 바뀌었을 때 정리할 이전 종류.
-func otherTargetKind(kind targetKind) targetKind {
-	if _, ok := kind.(configMapKind); ok {
+// otherTargetKinds metadata.type 이 바뀌었을 때 정리할 이전 종류들(kind 를 뺀 모든 종류). 종류 목록은
+// targetKinds 하나뿐이다.
+func otherTargetKinds(kind targetKind) []targetKind {
 
-		return secretKind{}
+	out := make([]targetKind, 0, len(targetKinds)-1)
+	for _, k := range targetKinds {
+		if k.name() != kind.name() {
+
+			out = append(out, k)
+		}
 	}
 
-	return configMapKind{}
+	return out
 }
 
 // lowerName 에러 메시지에 쓰는 이름(configmap, secret).

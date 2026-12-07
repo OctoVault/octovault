@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"golang.org/x/time/rate"
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -22,14 +24,61 @@ import (
 const ErrorRetryBaseInterval = 5 * time.Second
 
 // newRateLimiter 에러로 끝난 reconcile 의 재시도 간격. 객체마다 ErrorRetryBaseInterval 에서 시작해 두 배씩
-// 늘리되 maxDelay(poll 주기)를 넘지 않는다. 오래 가는 장애가 poll 보다 많은 외부 호출을 만들지 않게 한다.
+// 늘리되 그 객체의 poll 주기(maxDelayOf)를 넘지 않는다. 오래 가는 장애가 poll 보다 많은 외부 호출을 만들지 않게
+// 한다. poll 주기는 객체마다 다르므로(spec.pollInterval) 상한도 객체마다 정한다.
 // 전체 재시도 속도는 controller-runtime 기본과 같은 bucket(10 qps, burst 100)으로 함께 제한한다.
-func newRateLimiter(maxDelay time.Duration) workqueue.TypedRateLimiter[reconcile.Request] {
+func newRateLimiter(maxDelayOf func(reconcile.Request) time.Duration) workqueue.TypedRateLimiter[reconcile.Request] {
 
 	return workqueue.NewTypedMaxOfRateLimiter(
-		workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](ErrorRetryBaseInterval, max(maxDelay, ErrorRetryBaseInterval)),
+		&perItemCappedBackoff{base: ErrorRetryBaseInterval, maxDelayOf: maxDelayOf, failures: map[reconcile.Request]int{}},
 		&workqueue.TypedBucketRateLimiter[reconcile.Request]{Limiter: rate.NewLimiter(rate.Limit(10), 100)},
 	)
+}
+
+// perItemCappedBackoff workqueue 의 지수 백오프와 같지만 상한을 객체마다 maxDelayOf 로 정한다.
+type perItemCappedBackoff struct {
+	base       time.Duration
+	maxDelayOf func(reconcile.Request) time.Duration
+
+	mu       sync.Mutex
+	failures map[reconcile.Request]int
+}
+
+func (b *perItemCappedBackoff) When(item reconcile.Request) time.Duration {
+
+	b.mu.Lock()
+	n := b.failures[item]
+	b.failures[item] = n + 1
+	b.mu.Unlock()
+
+	limit := max(b.maxDelayOf(item), b.base)
+
+	// base<<n 이 넘치기 전에 상한에서 멈춘다.
+	d := b.base
+	for range n {
+		if d >= limit {
+
+			break
+		}
+		d *= 2
+	}
+
+	return min(d, limit)
+}
+
+func (b *perItemCappedBackoff) Forget(item reconcile.Request) {
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.failures, item)
+}
+
+func (b *perItemCappedBackoff) NumRequeues(item reconcile.Request) int {
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.failures[item]
 }
 
 // syncFailure 상태(Ready=False)에 기록할 실패. reconcile 이 끝날 때 settle 이 상태에 반영한다.
@@ -69,11 +118,15 @@ func permanentFailure(reason, msg string) error {
 // settle reconcile 의 결과를 controller-runtime 에 돌려줄 결과로 바꾼다. err 에 syncFailure 가 있으면
 // record 로 상태에 남긴다.
 //
+// 실패는 시도마다 한 번 로그로 남긴다. 일시적 실패는 err 로 돌려주므로 controller-runtime 이 남기고,
+// TerminalError 는 err 를 돌려주지 않으므로 여기서 남긴다. 그 밖의 곳(헬퍼, sync)에서는 실패를 로그로
+// 남기지 않는다. 남기면 같은 실패가 두 번 찍힌다.
+//
 // TerminalError 를 controller-runtime 에 그대로 돌려주지 않는다. 그러면 RequeueAfter 까지 버려져 객체가
 // 바뀌기 전에는 다시 보지 않는다. 이 실패들은 대부분 Git 의 values.yaml, 외부 시크릿, RBAC 처럼 객체 밖에서
 // 고쳐지므로 poll 주기로 다시 봐야 한다. 그래서 TerminalError 는 "백오프로 재시도하지 않는다"는 표시로만 쓰고
 // 여기서 poll 요청으로 바꾼다.
-func settle(res ctrl.Result, err error, poll time.Duration, record func(reason, msg string)) (ctrl.Result, error) {
+func settle(ctx context.Context, res ctrl.Result, err error, poll time.Duration, record func(reason, msg string)) (ctrl.Result, error) {
 
 	var f *syncFailure
 	if errors.As(err, &f) {
@@ -86,12 +139,15 @@ func settle(res ctrl.Result, err error, poll time.Duration, record func(reason, 
 		return res, err
 	}
 
+	retryAfter := poll
 	if f != nil && f.retryAfter > 0 {
 
-		return ctrl.Result{RequeueAfter: f.retryAfter}, nil
+		retryAfter = f.retryAfter
 	}
 
-	return ctrl.Result{RequeueAfter: poll}, nil
+	logf.FromContext(ctx).Error(err, "sync failed; retrying later", "retryAfter", retryAfter)
+
+	return ctrl.Result{RequeueAfter: retryAfter}, nil
 }
 
 // patchStatus status 서브리소스에 before 와의 차이만 merge patch 로 쓴다. resourceVersion 을 함께 보내

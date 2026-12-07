@@ -15,21 +15,25 @@ func testSpec(provider string, types ...string) Spec {
 		Types:                types,
 		Reasons:              Reasons{NotConfigured: "NC", FetchFailed: "FF", JSONKeyFailed: "JK"},
 		NotConfiguredMessage: func(string) string { return "not configured" },
-		MissingNameFormat:    "item %q has no name",
+		MissingNameMessage:   func(key string) string { return "item " + key + " has no name" },
 		FetchSubject:         "test source",
 		JSONKeySubject:       "test",
 	}
 }
 
-func valueSource(v string) Source {
-	return SourceFunc(func(context.Context, Ref) (Value, error) { return Value{Data: []byte(v)}, nil })
+func valueSource(v string) SourceProvider {
+	return func() Source {
+		return SourceFunc(func(context.Context, Ref) (Value, error) { return Value{Data: []byte(v)}, nil })
+	}
 }
+
+func notConfigured() Source { return nil }
 
 func TestRegistry_LookupByAnyTypeName(t *testing.T) {
 
 	reg := NewRegistry()
 	reg.Register(testSpec("A", "AType", "alias"), valueSource("a"))
-	reg.Register(testSpec("B", "BType"), nil)
+	reg.Register(testSpec("B", "BType"), notConfigured)
 
 	for _, typ := range []string{"AType", "atype", "  ALIAS "} {
 
@@ -53,30 +57,52 @@ func TestRegistry_LookupByAnyTypeName(t *testing.T) {
 func TestRegistry_RejectsDuplicateAndIncompleteSpecs(t *testing.T) {
 
 	reg := NewRegistry()
-	reg.Register(testSpec("A", "x"), nil)
-	assert.Panics(t, func() { reg.Register(testSpec("B", " X "), nil) }, "type names are compared case-insensitively")
+	reg.Register(testSpec("A", "x"), notConfigured)
+	assert.Panics(t, func() { reg.Register(testSpec("B", " X "), notConfigured) }, "type names are compared case-insensitively")
 
 	incomplete := testSpec("C", "c")
 	incomplete.Reasons.JSONKeyFailed = ""
-	assert.Panics(t, func() { reg.Register(incomplete, nil) })
+	assert.Panics(t, func() { reg.Register(incomplete, notConfigured) })
 
 	noTypes := testSpec("D")
-	assert.Panics(t, func() { reg.Register(noTypes, nil) })
+	assert.Panics(t, func() { reg.Register(noTypes, notConfigured) })
+
+	stageWithoutNormalizer := testSpec("E", "e")
+	stageWithoutNormalizer.StageSupported = true
+	assert.Panics(t, func() { reg.Register(stageWithoutNormalizer, notConfigured) })
+
+	assert.Panics(t, func() { reg.Register(testSpec("F", "f"), nil) })
 }
 
-// middleware 는 조회 전에 끼어들 수 있어야 한다(예: OctoRepository 별 허용 목록). 먼저 Use 한 것이 바깥이고,
-// 설정되지 않은 소스는 감싸지 않는다.
+// Source 는 Lookup 때 얻는다. 등록한 뒤 provider 가 설정되거나 바뀌어도 그대로 따른다.
+func TestRegistry_SourceIsResolvedOnEveryLookup(t *testing.T) {
+
+	var current Source
+	reg := NewRegistry()
+	reg.Register(testSpec("A", "a"), func() Source { return current })
+
+	_, src, _ := reg.Lookup("a")
+	assert.Nil(t, src)
+
+	current = valueSource("later")()
+	_, src, _ = reg.Lookup("a")
+	require.NotNil(t, src, "a provider configured after registration is used")
+	v, err := src.Fetch(context.Background(), Ref{})
+	require.NoError(t, err)
+	assert.Equal(t, "later", string(v.Data))
+}
+
+// middleware 는 조회 전에 끼어들 수 있어야 한다(예: OctoRepository 별 허용 목록). 만들 때 정하고 앞의 것이
+// 바깥이며, 설정되지 않은 소스는 감싸지 않는다.
 func TestRegistry_Middleware(t *testing.T) {
 
-	reg := NewRegistry()
 	called := false
-	reg.Register(testSpec("A", "a"), SourceFunc(func(context.Context, Ref) (Value, error) {
+	source := SourceFunc(func(context.Context, Ref) (Value, error) {
 
 		called = true
 
 		return Value{Data: []byte("v")}, nil
-	}))
-	reg.Register(testSpec("B", "b"), nil)
+	})
 
 	var order []string
 	trace := func(name string) Middleware {
@@ -100,7 +126,9 @@ func TestRegistry_Middleware(t *testing.T) {
 			return next.Fetch(ctx, ref)
 		})
 	}
-	reg.Use(trace("outer"), trace("inner"), deny)
+	reg := NewRegistry(trace("outer"), trace("inner"), deny)
+	reg.Register(testSpec("A", "a"), func() Source { return source })
+	reg.Register(testSpec("B", "b"), notConfigured)
 
 	_, src, _ := reg.Lookup("a")
 	_, err := src.Fetch(context.Background(), Ref{Name: "forbidden"})
@@ -129,10 +157,11 @@ func TestSpec_ExtractJSONKey(t *testing.T) {
 	assert.Equal(t, "custom", string(got))
 }
 
-func TestInvalidRefError(t *testing.T) {
+func TestDeniedError(t *testing.T) {
 
-	cause := errors.New("bad stage")
-	var err error = &InvalidRefError{Err: cause}
-	assert.ErrorIs(t, err, cause)
-	assert.Equal(t, "bad stage", err.Error())
+	var err error = &DeniedError{Reason: "NotAllowed", Message: "data item \"K\" is not allowed"}
+	var denied *DeniedError
+	require.ErrorAs(t, err, &denied)
+	assert.Equal(t, "NotAllowed", denied.Reason)
+	assert.Equal(t, "data item \"K\" is not allowed", err.Error())
 }

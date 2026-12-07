@@ -1,9 +1,8 @@
 package controller
 
 import (
-	"reflect"
-
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -56,7 +55,8 @@ func targetChanged(oldObj, newObj client.Object) bool {
 	newCM, okNew := newObj.(*corev1.ConfigMap)
 	if okOld && okNew {
 
-		return !reflect.DeepEqual(oldCM.Data, newCM.Data) || !reflect.DeepEqual(oldCM.BinaryData, newCM.BinaryData)
+		// applyConfigMap 과 같은 기준(equality.Semantic: nil 과 빈 맵을 같게 본다)으로 비교한다.
+		return !equality.Semantic.DeepEqual(oldCM.Data, newCM.Data) || !equality.Semantic.DeepEqual(oldCM.BinaryData, newCM.BinaryData)
 	}
 
 	return false
