@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -424,25 +423,14 @@ func repositoryOwner(repository string) (string, bool) {
 	return owner, true
 }
 
+// normalizeRepoName "owner/repo" 에서 마지막 '/' 뒤의 저장소 이름. '/' 가 없으면 그대로.
 func normalizeRepoName(s string) string {
-	for i := len(s) - 1; i >= 0; i-- {
-		if s[i] == '/' {
 
-			return s[i+1:]
-		}
-	}
-
-	return s
+	return s[strings.LastIndexByte(s, '/')+1:]
 }
 
+// sortedCopy 정렬한 복사본. 비었으면 nil.
 func sortedCopy(in []string) []string {
-	if len(in) == 0 {
 
-		return nil
-	}
-
-	out := append([]string(nil), in...)
-	sort.Strings(out)
-
-	return out
+	return slices.Sorted(slices.Values(in))
 }

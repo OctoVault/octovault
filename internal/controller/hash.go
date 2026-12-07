@@ -3,15 +3,15 @@ package controller
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"sort"
+	"maps"
+	"slices"
 )
 
 func shortSHA(b []byte) string {
 
-	h := sha256.New()
-	h.Write(b)
+	sum := sha256.Sum256(b)
 
-	return hex.EncodeToString(h.Sum(nil))[:8]
+	return hex.EncodeToString(sum[:])[:8]
 }
 
 func sha256OfStringMap(m map[string]string) string {
@@ -20,15 +20,8 @@ func sha256OfStringMap(m map[string]string) string {
 		return ""
 	}
 
-	keys := make([]string, 0, len(m))
-	for k := range m {
-
-		keys = append(keys, k)
-	}
-
-	sort.Strings(keys)
 	h := sha256.New()
-	for _, k := range keys {
+	for _, k := range slices.Sorted(maps.Keys(m)) {
 
 		h.Write([]byte(k))
 		h.Write([]byte{0})
@@ -45,15 +38,8 @@ func sha256OfBytesMap(m map[string][]byte) string {
 		return ""
 	}
 
-	keys := make([]string, 0, len(m))
-	for k := range m {
-
-		keys = append(keys, k)
-	}
-
-	sort.Strings(keys)
 	h := sha256.New()
-	for _, k := range keys {
+	for _, k := range slices.Sorted(maps.Keys(m)) {
 
 		h.Write([]byte(k))
 		h.Write([]byte{0})

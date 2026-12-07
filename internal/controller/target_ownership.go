@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -217,14 +218,14 @@ func (r *OctoVaultReconciler) mapTargetToOctoVault(ctx context.Context, obj clie
 
 // splitOwner "<ns>/<name>" 을 나눈다. 형식이 맞지 않으면 빈 문자열.
 func splitOwner(v string) (string, string) {
-	for i := 0; i < len(v); i++ {
-		if v[i] == '/' {
 
-			return v[:i], v[i+1:]
-		}
+	ns, name, found := strings.Cut(v, "/")
+	if !found {
+
+		return "", ""
 	}
 
-	return "", ""
+	return ns, name
 }
 
 // migrateLegacyOwnerRefs 이 OctoVault 가 만든 대상 중 이전 버전의 ownerReference 가 남은 것을 모두
