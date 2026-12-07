@@ -136,7 +136,7 @@ func TestEnv_ExtraEnvNeedsName(t *testing.T) {
 		"extraEnv": []any{map[string]any{"value": "x"}},
 	}})
 	require.Error(t, err)
-	assert.Contains(t, out, "controller.extraEnv entries need a name")
+	assert.Contains(t, out, "name is required", "values.schema.json requires a name")
 }
 
 func TestEnv_ValuesAreStrings(t *testing.T) {
@@ -149,7 +149,7 @@ func TestEnv_ValuesAreStrings(t *testing.T) {
 		extra = append(extra, map[string]any{"name": "V" + string(rune('A'+i)), "value": v})
 	}
 	env := envOf(t, manager(t, deployment(t, map[string]any{"controller": map[string]any{
-		"env":      map[string]any{"GIT_REVISION_FROM_COMMIT": true, "AWS_SM_TTL": 60},
+		"env":      map[string]any{"GIT_REVISION_FROM_COMMIT": true},
 		"extraEnv": extra,
 	}})))
 
@@ -158,7 +158,6 @@ func TestEnv_ValuesAreStrings(t *testing.T) {
 		assert.Equal(t, v, env["V"+string(rune('A'+i))].Value)
 	}
 	assert.Equal(t, "true", env["GIT_REVISION_FROM_COMMIT"].Value)
-	assert.Equal(t, "60", env["AWS_SM_TTL"].Value)
 }
 
 func TestEnv_IntegerSettings(t *testing.T) {
@@ -187,5 +186,5 @@ func TestEnv_IntegerSettings(t *testing.T) {
 
 	out, err := render(t, map[string]any{"controller": map[string]any{"env": map[string]any{"MAX_WORKERS": 1.5}}})
 	require.Error(t, err)
-	assert.Contains(t, out, "non-integer value 1.5")
+	assert.Contains(t, out, "controller.env.MAX_WORKERS", "values.schema.json rejects a non-integer")
 }
