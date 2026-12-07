@@ -183,6 +183,14 @@ status:
 `values.yaml` must be under 1MB: GitHub's contents API does not return larger files inline, and the resulting
 `ConfigMap`/`Secret` is limited to 1MiB anyway.
 
+Only the keys shown below are accepted, spelled exactly as shown (keys are case-sensitive). An unknown key (a
+typo such as `jsonKye` or `jsonkey`, or a field this version does not support), a key repeated in the same
+mapping, or more than one YAML document with content (separated by `---`) fails the sync with `ParseFailed`,
+instead of being dropped silently. Empty documents are fine. Overriding a key brought in with a merge key
+(`<<: *base`) is allowed; define the anchor inside `spec.data` (for example on the first item), since an
+extra top-level key that only holds an anchor is an unknown key. Values are read as YAML 1.2:
+unquoted `on`, `yes` or `n` stay as written.
+
 #### ConfigMap
 ```yaml
 metadata:
@@ -339,7 +347,25 @@ Breaking changes to check before upgrading:
   points at a number, it is copied exactly as written; when it points at an object or array, that value is
   re-encoded as compact JSON (whitespace dropped, object keys sorted) with its numbers left as written. The
   resulting Secret value can change on the first sync after upgrading.
-- **`stage` on non-NCP items now fails the sync.** `values.yaml` is parsed leniently, so a
+- **`values.yaml` is parsed strictly.** Earlier versions dropped any key they did not know (so a typo like
+  `jsonKye` silently read the whole value), kept the last of two repeated keys, matched keys case-insensitively
+  and ignored everything after a `---`. Now an unknown key, a repeated key, a key in a different case
+  (`jsonkey`, `Metadata`) or a second document with content fails with `ParseFailed`; the message names the key and line,
+  and the existing target is left as it is. Before upgrading, remove extra keys (including top-level ones next
+  to `metadata` and `spec`; move an anchor kept in such a key into `spec.data`) and repeated keys, and fix the
+  case of keys. To find affected objects after upgrading:
+
+  ```bash
+  kubectl get octovault -A -o json | jq -r '.items[]
+    | select(any(.status.conditions[]?; .type=="Ready" and .reason=="ParseFailed"))
+    | "\(.metadata.namespace)/\(.metadata.name): \(.status.conditions[] | select(.type=="Ready") | .message)"'
+  ```
+
+- **Unquoted `on`, `off`, `yes`, `no`, `y`, `n` in string fields are kept as written.** They used to be read
+  as YAML 1.1 booleans, so `value: on` synced `true` and `name: n` looked up a secret named `false`. Such a
+  value can change on the first sync after upgrading.
+
+- **`stage` on non-NCP items now fails the sync.** `values.yaml` used to be parsed leniently, so a
   `stage:` on a `Text`, `AwsSecretManager` or `AwsParameterStore` item used to be ignored silently. Those items
   now fail with `InvalidData` ("stage is only supported for NcpSecretManager"): someone who wrote
   `stage: previous` on an AWS item expects the previous value and would otherwise get the current one. Remove the

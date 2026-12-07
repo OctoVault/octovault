@@ -1,7 +1,9 @@
 package controller
 
 import (
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 
@@ -55,4 +57,20 @@ func TestReadyConditionEqual(t *testing.T) {
 	changed := ready
 	changed.Message = "different"
 	assert.False(t, readyConditionEqual([]metav1.Condition{ready}, []metav1.Condition{changed}))
+}
+
+func TestStatusMessage_Bounded(t *testing.T) {
+
+	assert.Equal(t, "short", statusMessage("short"))
+	exact := strings.Repeat("가", MaxStatusMessageLen)
+	assert.Equal(t, exact, statusMessage(exact))
+
+	long := strings.Repeat("가", MaxStatusMessageLen+10)
+	got := statusMessage(long)
+	assert.Equal(t, MaxStatusMessageLen, utf8.RuneCountInString(got))
+	assert.True(t, utf8.ValidString(got))
+	assert.True(t, strings.HasSuffix(got, " ... (truncated)"))
+
+	conds := upsertReadyCondition(nil, metav1.ConditionFalse, "X", long)
+	assert.Equal(t, got, conds[0].Message)
 }

@@ -161,7 +161,7 @@ func (r *OctoRepositoryReconciler) validateOrganizationAndMaybeFail(ctx context.
 	prev := o.Status
 	orgField := strings.TrimSpace(o.Spec.Organization)
 	if orgField == "" || !orgURLPattern.MatchString(orgField) {
-		msg := fmt.Sprintf("organization must be in the format github.com/<org>, got %s", orgField)
+		msg := statusMessage(fmt.Sprintf("organization must be in the format github.com/<org>, got %s", orgField))
 		desired := prev
 		desired.Phase = octovaultv1alpha1.OctoRepoPhaseFailed
 		desired.Message = msg
@@ -314,6 +314,7 @@ func (r *OctoRepositoryReconciler) setSynced(ctx context.Context, o *octovaultv1
 // setFailed 실패 상태를 기록한다. 기록에 실패하면 이벤트를 남기지 않고, 재시도는 statusWrites 가 정한다.
 func (r *OctoRepositoryReconciler) setFailed(ctx context.Context, o *octovaultv1alpha1.OctoRepository, reason, msg string) {
 
+	msg = statusMessage(msg)
 	prev := o.Status
 	desired := prev
 	desired.Phase = octovaultv1alpha1.OctoRepoPhaseFailed
