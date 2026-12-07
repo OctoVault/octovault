@@ -79,12 +79,9 @@ type OctoRepositoryReconciler struct {
 // 1분이던 이전 기본값은 OctoRepository 하나당 시간당 60~120 요청을 소모했다.
 const DefaultCredentialRecheckInterval = 10 * time.Minute
 
-// transientAccessRetryInterval 자격증명 검증이 일시적 오류로 실패했을 때 다시 시도하기까지의 간격.
-// 에러를 반환해 controller-runtime 의 지수 백오프(5ms 부터)에 맡기면 GitHub 장애 중에 프로브가 몰린다.
-const transientAccessRetryInterval = time.Minute
-
 var (
-	orgURLPattern = regexp.MustCompile(`^github\.com/([A-Za-z0-9_.-]+)$`)
+	// owner 는 "." 로 시작할 수 없다. "." 와 ".." 는 프로브 URL 에서 경로 세그먼트로 해석돼 다른 엔드포인트를 가리킨다.
+	orgURLPattern = regexp.MustCompile(`^github\.com/([A-Za-z0-9_-][A-Za-z0-9_.-]*)$`)
 
 	// pollInterval GIT_CRED_TTL 로 조정한다. Checker 의 캐시 TTL 과 같은 값을 쓴다.
 	pollInterval = ParseDurationOr(os.Getenv("GIT_CRED_TTL"), DefaultCredentialRecheckInterval)
@@ -267,14 +264,26 @@ func (r *OctoRepositoryReconciler) checkAccessAndMaybeFail(ctx context.Context, 
 		return access, ctrl.Result{RequeueAfter: pollInterval}, true
 	}
 
-	// 네트워크 오류, 타임아웃, 5xx 처럼 토큰과 무관한 일시적 실패. 접근 거부로 보고하지 않고,
-	// Checker 도 캐시하지 않으므로 재검증 주기보다 짧게 다시 시도한다.
-	logger.Info("credential check failed transiently; retrying",
-		"organization", o.Spec.Organization, "error", err.Error())
+	// 네트워크 오류, 타임아웃, 5xx 처럼 토큰과 무관한 일시적 실패. 접근 거부로 보고하지 않고, Checker 가
+	// 결과를 캐시하는 기간이 끝나면 다시 검증한다. 에러를 반환해 controller-runtime 의 지수 백오프(5ms 부터)에
+	// 맡기면 GitHub 장애 중에 프로브가 몰린다.
+	//
+	// status 에는 시도마다 같은 요약만 쓴다. 원본 에러에는 접속한 IP 와 포트가 들어 있어, 그대로 쓰면
+	// 재시도할 때마다 status 를 다시 쓰고 Warning 이벤트를 새로 남긴다.
+	if te, ok := ghclient.AsTransientAccessError(err); ok {
 
+		logger.Info("credential check failed transiently; retrying",
+			"organization", o.Spec.Organization, "error", err.Error(), "retryAfter", te.RetryAfter)
+
+		r.setFailed(ctx, o, "AccessCheckFailed", te.Summary())
+
+		return access, ctrl.Result{RequeueAfter: min(pollInterval, te.RetryAfter)}, true
+	}
+
+	// 분류되지 않은 실패(검증 요청을 만들지 못함). 다시 물어도 결과가 같다.
 	r.setFailed(ctx, o, "AccessCheckFailed", err.Error())
 
-	return access, ctrl.Result{RequeueAfter: min(pollInterval, transientAccessRetryInterval)}, true
+	return access, ctrl.Result{RequeueAfter: pollInterval}, true
 }
 
 // syncedAccess 검증에 성공했을 때 상태에 반영할 내용.
