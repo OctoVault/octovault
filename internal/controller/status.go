@@ -19,6 +19,7 @@ func (r *OctoVaultReconciler) syncedStatus(ov *octovaultv1alpha1.OctoVault, out 
 
 	now := metav1.Now()
 	next := ov.Status
+	next.ObservedGeneration = ov.Generation
 	next.Phase = octovaultv1alpha1.OVPhaseSynced
 	next.Message = ""
 	next.ObservedRevision = out.rev
@@ -34,13 +35,18 @@ func (r *OctoVaultReconciler) syncedStatus(ov *octovaultv1alpha1.OctoVault, out 
 	return next
 }
 
-// writeStatus reconcile 이 계산한 ov.Status 가 before 와 다르면 한 번 기록한다. 기록하면 Synced 이벤트도 남긴다.
+// writeStatus reconcile 이 계산한 ov.Status 가 before 와 다르면 한 번 기록한다. 이번 reconcile 이 새로운 것을
+// 동기화했으면 Synced 이벤트도 남긴다.
 //
-// 이벤트는 상태가 실제로 바뀌어 기록됐을 때만 남긴다. 매 폴링마다 남기면 OctoVault 수에 비례해 의미 없는
-// 이벤트가 쌓이고, 기록하지 못한 상태를 이벤트로 알리면 상태와 이벤트가 서로 다른 말을 하게 된다.
+// status.observedGeneration 은 여기서 올리지 않는다. 이번 generation 으로 상태를 계산한 곳(syncedStatus, fail)이
+// 올린다. 상태를 계산하지 못한 일시적 실패(조용히 다시 시도하는 conflict, API 에러)에서 올리면 아직 처리하지
+// 않은 spec 을 처리했다고 알리게 된다.
+//
+// 이벤트는 동기화 결과(대상, 리비전, 데이터, 외부 참조, Ready)가 실제로 바뀌어 기록됐을 때만 남긴다.
+// observedGeneration 만 바뀐 것(동기화 결과가 같은 spec 변경, 업그레이드 뒤 첫 기록)은 새 동기화가 아니다.
+// 매 폴링마다 남기면 OctoVault 수에 비례해 의미 없는 이벤트가 쌓이고, 기록하지 못한 상태를 이벤트로 알리면
+// 상태와 이벤트가 서로 다른 말을 하게 된다.
 func (r *OctoVaultReconciler) writeStatus(ctx context.Context, before, ov *octovaultv1alpha1.OctoVault) error {
-
-	ov.Status.ObservedGeneration = ov.Generation
 	if statusEqualOV(before.Status, ov.Status) {
 
 		return nil
@@ -51,7 +57,7 @@ func (r *OctoVaultReconciler) writeStatus(ctx context.Context, before, ov *octov
 		return err
 	}
 
-	if ov.Status.Phase == octovaultv1alpha1.OVPhaseSynced {
+	if ov.Status.Phase == octovaultv1alpha1.OVPhaseSynced && !statusEqualOV(withoutGeneration(before.Status), withoutGeneration(ov.Status)) {
 
 		targetNS := ov.Spec.TargetNamespace
 		if targetNS == "" {
@@ -74,12 +80,22 @@ func fail(prev octovaultv1alpha1.OctoVaultStatus, generation int64, reason, msg 
 
 	msg = statusMessage(msg)
 	next := prev
+	next.ObservedGeneration = generation
 	next.Phase = octovaultv1alpha1.OVPhaseFailed
 	next.Message = msg
 
 	next.Conditions = upsertReadyCondition(prev.Conditions, generation, metav1.ConditionFalse, reason, msg)
 
 	return next
+}
+
+// withoutGeneration s 에서 observedGeneration(status 와 Ready condition)을 지운 사본. 동기화 결과만 비교할 때 쓴다.
+func withoutGeneration(s octovaultv1alpha1.OctoVaultStatus) octovaultv1alpha1.OctoVaultStatus {
+
+	s.ObservedGeneration = 0
+	s.Conditions = conditionsWithoutGeneration(s.Conditions)
+
+	return s
 }
 
 // statusEqualOV 기록할 만큼 바뀌었는지 본다. LastSyncedTime 은 동기화마다 바뀌므로 보지 않는다.
