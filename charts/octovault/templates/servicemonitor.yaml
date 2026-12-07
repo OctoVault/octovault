@@ -12,10 +12,10 @@ metadata:
 spec:
   endpoints:
     - port: {{ ternary "https-metrics" "http-metrics" .Values.controller.metrics.secure }}
-      interval: {{ .Values.prometheus.serviceMonitor.interval }}
-      scrapeTimeout: {{ .Values.prometheus.serviceMonitor.scrapeTimeout }}
+      interval: {{ .Values.prometheus.serviceMonitor.interval | quote }}
+      scrapeTimeout: {{ .Values.prometheus.serviceMonitor.scrapeTimeout | quote }}
       {{- if .Values.controller.metrics.secure }}
-      scheme: {{ .Values.prometheus.serviceMonitor.scheme }}
+      scheme: {{ .Values.prometheus.serviceMonitor.scheme | quote }}
       # Secure metrics require an authenticated scrape; the scraper's ServiceAccount
       # needs the <fullname>-metrics-reader ClusterRole. bearerTokenFile is deprecated
       # in prometheus-operator, but `authorization` only takes a Secret reference and

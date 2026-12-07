@@ -33,6 +33,11 @@ jobs:
           go install sigs.k8s.io/kustomize/kustomize/v5@v5.4.3
           echo "$HOME/go/bin" >> $GITHUB_PATH
 
+      - name: Set up Helm (chart render tests in test/chart)
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.17.0
+
       - name: Setup envtest
         run: |
           go install sigs.k8s.io/controller-runtime/tools/setup-envtest@latest
