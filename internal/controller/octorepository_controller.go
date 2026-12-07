@@ -35,7 +35,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -111,7 +110,7 @@ func (r *OctoRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	res, err := r.sync(ctx, &orepo)
 
-	return settle(res, err, pollInterval, func(reason, msg string) {
+	return settle(ctx, res, err, pollInterval, func(reason, msg string) {
 		r.setFailed(&orepo, reason, msg)
 	})
 }
@@ -119,11 +118,8 @@ func (r *OctoRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 // sync 자격증명을 검증하고 orepo.Status 를 고친다(기록은 Reconcile 이 한다). 실패는 에러로 알린다(settle).
 func (r *OctoRepositoryReconciler) sync(ctx context.Context, orepo *octovaultv1alpha1.OctoRepository) (ctrl.Result, error) {
 
-	logger := logf.FromContext(ctx)
-
 	if err := validateOrganization(orepo); err != nil {
 
-		logger.Info("invalid organization", "organization", orepo.Spec.Organization)
 		return ctrl.Result{}, err
 	}
 
@@ -179,8 +175,7 @@ func (r *OctoRepositoryReconciler) loadCredentialsSecret(ctx context.Context, o 
 			return nil, permanentFailure("SecretNotFound", fmt.Sprintf("secret %s not found", secKey.Name))
 		}
 
-		logf.FromContext(ctx).Error(err, "failed to load credentials secret "+o.Spec.CredentialsRef.Name)
-		return nil, err
+		return nil, fmt.Errorf("failed to get credentials Secret %s: %w", secKey, err)
 	}
 
 	return &sec, nil
@@ -207,8 +202,6 @@ func extractAndDecodePassword(sec *corev1.Secret) (string, error) {
 
 func (r *OctoRepositoryReconciler) checkAccess(ctx context.Context, o *octovaultv1alpha1.OctoRepository, pwd string) (ghclient.AccessResult, error) {
 
-	logger := logf.FromContext(ctx)
-
 	if r.Checker == nil {
 
 		return ghclient.AccessResult{}, permanentFailure("CheckerNotConfigured", "controller was started without an org access checker")
@@ -223,9 +216,6 @@ func (r *OctoRepositoryReconciler) checkAccess(ctx context.Context, o *octovault
 	// rate limit 은 권한 문제가 아니다. 같은 이유로 계속 찔러봐야 한도만 더 소모하므로
 	// GitHub 이 알려준 리셋 시각까지 기다린다.
 	if retryAfter, limited := ghclient.RetryAfterFor(err); limited {
-
-		logger.Info("github rate limit hit while verifying credentials; backing off",
-			"organization", o.Spec.Organization, "retryAfter", retryAfter)
 
 		return access, reconcile.TerminalError(&syncFailure{reason: "RateLimited", msg: err.Error(), retryAfter: retryAfter})
 	}
@@ -243,6 +233,7 @@ type syncedAccess struct {
 func (r *OctoRepositoryReconciler) setSynced(o *octovaultv1alpha1.OctoRepository, access syncedAccess) {
 
 	org := strings.TrimPrefix(strings.TrimSpace(o.Spec.Organization), "github.com/")
+	o.Status.ObservedGeneration = o.Generation
 	o.Status.Phase = octovaultv1alpha1.OctoRepoPhaseSynced
 
 	// 검증에 성공한 Secret 이름은 여기서 함께 기록한다. 따로 쓰면 reconcile 마다
@@ -266,6 +257,7 @@ func (r *OctoRepositoryReconciler) setSynced(o *octovaultv1alpha1.OctoRepository
 func (r *OctoRepositoryReconciler) setFailed(o *octovaultv1alpha1.OctoRepository, reason, msg string) {
 
 	msg = statusMessage(msg)
+	o.Status.ObservedGeneration = o.Generation
 	o.Status.Phase = octovaultv1alpha1.OctoRepoPhaseFailed
 	o.Status.Message = msg
 	o.Status.Conditions = upsertReadyCondition(o.Status.Conditions, o.Generation, metav1.ConditionFalse, reason, msg)
@@ -276,12 +268,14 @@ const (
 	ReasonAccessibleLimitedToPublic = "AccessibleLimitedToPublic"
 )
 
-// writeStatus reconcile 이 계산한 상태가 before 와 다르면 한 번 기록하고, 기록했으면 이벤트를 남긴다.
+// writeStatus reconcile 이 계산한 상태가 before 와 다르면 한 번 기록하고, 검증 결과가 바뀌었으면 이벤트를 남긴다.
 // 기록하지 못한 상태를 이벤트로 알리면 상태와 이벤트가 서로 다른 말을 하게 되므로, 기록에 실패하면
 // 이벤트를 남기지 않는다.
+//
+// status.observedGeneration 은 상태를 계산한 곳(setSynced, setFailed)이 올린다. 일시적 에러로 상태를 계산하지
+// 못했으면 올리지 않는다. observedGeneration 만 바뀐 기록(검증 결과가 같은 spec 변경, 업그레이드 뒤 첫 기록)은
+// 이벤트를 남기지 않는다.
 func (r *OctoRepositoryReconciler) writeStatus(ctx context.Context, before, o *octovaultv1alpha1.OctoRepository) error {
-
-	o.Status.ObservedGeneration = o.Generation
 	if statusEqual(before.Status, o.Status) {
 
 		return nil
@@ -293,7 +287,7 @@ func (r *OctoRepositoryReconciler) writeStatus(ctx context.Context, before, o *o
 	}
 
 	ready := meta.FindStatusCondition(o.Status.Conditions, CondReady)
-	if ready == nil {
+	if ready == nil || statusEqual(repoStatusWithoutGeneration(before.Status), repoStatusWithoutGeneration(o.Status)) {
 
 		return nil
 	}
@@ -369,7 +363,7 @@ func (r *OctoRepositoryReconciler) controllerOptions() controller.Options {
 
 	return controller.Options{
 		MaxConcurrentReconciles: r.maxWorkers(),
-		RateLimiter:             newRateLimiter(pollInterval),
+		RateLimiter:             newRateLimiter(func(reconcile.Request) time.Duration { return pollInterval }),
 	}
 }
 
@@ -380,6 +374,15 @@ func (r *OctoRepositoryReconciler) maxWorkers() int {
 	}
 
 	return 1
+}
+
+// repoStatusWithoutGeneration s 에서 observedGeneration(status 와 Ready condition)을 지운 사본.
+func repoStatusWithoutGeneration(s octovaultv1alpha1.OctoRepositoryStatus) octovaultv1alpha1.OctoRepositoryStatus {
+
+	s.ObservedGeneration = 0
+	s.Conditions = conditionsWithoutGeneration(s.Conditions)
+
+	return s
 }
 
 func statusEqual(a, b octovaultv1alpha1.OctoRepositoryStatus) bool {

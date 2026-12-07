@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"time"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
@@ -75,14 +76,25 @@ func (r *OctoVaultReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return b.Complete(r)
 }
 
-// controllerOptions 에러로 끝난 reconcile 은 5s 부터 두 배씩, 기본 poll 주기를 넘지 않게 다시 시도한다
-// (newRateLimiter). 재시도해도 결과가 같은 실패는 에러로 돌려주지 않고 poll 주기에 다시 본다(settle).
+// controllerOptions 에러로 끝난 reconcile 은 5s 부터 두 배씩, 그 OctoVault 의 poll 주기를 넘지 않게 다시 시도한다
+// (newRateLimiter, retryDelayCap). 재시도해도 결과가 같은 실패는 에러로 돌려주지 않고 poll 주기에 다시 본다(settle).
 func (r *OctoVaultReconciler) controllerOptions() controller.Options {
 
 	return controller.Options{
 		MaxConcurrentReconciles: r.maxWorkers(),
-		RateLimiter:             newRateLimiter(DefaultPollInterval),
+		RateLimiter:             newRateLimiter(r.retryDelayCap),
 	}
+}
+
+// retryDelayCap 에러 재시도 간격의 상한. 그 OctoVault 의 spec.pollInterval 이다. 아직 reconcile 하지 않아
+// 모르면 기본 poll 주기를 쓴다.
+func (r *OctoVaultReconciler) retryDelayCap(req reconcile.Request) time.Duration {
+	if v, ok := r.pollIntervals.Load(req.NamespacedName); ok {
+
+		return v.(time.Duration)
+	}
+
+	return DefaultPollInterval
 }
 
 func (r *OctoVaultReconciler) maxWorkers() int {
