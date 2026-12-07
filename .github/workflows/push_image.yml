@@ -1,9 +1,12 @@
 name: Delivery Container Image to GitHub Container Registry
 
+# prereleased: prerelease 로 publish 될 때, released: 정식 릴리스로 publish 되거나
+# prerelease 가 정식 릴리스로 승격될 때. published 는 승격 때 발생하지 않으므로 쓰지 않는다.
 on:
   release:
     types:
-      - published
+      - prereleased
+      - released
 
 env:
   IMAGE_REPO: ghcr.io/octovault/octovault-operator
@@ -22,17 +25,47 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      # latest 는 이 릴리스가 저장소의 latest 릴리스일 때만 붙인다. GitHub 의 latest 는
+      # prerelease 와 draft 를 제외하고 릴리스의 "Set as latest release" 선택을 따르므로,
+      # 옛 버전 라인의 패치 릴리스가 latest 를 뒤로 돌리지 않는다.
+      - name: Decide latest tag
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          set -euo pipefail
+          is_latest=false
+          if [ "${PRERELEASE}" != "true" ]; then
+            # 404 는 정식 릴리스가 하나도 없다는 뜻이다. 그 밖의 실패는 latest 를 잘못 정하지 않도록 실패시킨다.
+            if ! latest_tag="$(gh api "repos/${REPO}/releases/latest" --jq .tag_name 2>&1)"; then
+              if printf '%s' "${latest_tag}" | grep -q 'HTTP 404'; then
+                latest_tag=""
+              else
+                echo "::error::cannot read the latest release: ${latest_tag}"
+                exit 1
+              fi
+            fi
+            echo "Repository latest release: ${latest_tag:-<none>}"
+            if [ -n "${latest_tag}" ] && [ "${latest_tag}" = "${TAG}" ]; then
+              is_latest=true
+            fi
+          fi
+          echo "Release ${TAG}: latest=${is_latest}"
+          echo "is_latest=${is_latest}" >> "$GITHUB_OUTPUT"
+
       - name: Docker metadata
         id: meta
         uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ${{ env.IMAGE_REPO }}
-          # latest 는 정식 릴리스에서만 붙인다. prerelease(예: v0.0.3-rc2)가 latest 를 덮어쓰지 않도록 한다.
           flavor: |
             latest=false
           tags: |
             type=ref,event=tag
-            type=raw,value=latest,enable=${{ !github.event.release.prerelease }}
+            type=raw,value=latest,enable=${{ steps.latest.outputs.is_latest == 'true' }}
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
