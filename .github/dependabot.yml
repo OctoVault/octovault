@@ -39,8 +39,9 @@ updates:
       prefix: chore
       include: scope
 
-  # GitHub Actions — 주 1회. 워크플로가 메이저 태그(@v4)로 고정돼 있어 업데이트는 메이저 bump 로 온다.
-  # 메이저를 ignore 하면 PR 이 0건이 되므로 막지 않고, 묶음 PR 리뷰에서 판단한다
+  # GitHub Actions — 주 1회. 워크플로는 액션을 커밋 SHA 로 고정하고 버전을 주석(# vX.Y.Z)으로 단다.
+  # Dependabot 은 SHA 와 주석을 함께 갱신한다. 메이저를 ignore 하면 메이저 bump 를 놓치므로 막지 않고,
+  # 묶음 PR 리뷰에서 판단한다
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
