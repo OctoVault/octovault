@@ -268,9 +268,10 @@ func (r *OctoVaultReconciler) migrateLegacyOwnerRefs(ctx context.Context, ov *oc
 	}
 
 	// 후보는 메타데이터로 고르고(Secret 은 가능하면 메타데이터 캐시로), 옮길 것만 전체 객체로 읽는다.
+	// 목록이 이미 전체 객체면(ConfigMap 의 기본 캐시) 다시 읽지 않고 그대로 옮긴다.
 	for _, kind := range targetKinds {
 
-		candidates, err := r.ownedTargetMetadata(ctx, kind, ov.Namespace, owned)
+		candidates, full, err := r.ownedTargets(ctx, kind, ov.Namespace, owned)
 		if err != nil {
 
 			logger.Error(err, "failed to list targets for ownerReference migration", "kind", kind.name())
@@ -281,6 +282,12 @@ func (r *OctoVaultReconciler) migrateLegacyOwnerRefs(ctx context.Context, ov *oc
 		for _, m := range candidates {
 			if !hasOwnerRef(m, ov.UID) {
 
+				continue
+			}
+
+			if full {
+
+				migrate(m)
 				continue
 			}
 
@@ -304,9 +311,10 @@ func (r *OctoVaultReconciler) migrateLegacyOwnerRefs(ctx context.Context, ov *oc
 	}
 }
 
-// ownedTargetMetadata ns 에서 owned 라벨이 붙은 kind 대상들의 메타데이터. 메타데이터 캐시가 있는 종류는 그
-// 캐시에서, 없으면 r.Client(ConfigMap 은 기본 캐시, Secret 은 API 서버)에서 읽는다.
-func (r *OctoVaultReconciler) ownedTargetMetadata(ctx context.Context, kind targetKind, ns string, owned client.MatchingLabels) ([]metav1.Object, error) {
+// ownedTargets ns 에서 owned 라벨이 붙은 kind 대상들. 메타데이터 캐시가 있는 종류는 그 캐시에서 메타데이터만
+// 읽고(full 은 false), 없으면 r.Client(ConfigMap 은 기본 캐시)에서 전체 객체를 읽는다(full 은 true). 전체 객체는
+// 이미 복사본이므로 호출자가 다시 읽지 않고 쓴다.
+func (r *OctoVaultReconciler) ownedTargets(ctx context.Context, kind targetKind, ns string, owned client.MatchingLabels) ([]client.Object, bool, error) {
 
 	if metadata := kind.metadataCache(r); metadata != nil {
 
@@ -314,35 +322,35 @@ func (r *OctoVaultReconciler) ownedTargetMetadata(ctx context.Context, kind targ
 		list.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind(kind.name() + "List"))
 		if err := metadata.List(ctx, list, client.InNamespace(ns), owned); err != nil {
 
-			return nil, err
+			return nil, false, err
 		}
 
-		objs := make([]metav1.Object, 0, len(list.Items))
+		objs := make([]client.Object, 0, len(list.Items))
 		for i := range list.Items {
 			objs = append(objs, &list.Items[i])
 		}
 
-		return objs, nil
+		return objs, false, nil
 	}
 
 	list := kind.newList()
 	if err := r.List(ctx, list, client.InNamespace(ns), owned); err != nil {
 
-		return nil, err
+		return nil, false, err
 	}
 
 	items, err := meta.ExtractList(list)
 	if err != nil {
 
-		return nil, err
+		return nil, false, err
 	}
 
-	objs := make([]metav1.Object, 0, len(items))
+	objs := make([]client.Object, 0, len(items))
 	for _, item := range items {
-		objs = append(objs, item.(metav1.Object))
+		objs = append(objs, item.(client.Object))
 	}
 
-	return objs, nil
+	return objs, true, nil
 }
 
 func hasOwnerRef(obj metav1.Object, uid types.UID) bool {

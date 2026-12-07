@@ -19,8 +19,8 @@ func TestTargetKinds(t *testing.T) {
 	assert.IsType(t, secretKind{}, sec)
 	assert.Nil(t, targetKindOf("Nope"))
 
-	assert.Equal(t, sec, otherTargetKind(cm))
-	assert.Equal(t, cm, otherTargetKind(sec))
+	assert.Equal(t, []targetKind{sec}, otherTargetKinds(cm))
+	assert.Equal(t, []targetKind{cm}, otherTargetKinds(sec))
 	assert.Equal(t, "configmap", lowerName(cm))
 	assert.Equal(t, "secret", lowerName(sec))
 

@@ -238,7 +238,7 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 	}
 
 	// 3) parse values.yaml
-	doc, resolvedType, f := parseValues(valuesYAML)
+	doc, kind, f := parseValues(valuesYAML)
 	if f != nil {
 
 		return ctrl.Result{}, reconcile.TerminalError(f)
@@ -258,7 +258,7 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 	}
 
 	// 4) apply
-	applied, err := r.applyOutput(ctx, ov, doc, resolvedType, rev, targetNS)
+	applied, err := r.applyOutput(ctx, ov, doc, kind, rev, targetNS)
 	if err != nil {
 
 		return ctrl.Result{}, err
@@ -272,15 +272,20 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 	// 사이에 끼는 다른 실패(FetchFailed 등)에 덮어써져 재시도가 사라질 수 있다. 확인은 캐시에서
 	// 하므로(ConfigMap 은 기본 캐시, Secret 은 메타데이터 캐시) 남은 대상이 없으면 API 호출이 없다.
 	// 실패해도 ResolvedType 은 실제로 적용한 종류로 기록해 상태가 사실과 어긋나지 않게 한다.
-	// 정리는 이전 상태(ResolvedType 등)를 보므로 상태를 바꾸기 전에 한다(staleSecretExpected).
-	stale := otherTargetKind(targetKindOf(resolvedType))
-	staleErr := r.deleteStaleTarget(ctx, ov, stale)
+	// 정리는 이전 상태(ResolvedType 등)를 보므로 상태를 바꾸기 전에 한다(staleTargetExpected).
+	var staleErrs []error
+	for _, stale := range otherTargetKinds(kind) {
+		if err := r.deleteStaleTarget(ctx, ov, stale); err != nil {
+
+			staleErrs = append(staleErrs, fmt.Errorf("the previous %s %s/%s: %w", stale.name(), targetNS, ov.Spec.TargetName, err))
+		}
+	}
+
 	ov.Status = r.syncedStatus(ov, applied)
-	if staleErr != nil {
+	if len(staleErrs) > 0 {
 
 		return ctrl.Result{}, permanentFailure(ReasonStaleTargetCleanupFailed,
-			fmt.Sprintf("applied %s but failed to delete the previous %s %s/%s: %v",
-				resolvedType, stale.name(), targetNS, ov.Spec.TargetName, staleErr))
+			fmt.Sprintf("applied %s but failed to delete %v", kind.name(), errors.Join(staleErrs...)))
 	}
 
 	return ctrl.Result{RequeueAfter: poll}, nil

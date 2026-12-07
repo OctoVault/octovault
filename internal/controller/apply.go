@@ -38,9 +38,8 @@ type appliedOutput struct {
 
 // applyOutput values.yaml 의 값을 풀어 대상에 적용한다. 값을 풀지 못한 것(키 오류, 외부 소스 조회 실패)은
 // poll 주기에 다시 본다. 백오프로 재시도하면 외부 서비스의 throttling 을 유발한다.
-func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1alpha1.OctoVault, doc valuesDoc, resolvedType, rev, targetNS string) (appliedOutput, error) {
+func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1alpha1.OctoVault, doc valuesDoc, kind targetKind, rev, targetNS string) (appliedOutput, error) {
 
-	kind := targetKindOf(resolvedType)
 	data := make(map[string][]byte, len(doc.Spec.Data))
 	var extRefs []octovaultv1alpha1.ExternalRefStatus
 	for _, it := range doc.Spec.Data {
@@ -68,7 +67,7 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 		return appliedOutput{}, r.applyError(ov, lowerName(kind), err)
 	}
 
-	return appliedOutput{resolvedType: resolvedType, targetUID: targetUID, rev: rev, hash: appliedHash, extRefs: extRefs}, nil
+	return appliedOutput{resolvedType: kind.name(), targetUID: targetUID, rev: rev, hash: appliedHash, extRefs: extRefs}, nil
 }
 
 // applyError 대상 적용 실패를 상태에 남길 실패로 바꾼다. 재시도해도 결과가 같은 실패는 poll 주기에 다시 보고,
@@ -144,9 +143,9 @@ func isPermanentAPIError(err error) bool {
 		apierrors.IsRequestEntityTooLargeError(err)
 }
 
-// staleSecretExpected 이전 출력이 Secret 이었거나 지난 정리가 실패해, 남은 Secret 이 있을 수 있다.
-func staleSecretExpected(ov *octovaultv1alpha1.OctoVault) bool {
-	if ov.Status.ResolvedType == string(octovaultv1alpha1.OutputSecret) {
+// staleTargetExpected 이전 출력이 kind 였거나 지난 정리가 실패해, 남은 kind 대상이 있을 수 있다.
+func staleTargetExpected(ov *octovaultv1alpha1.OctoVault, kind targetKind) bool {
+	if ov.Status.ResolvedType == kind.name() {
 
 		return true
 	}
@@ -531,11 +530,11 @@ func (r *OctoVaultReconciler) deleteStaleTarget(ctx context.Context, ov *octovau
 
 	key := types.NamespacedName{Namespace: ov.Namespace, Name: ov.Spec.TargetName}
 
-	// 대상을 캐시 없이 읽는 종류(Secret)는, 평소에는 매 poll 마다 API 를 부르지 않도록 메타데이터 캐시로 먼저
+	// 메타데이터 캐시가 있는 종류(Secret)는, 평소에는 매 poll 마다 API 를 부르지 않도록 그 캐시로 먼저
 	// 존재와 소유를 확인한다. 지우는 데에는 이름과 UID 만 있으면 된다.
-	// 다만 이 캐시는 managed-by 라벨로 범위가 좁혀져 있어, 라벨이 바뀐 Secret 은 보이지 않는다.
-	// 남은 Secret 이 있을 법한 때(방금 Secret 에서 바뀌었거나 지난 정리가 실패했을 때)는 API 를 본다.
-	if metadata := kind.metadataCache(r); metadata != nil && !staleSecretExpected(ov) {
+	// 다만 이 캐시는 managed-by 라벨로 범위가 좁혀져 있어, 라벨이 바뀐 대상은 보이지 않는다.
+	// 남은 대상이 있을 법한 때(방금 그 종류에서 바뀌었거나 지난 정리가 실패했을 때)는 API 를 본다.
+	if metadata := kind.metadataCache(r); metadata != nil && !staleTargetExpected(ov, kind) {
 
 		m := newMetadata(kind)
 		if err := metadata.Get(ctx, key, m); err != nil {
