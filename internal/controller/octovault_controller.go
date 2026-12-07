@@ -25,7 +25,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -949,9 +948,11 @@ func (r *OctoVaultReconciler) applyConfigMap(ctx context.Context, ov *octovaultv
 	desiredAnnotations := mergeAnnotations(sysAnnotations, userAnnotations)
 
 	if !adopted && !migrated &&
-		reflect.DeepEqual(cm.Labels, desiredLabels) &&
-		reflect.DeepEqual(cm.Annotations, desiredAnnotations) &&
-		reflect.DeepEqual(cm.Data, data) &&
+		// Semantic 은 nil 맵과 빈 맵을 같게 본다. API 서버는 빈 data 를 nil 로 돌려주므로 reflect.DeepEqual 로
+		// 비교하면 data 가 비어 있을 때 poll 마다 Update 를 보낸다.
+		equality.Semantic.DeepEqual(cm.Labels, desiredLabels) &&
+		equality.Semantic.DeepEqual(cm.Annotations, desiredAnnotations) &&
+		equality.Semantic.DeepEqual(cm.Data, data) &&
 		len(cm.BinaryData) == 0 {
 		return cm.UID, nil
 	}
@@ -1013,9 +1014,10 @@ func (r *OctoVaultReconciler) applySecret(ctx context.Context, ov *octovaultv1al
 	desiredAnnotations := mergeAnnotations(sysAnnotations, userAnnotations)
 
 	if !adopted && !migrated &&
-		reflect.DeepEqual(sec.Labels, desiredLabels) &&
-		reflect.DeepEqual(sec.Annotations, desiredAnnotations) &&
-		reflect.DeepEqual(sec.Data, data) {
+		// nil 맵과 빈 맵을 같게 본다(applyConfigMap 참고).
+		equality.Semantic.DeepEqual(sec.Labels, desiredLabels) &&
+		equality.Semantic.DeepEqual(sec.Annotations, desiredAnnotations) &&
+		equality.Semantic.DeepEqual(sec.Data, data) {
 		return sec.UID, nil
 	}
 
