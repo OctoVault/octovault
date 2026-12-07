@@ -453,9 +453,10 @@ kubectl apply -f config/crd/bases/      # CRDs
 | `NCP_USE_SERVER_ROLE`    | Use the VPC server's Server Role when no other NCP credential source is set. | `false` |
 
 With the chart, these come from `controller.env` (and `controller.ncp`). `controller.extraEnv` entries
-(`name`/`value` or `name`/`valueFrom`) are added after them in their order; an entry with a name the chart
-already sets replaces it, so every variable is rendered once (e.g. read `GIT_REF` from a ConfigMap with
-`valueFrom`).
+(`name` with `value` or `valueFrom`) are added after them in their order; an entry with a name that is already
+set replaces it in place, so every variable is rendered once (e.g. read `GIT_REF` from a ConfigMap with
+`valueFrom`). The chart orders the list so that every `$(VAR)` reference comes after the variable it names, as
+Kubernetes requires; a reference cycle fails rendering.
 
 ---
 
@@ -480,8 +481,8 @@ kubectl -n octovault-system create secret generic octovault-ncp-keys \
 ```
 
 The chart checks what the controller would reject at startup and fails to render instead: the flags must be
-`true` or `false`, `controller.extraEnv` must not set `NCLOUD_*` or `NCP_USE_SERVER_ROLE` (they would change
-the credential source chosen here), the volume name `ncp-keys` must not be reused, and there must be
+`true` or `false`, `controller.extraEnv` must not set `NCP_SM_ENABLED`, `NCLOUD_*` or `NCP_USE_SERVER_ROLE` (they would
+turn NCP off or change the credential source chosen here), the volume name `ncp-keys` must not be reused, and there must be
 **exactly one** credential source. Other `NCP_*` keys in `controller.extraEnv` override the chart's value.
 
 | Source | Chart value | Notes |
