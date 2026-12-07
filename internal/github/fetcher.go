@@ -176,18 +176,26 @@ func (f *Fetcher) Fetch(ctx context.Context, org, repo, filePath, ref, token str
 	}
 
 	// 3) revision — 기본은 blob SHA. RevisionFromCommit 일 때만 커밋을 추가 조회한다.
+	//
+	// 커밋 조회가 실패해도 blob SHA 로 대신하지 않는다. revision 은 대상의 라벨이 되므로, 조회가 한 번
+	// 실패할 때마다 commit SHA 와 blob SHA 를 오가며 내용이 같아도 대상을 갱신하고 롤아웃을 일으킨다.
+	// 동기화를 실패시키면 컨트롤러가 이전 대상을 그대로 두고 다음 주기에 다시 시도한다.
 	rev := blobSHA
 	if f.revisionFromCommit {
-		if sha, cErr := f.fetchLatestCommitSHA(ctx, commitRequest{
+
+		sha, cErr := f.fetchLatestCommitSHA(ctx, commitRequest{
 			owner: owner,
 			repo:  repoName,
 			path:  fp,
 			ref:   refParam,
 			token: token,
-		}); cErr == nil && sha != "" {
+		})
+		if cErr != nil {
 
-			rev = sha
+			return nil, nil, "", fmt.Errorf("fetch commit revision failed: %w", cErr)
 		}
+
+		rev = sha
 	}
 
 	return values, schema, rev, nil
@@ -297,12 +305,12 @@ func (f *Fetcher) fetchLatestCommitSHA(ctx context.Context, cr commitRequest) (s
 		return "", err
 	}
 
-	if len(commits) > 0 && commits[0].SHA != "" {
+	if len(commits) == 0 || commits[0].SHA == "" {
 
-		return commits[0].SHA, nil
+		return "", fmt.Errorf("no commit found for path %q", cr.path)
 	}
 
-	return "", nil
+	return commits[0].SHA, nil
 }
 
 // doJSON 조건부 요청과 rate limit 관측을 담당하는 단일 진입점.
