@@ -53,10 +53,15 @@ jobs:
           K8S_VERSION="1.33.0"
           echo "KUBEBUILDER_ASSETS=$(setup-envtest use ${K8S_VERSION} -p path)" >> $GITHUB_ENV
 
-      - name: Running Test e2e
+      - name: Verify go.mod and go.sum are tidy
         run: |
           go mod tidy
-          
-          rm -rf ./bin/*
+          if ! git diff --exit-code go.mod go.sum; then
+            echo "::error::go.mod/go.sum are not tidy. Run 'go mod tidy' locally and commit the result."
+            exit 1
+          fi
+
+      - name: Running Test e2e
+        run: |
           make controller-gen
           make test-e2e
