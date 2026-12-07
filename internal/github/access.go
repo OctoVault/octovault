@@ -45,10 +45,12 @@ type AccessOptions struct {
 	NegativeTTL  time.Duration
 	TransientTTL time.Duration
 	CacheEntries int
-	Now          func() time.Time
 
 	// RateLimitGate 토큰별 rate limit 기억. Fetcher 와 같은 값을 넘기면 한쪽이 받은 제한을 함께 지킨다.
-	// nil 이면 Now 를 시계로 쓰는 이 검증기 전용 게이트를 만든다.
+	// nil 이면 실제 시계를 쓰는 이 검증기 전용 게이트를 만든다.
+	//
+	// 검증기의 시계(캐시 TTL)도 이 게이트의 시계다. 시계를 따로 받으면 캐시 만료와 rate limit 해제가
+	// 서로 다른 시계로 계산된다. 테스트는 NewRateLimitGate(가짜 시계)를 넘긴다.
 	RateLimitGate *RateLimitGate
 }
 
@@ -231,16 +233,10 @@ func NewAccessChecker(opts AccessOptions) *AccessChecker {
 		transientTTL = DefaultAccessTransientTTL
 	}
 
-	nowFn := opts.Now
-	if nowFn == nil {
-
-		nowFn = time.Now
-	}
-
 	gate := opts.RateLimitGate
 	if gate == nil {
 
-		gate = NewRateLimitGate(nowFn)
+		gate = NewRateLimitGate(nil)
 	}
 
 	return &AccessChecker{
@@ -250,7 +246,7 @@ func NewAccessChecker(opts AccessOptions) *AccessChecker {
 		negativeTTL:  negTTL,
 		transientTTL: transientTTL,
 		cache:        lru.New[accessEntry](opts.CacheEntries),
-		now:          nowFn,
+		now:          gate.now,
 	}
 }
 

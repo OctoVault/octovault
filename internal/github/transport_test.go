@@ -12,7 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/require"
+
+	ovmetrics "github.com/octovault/octovault/internal/metrics"
 )
 
 // Fetcher 와 AccessChecker 가 RateLimitGate 를 공유하면, 한쪽이 받은 rate limit 을 다른 쪽도 지켜
@@ -40,8 +44,8 @@ func TestRateLimitGate_SharedBetweenFetcherAndChecker(t *testing.T) {
 	gate := NewRateLimitGate(clock)
 	hc := &http.Client{Transport: stub}
 
-	f := NewFetcher(Options{HTTPClient: hc, Now: clock, RateLimitGate: gate})
-	c := NewAccessChecker(AccessOptions{HTTPClient: hc, Now: clock, RateLimitGate: gate})
+	f := NewFetcher(Options{HTTPClient: hc, RateLimitGate: gate})
+	c := NewAccessChecker(AccessOptions{HTTPClient: hc, RateLimitGate: gate})
 
 	_, _, _, err := f.Fetch(ctx, "github.com/acme", "repo", "values.yaml", "", "limited")
 	_, limited := AsRateLimitError(err)
@@ -54,6 +58,8 @@ func TestRateLimitGate_SharedBetweenFetcherAndChecker(t *testing.T) {
 	retryAfter, limited := RetryAfterFor(err)
 	require.True(t, limited)
 	require.Equal(t, 6*time.Minute, retryAfter, "RetryAfter 는 남은 시간이어야 한다")
+	_, transient := AsTransientAccessError(err)
+	require.False(t, transient, "게이트의 거절은 전송 실패가 아니라 rate limit 이다")
 	require.Len(t, stub.requests, 1, "검증기도 리셋 전에는 요청을 보내지 않아야 한다")
 
 	require.NoError(t, c.Check(ctx, "github.com/acme", "other"))
@@ -147,8 +153,10 @@ func TestResponseError_Classifies(t *testing.T) {
 	}{
 		{status: http.StatusUnauthorized, denied: true, contains: "401 unauthorized"},
 		{status: http.StatusForbidden, denied: true, contains: "403 forbidden"},
-		{status: http.StatusForbidden, body: map[string]any{"errors": []map[string]string{{"code": "too_large"}}}, contains: "larger than 1MB"},
 		{status: http.StatusNotFound, denied: true, notFound: true, contains: "404 not found"},
+		{status: http.StatusBadRequest, denied: true, contains: "400 unexpected"},
+		{status: http.StatusUnprocessableEntity, denied: true, contains: "422 unexpected"},
+		{status: http.StatusRequestTimeout, contains: "408 unexpected"},
 		{status: http.StatusBadGateway, contains: "502 unexpected"},
 	} {
 		t.Run(strconv.Itoa(tc.status)+"/"+tc.contains, func(t *testing.T) {
@@ -171,4 +179,147 @@ func TestTokenFingerprint(t *testing.T) {
 	require.NotEqual(t, fingerprintOf("a").scopedKey("x"), fingerprintOf("b").scopedKey("x"))
 	require.NotContains(t, fingerprintOf("tok").scopedKey("x"), "tok")
 	require.Equal(t, fingerprintOf("tok"), fingerprintOf("tok"))
+}
+
+// too_large 는 파일 내용을 받는 요청에서만 의미가 있다. 접근 프로브의 403 은 바디에 too_large 가 있어도 접근 거부다.
+func TestAccessChecker_TooLargeBodyOnProbe_IsAccessDenied(t *testing.T) {
+	ctx := context.Background()
+
+	stub := &stubRT{t: t}
+	stub.handler = func(r *http.Request) (*http.Response, error) {
+
+		return jsonResp(http.StatusForbidden, map[string]any{"errors": []map[string]string{{"code": "too_large"}}}), nil
+	}
+
+	c := NewAccessChecker(AccessOptions{HTTPClient: &http.Client{Transport: stub}})
+
+	err := c.Check(ctx, "github.com/acme", "tok")
+	require.True(t, IsAccessDenied(err), "got %v", err)
+	require.NotErrorIs(t, err, errTooLarge)
+}
+
+// 같은 호스트로의 리다이렉트는 대소문자와 기본 포트가 달라도 토큰을 유지한다.
+func TestAPIClient_KeepsTokenOnSameHostRedirect_IgnoringDefaultPortAndCase(t *testing.T) {
+	ctx := context.Background()
+
+	stub := &stubRT{t: t}
+	stub.handler = func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/api/v3/orgs/acme/repos" {
+
+			resp := jsonResp(http.StatusMovedPermanently, nil)
+			resp.Header.Set("Location", "https://GHE.corp/api/v3/organizations/1/repos")
+
+			return resp, nil
+		}
+
+		return jsonResp(http.StatusOK, []any{}), nil
+	}
+
+	c := NewAccessChecker(AccessOptions{BaseURL: "https://ghe.corp:443/api/v3", HTTPClient: &http.Client{Transport: stub}})
+
+	require.NoError(t, c.Check(ctx, "github.com/acme", "secret-token"))
+	require.Len(t, stub.requests, 2)
+	require.Equal(t, "Bearer secret-token", stub.requests[1].Header.Get("Authorization"))
+}
+
+// base URL 에서 호스트를 알 수 없으면 리다이렉트된 요청에는 토큰을 붙이지 않는다.
+func TestAPIClient_UnknownBaseHost_NoTokenOnRedirect(t *testing.T) {
+
+	stub := &stubRT{t: t}
+	stub.handler = func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "api.github.com" {
+
+			resp := jsonResp(http.StatusFound, nil)
+			resp.Header.Set("Location", "https://elsewhere.example/x")
+
+			return resp, nil
+		}
+
+		return jsonResp(http.StatusOK, nil), nil
+	}
+
+	hc := newAPIClient(&http.Client{Transport: stub}, "", "ua", NewRateLimitGate(nil))
+
+	req, err := newRequest(context.Background(), "https://api.github.com/x", "contents", "secret-token")
+	require.NoError(t, err)
+
+	resp, err := do(hc, req)
+	require.NoError(t, err)
+	drainAndClose(resp)
+
+	require.Len(t, stub.requests, 2)
+	require.Equal(t, "Bearer secret-token", stub.requests[0].Header.Get("Authorization"))
+	require.Empty(t, stub.requests[1].Header.Get("Authorization"))
+}
+
+// 요청 수 메트릭은 논리적인 요청 하나당 한 번, 최종 상태 코드로 센다. 따라간 리다이렉트는 세지 않는다.
+func TestDo_CountsOneRequestPerCall_NotPerRedirectHop(t *testing.T) {
+
+	const kind = "test-redirect-count"
+
+	stub := &stubRT{t: t}
+	stub.handler = func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/old" {
+
+			resp := jsonResp(http.StatusMovedPermanently, nil)
+			resp.Header.Set("Location", "https://api.github.com/new")
+
+			return resp, nil
+		}
+
+		return jsonResp(http.StatusOK, nil), nil
+	}
+
+	hc := newAPIClient(&http.Client{Transport: stub}, "https://api.github.com", "ua", NewRateLimitGate(nil))
+
+	req, err := newRequest(context.Background(), "https://api.github.com/old", kind, "tok")
+	require.NoError(t, err)
+
+	resp, err := do(hc, req)
+	require.NoError(t, err)
+	drainAndClose(resp)
+
+	require.Len(t, stub.requests, 2)
+	require.Equal(t, 1.0, counterValue(ovmetrics.RequestsTotal.WithLabelValues(kind, "200")))
+	require.Equal(t, 0.0, counterValue(ovmetrics.RequestsTotal.WithLabelValues(kind, "301")))
+}
+
+// rate limit 으로 거절된 응답도 한 번 센다. 게이트가 보내지 않고 거절한 요청은 세지 않는다.
+func TestDo_CountsRateLimitedResponseOnce_NotGateRefusals(t *testing.T) {
+
+	const kind = "test-ratelimit-count"
+
+	now := time.Unix(1_700_000_000, 0)
+	stub := &stubRT{t: t}
+	stub.handler = func(r *http.Request) (*http.Response, error) {
+
+		resp := jsonResp(http.StatusForbidden, nil)
+		resp.Header.Set("X-RateLimit-Remaining", "0")
+		resp.Header.Set("X-RateLimit-Reset", strconv.FormatInt(now.Add(time.Minute).Unix(), 10))
+
+		return resp, nil
+	}
+
+	hc := newAPIClient(&http.Client{Transport: stub}, "https://api.github.com", "ua", NewRateLimitGate(func() time.Time { return now }))
+
+	for range 2 {
+
+		req, err := newRequest(context.Background(), "https://api.github.com/x", kind, "tok")
+		require.NoError(t, err)
+
+		_, err = do(hc, req)
+		_, limited := AsRateLimitError(err)
+		require.True(t, limited)
+	}
+
+	require.Len(t, stub.requests, 1)
+	require.Equal(t, 1.0, counterValue(ovmetrics.RequestsTotal.WithLabelValues(kind, "403")))
+}
+
+func counterValue(c prometheus.Counter) float64 {
+
+	var m dto.Metric
+	_ = c.Write(&m)
+
+	return m.GetCounter().GetValue()
 }

@@ -23,6 +23,13 @@ import (
 // 오류 경로에서도 반드시 드레인해야 한다.
 const maxErrorBodyBytes = 4 << 10
 
+// 요청 종류. 메트릭 라벨이자, 응답을 어떻게 해석할지 정하는 데 쓴다.
+const (
+	kindContents = "contents"
+	kindSchema   = "schema"
+	kindCommits  = "commits"
+)
+
 // errNotFound 요청한 경로가 저장소에 없다(404).
 var errNotFound = errors.New("404 not found")
 
@@ -49,11 +56,9 @@ type Options struct {
 	// DisableConditionalRequests true 면 If-None-Match 를 보내지 않는다. 디버깅용.
 	DisableConditionalRequests bool
 
-	// Now 테스트 주입용. nil 이면 time.Now.
-	Now func() time.Time
-
 	// RateLimitGate 토큰별 rate limit 기억. AccessChecker 와 같은 값을 넘기면 한쪽이 받은 제한을 함께 지킨다.
-	// nil 이면 Now 를 시계로 쓰는 이 Fetcher 전용 게이트를 만든다.
+	// nil 이면 실제 시계를 쓰는 이 Fetcher 전용 게이트를 만든다. 시계는 게이트가 가진다. 테스트는
+	// NewRateLimitGate(가짜 시계)를 넘긴다.
 	RateLimitGate *RateLimitGate
 }
 
@@ -101,7 +106,7 @@ func NewFetcher(opts Options) *Fetcher {
 	gate := opts.RateLimitGate
 	if gate == nil {
 
-		gate = NewRateLimitGate(opts.Now)
+		gate = NewRateLimitGate(nil)
 	}
 
 	return &Fetcher{
@@ -141,7 +146,7 @@ func (f *Fetcher) Fetch(ctx context.Context, org, repo, filePath, ref, token str
 	// 1) values.yaml
 	contentURL := f.contentURL(owner, repoName, fp, refParam)
 
-	values, blobSHA, err := f.fetchContentBase64(ctx, contentRequest{url: contentURL, token: token, kind: "contents"})
+	values, blobSHA, err := f.fetchContentBase64(ctx, contentRequest{url: contentURL, token: token, kind: kindContents})
 	if err != nil {
 
 		return nil, nil, "", fmt.Errorf("fetch values.yaml failed: %w", err)
@@ -156,7 +161,7 @@ func (f *Fetcher) Fetch(ctx context.Context, org, repo, filePath, ref, token str
 
 		// 스키마 파일이 없으면(404) 검증 없이 진행한다. 그 밖의 오류(1MB 초과, symlink, 권한, rate limit)를
 		// 무시하면 검증이 아무 표시 없이 꺼지므로 동기화를 실패시킨다.
-		s, _, sErr := f.fetchContentBase64(ctx, contentRequest{url: schemaURL, token: token, kind: "schema"})
+		s, _, sErr := f.fetchContentBase64(ctx, contentRequest{url: schemaURL, token: token, kind: kindSchema})
 		switch {
 		case sErr == nil:
 			schema = s
@@ -315,7 +320,7 @@ func (f *Fetcher) fetchLatestCommitSHA(ctx context.Context, cr commitRequest) (s
 
 	u += "?" + v.Encode()
 
-	body, err := f.doJSON(ctx, contentRequest{url: u, token: cr.token, kind: "commits"})
+	body, err := f.doJSON(ctx, contentRequest{url: u, token: cr.token, kind: kindCommits})
 	if err != nil {
 
 		return "", err
@@ -387,6 +392,13 @@ func (f *Fetcher) doJSON(ctx context.Context, cr contentRequest) ([]byte, error)
 		f.cache.Drop(key)
 
 		return nil, errors.New("304 not modified but no cached body available")
+	}
+
+	// 1MB 초과는 파일 내용을 받는 요청에서만 생긴다. 공통 분류기에 두면 접근 프로브나 /commits 의 403 까지
+	// 파일 크기 문제로 보고한다.
+	if resp.StatusCode == http.StatusForbidden && (cr.kind == kindContents || cr.kind == kindSchema) && isTooLarge(resp) {
+
+		return nil, errTooLarge
 	}
 
 	err = responseError(resp)

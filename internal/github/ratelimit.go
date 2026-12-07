@@ -194,11 +194,15 @@ func isRateLimited(status int, h http.Header, snap RateLimit, body []byte) (Limi
 	return "", false
 }
 
-// observeRateLimit 모든 응답에서 사용량 헤더를 메트릭으로 내보낸다. metricsTransport 가 부른다.
-// cred 는 토큰 지문의 라벨(tokenFingerprint.label)이다.
-func observeRateLimit(kind, cred string, resp *http.Response) {
+// observeRequestStatus 논리적인 요청 하나의 최종 상태 코드를 센다. do 가 부른다.
+func observeRequestStatus(kind string, status int) {
 
-	ovmetrics.RequestsTotal.WithLabelValues(kind, strconv.Itoa(resp.StatusCode)).Inc()
+	ovmetrics.RequestsTotal.WithLabelValues(kind, strconv.Itoa(status)).Inc()
+}
+
+// observeUsage 모든 응답에서 사용량 헤더를 메트릭으로 내보낸다. metricsTransport 가 부른다.
+// cred 는 토큰 지문의 라벨(tokenFingerprint.label)이다.
+func observeUsage(cred string, resp *http.Response) {
 
 	snap := parseRateLimit(resp.Header)
 	if !snap.Known {
