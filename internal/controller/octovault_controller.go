@@ -90,8 +90,15 @@ type OctoVaultReconciler struct {
 	// pollWarned UID → 이미 로그로 남긴 해석할 수 없는 pollInterval 값.
 	pollWarned sync.Map
 
+	// pollIntervals 이름 → 마지막으로 본 poll 주기. rate limiter 가 객체마다 재시도 간격의 상한으로 쓴다
+	// (retryDelayCap). rate limiter 는 객체가 아니라 요청(이름)만 받으므로 reconcile 이 남겨 둔다.
+	pollIntervals sync.Map
+
 	// migrated 이전 버전의 ownerReference 를 이미 정리한 OctoVault UID. 프로세스마다 한 번만 찾는다.
 	migrated sync.Map
+
+	// targetConflicts UID → 대상 쓰기가 연속으로 conflict 난 횟수(tolerateTargetConflict).
+	targetConflicts sync.Map
 
 	// TargetSecrets OctoVault 가 만든 Secret 만 담는 메타데이터 캐시(managed-by 라벨로 제한).
 	// 기본 Secret 캐시는 자격증명 Secret 만 담으므로 대상 Secret 변경은 여기서 받는다.
@@ -115,6 +122,10 @@ func (r *OctoVaultReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	var ov octovaultv1alpha1.OctoVault
 	if err := r.Get(ctx, req.NamespacedName, &ov); err != nil {
+		if apierrors.IsNotFound(err) {
+
+			r.pollIntervals.Delete(req.NamespacedName)
+		}
 
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -149,6 +160,8 @@ func (r *OctoVaultReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 		r.pollWarned.Delete(string(ov.UID))
 		r.migrated.Delete(string(ov.UID))
+		r.targetConflicts.Delete(string(ov.UID))
+		r.pollIntervals.Delete(req.NamespacedName)
 
 		return ctrl.Result{}, nil
 	}
@@ -180,11 +193,12 @@ func (r *OctoVaultReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	poll := pollIntervalOf(&ov)
+	r.pollIntervals.Store(req.NamespacedName, poll)
 	r.warnUnparsablePollInterval(ctx, &ov)
 
 	res, err := r.sync(ctx, &ov, poll)
 
-	return settle(res, err, poll, func(reason, msg string) {
+	return settle(ctx, res, err, poll, func(reason, msg string) {
 		ov.Status = fail(ov.Status, ov.Generation, reason, msg)
 	})
 }
@@ -194,8 +208,6 @@ func (r *OctoVaultReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 // 에러로 실패를 알린다. syncFailure 는 상태에 남고, reconcile.TerminalError 로 감싼 실패는 poll 주기에,
 // 그 밖의 에러는 rate limiter 간격으로 다시 시도한다(settle).
 func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.OctoVault, poll time.Duration) (ctrl.Result, error) {
-
-	logger := logf.FromContext(ctx)
 
 	// 동기화(GitHub 조회, apply)보다 먼저 한다. 동기화가 실패하는 OctoVault 나 이전 targetName 으로 남은
 	// 대상도 ownerReference 가 남아 있으면 foreground 삭제 때 GC 가 지운다.
@@ -249,13 +261,10 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 	applied, err := r.applyOutput(ctx, ov, doc, resolvedType, rev, targetNS)
 	if err != nil {
 
-		if !errors.Is(err, reconcile.TerminalError(nil)) {
-
-			logger.Error(err, "failed to apply output")
-		}
-
 		return ctrl.Result{}, err
 	}
+
+	r.targetConflicts.Delete(string(ov.UID))
 
 	// 5) 방금 적용한 것과 다른 종류의 대상이 이 OctoVault 소유로 남아 있으면 지운다(metadata.type 전환).
 	//
@@ -287,8 +296,7 @@ func (r *OctoVaultReconciler) loadRepoAndToken(ctx context.Context, ov *octovaul
 			return nil, "", permanentFailure("OctoRepositoryNotFound", fmt.Sprintf("no OctoRepository %q", ov.Spec.OctoRepositoryRef.Name))
 		}
 
-		logf.FromContext(ctx).Error(err, "failed to load repo and token")
-		return nil, "", err
+		return nil, "", fmt.Errorf("failed to get OctoRepository %q: %w", ov.Spec.OctoRepositoryRef.Name, err)
 	}
 
 	// 자격증명 Secret 을 읽기 전에 막아야 한다. 허용되지 않은 네임스페이스가
@@ -315,8 +323,7 @@ func (r *OctoVaultReconciler) loadRepoAndToken(ctx context.Context, ov *octovaul
 			return nil, "", permanentFailure("CredentialsNotFound", fmt.Sprintf("no Secret %q for OctoRepository %q", orepo.Spec.CredentialsRef.Name, orepo.Name))
 		}
 
-		logf.FromContext(ctx).Error(err, "failed to load repo and token")
-		return nil, "", err
+		return nil, "", fmt.Errorf("failed to get credentials Secret %s for OctoRepository %q: %w", secKey, orepo.Name, err)
 	}
 
 	token, err := tokenFromSecret(&cred)
@@ -342,8 +349,6 @@ func (r *OctoVaultReconciler) loadRepoAndToken(ctx context.Context, ov *octovaul
 // 에러를 돌려 백오프로 재시도하면 실패할 때마다 GitHub 을 다시 부른다.
 func (r *OctoVaultReconciler) tryFetch(ctx context.Context, ov *octovaultv1alpha1.OctoVault, orepo *octovaultv1alpha1.OctoRepository, token string) ([]byte, []byte, string, error) {
 
-	logger := logf.FromContext(ctx)
-
 	org := orepo.Spec.Organization
 
 	ref := strings.TrimSpace(ov.Spec.GitRef)
@@ -357,13 +362,8 @@ func (r *OctoVaultReconciler) tryFetch(ctx context.Context, ov *octovaultv1alpha
 		// poll 주기로 계속 찔러보면 secondary rate limit 까지 유발한다.
 		if retryAfter, limited := ghclient.RetryAfterFor(err); limited {
 
-			logger.Info("github rate limit hit while fetching values; backing off until reset",
-				"repository", repo, "path", ov.Spec.Path, "retryAfter", retryAfter)
-
 			return nil, nil, "", reconcile.TerminalError(&syncFailure{reason: "RateLimited", msg: fmt.Sprintf("github rate limit: %v", err), retryAfter: retryAfter})
 		}
-
-		logger.Error(err, "failed to fetch values", "repository", repo, "path", ov.Spec.Path)
 
 		return nil, nil, "", permanentFailure("FetchFailed", fmt.Sprintf("failed to fetch values: %v", err))
 	}

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/client-go/tools/record"
@@ -21,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
@@ -33,7 +35,7 @@ var (
 // 이면 처음 몇 초 사이에 reconcile 과 그 안의 GitHub/AWS 호출이 수십 번 돈다.
 func TestRateLimiter_StartsAtSecondsAndCapsAtPoll(t *testing.T) {
 
-	rl := newRateLimiter(5 * time.Minute)
+	rl := newRateLimiter(func(reconcile.Request) time.Duration { return 5 * time.Minute })
 	req := reconcile.Request{NamespacedName: client.ObjectKey{Namespace: "ns", Name: "ov"}}
 
 	got := make([]time.Duration, 0, 8)
@@ -51,6 +53,55 @@ func TestRateLimiter_StartsAtSecondsAndCapsAtPoll(t *testing.T) {
 
 	rl.Forget(req)
 	assert.Equal(t, ErrorRetryBaseInterval, rl.When(req), "a successful reconcile resets the backoff")
+}
+
+// 재시도 간격의 상한은 객체마다 그 객체의 poll 주기다. 하나의 전역 상한(기본 poll)을 쓰면 pollInterval 이 긴
+// 객체가 오래 가는 장애 동안 자기 poll 보다 자주 GitHub/외부 소스를 부르고, 짧은 객체는 poll 보다 늦게 다시 본다.
+func TestRateLimiter_CapsAtEachObjectsPollInterval(t *testing.T) {
+
+	long := reconcile.Request{NamespacedName: client.ObjectKey{Namespace: "ns", Name: "hourly"}}
+	short := reconcile.Request{NamespacedName: client.ObjectKey{Namespace: "ns", Name: "fast"}}
+	rec := &OctoVaultReconciler{}
+	rec.pollIntervals.Store(long.NamespacedName, time.Hour)
+	rec.pollIntervals.Store(short.NamespacedName, 30*time.Second)
+	rl := rec.controllerOptions().RateLimiter
+
+	var lastLong, lastShort time.Duration
+	for range 20 {
+		lastLong = rl.When(long)
+		lastShort = rl.When(short)
+	}
+
+	assert.Equal(t, time.Hour, lastLong, "a 1h poll interval caps retries at 1h, not at the default poll")
+	assert.Equal(t, 30*time.Second, lastShort)
+
+	unknown := reconcile.Request{NamespacedName: client.ObjectKey{Namespace: "ns", Name: "new"}}
+	var lastUnknown time.Duration
+	for range 20 {
+		lastUnknown = rl.When(unknown)
+	}
+	assert.Equal(t, DefaultPollInterval, lastUnknown, "an object not reconciled yet uses the default poll interval")
+}
+
+// 실패는 시도마다 한 번 로그로 남는다. TerminalError 는 err 를 돌려주지 않아 controller-runtime 이 남기지
+// 않으므로 settle 이 남기고, 일시적 실패는 controller-runtime 이 남기므로 settle 은 남기지 않는다.
+func TestSettle_LogsTerminalFailuresOnly(t *testing.T) {
+
+	var lines []string
+	ctx := logf.IntoContext(context.Background(), funcr.New(func(prefix, args string) {
+		lines = append(lines, args)
+	}, funcr.Options{}))
+	noop := func(string, string) {}
+
+	_, err := settle(ctx, ctrl.Result{}, permanentFailure("ApplyFailed", "invalid configmap"), time.Minute, noop)
+	require.NoError(t, err)
+	require.Len(t, lines, 1)
+	assert.Contains(t, lines[0], "invalid configmap")
+
+	lines = nil
+	_, err = settle(ctx, ctrl.Result{}, errConflict, time.Minute, noop)
+	require.Error(t, err)
+	assert.Empty(t, lines, "controller-runtime logs returned errors")
 }
 
 func TestControllerOptions_UseTheRateLimiter(t *testing.T) {
@@ -82,7 +133,7 @@ func TestSettle(t *testing.T) {
 
 	t.Run("permanent failures are recorded and polled, not retried", func(t *testing.T) {
 		recorded = nil
-		res, err := settle(ctrl.Result{}, permanentFailure("FetchFailed", "boom"), poll, recordFailure)
+		res, err := settle(context.Background(), ctrl.Result{}, permanentFailure("FetchFailed", "boom"), poll, recordFailure)
 		require.NoError(t, err, "returning the error would make controller-runtime drop the poll requeue")
 		assert.Equal(t, poll, res.RequeueAfter)
 		assert.Equal(t, []string{"FetchFailed: boom"}, recorded)
@@ -91,7 +142,7 @@ func TestSettle(t *testing.T) {
 	t.Run("retryAfter overrides the poll interval", func(t *testing.T) {
 		recorded = nil
 		f := &syncFailure{reason: "RateLimited", msg: "wait", retryAfter: time.Minute}
-		res, err := settle(ctrl.Result{}, reconcile.TerminalError(f), poll, recordFailure)
+		res, err := settle(context.Background(), ctrl.Result{}, reconcile.TerminalError(f), poll, recordFailure)
 		require.NoError(t, err)
 		assert.Equal(t, time.Minute, res.RequeueAfter)
 		assert.Equal(t, []string{"RateLimited: wait"}, recorded)
@@ -100,21 +151,21 @@ func TestSettle(t *testing.T) {
 	t.Run("transient failures are recorded and returned", func(t *testing.T) {
 		recorded = nil
 		cause := apierrors.NewInternalError(errors.New("etcd"))
-		_, err := settle(ctrl.Result{}, &syncFailure{reason: "ApplyFailed", msg: "x", err: cause}, poll, recordFailure)
+		_, err := settle(context.Background(), ctrl.Result{}, &syncFailure{reason: "ApplyFailed", msg: "x", err: cause}, poll, recordFailure)
 		require.ErrorIs(t, err, cause)
 		assert.Equal(t, []string{"ApplyFailed: x"}, recorded)
 	})
 
 	t.Run("plain errors are returned without touching the status", func(t *testing.T) {
 		recorded = nil
-		_, err := settle(ctrl.Result{}, errConflict, poll, recordFailure)
+		_, err := settle(context.Background(), ctrl.Result{}, errConflict, poll, recordFailure)
 		require.ErrorIs(t, err, errConflict)
 		assert.Empty(t, recorded)
 	})
 
 	t.Run("success passes through", func(t *testing.T) {
 		recorded = nil
-		res, err := settle(ctrl.Result{RequeueAfter: poll}, nil, poll, recordFailure)
+		res, err := settle(context.Background(), ctrl.Result{RequeueAfter: poll}, nil, poll, recordFailure)
 		require.NoError(t, err)
 		assert.Equal(t, poll, res.RequeueAfter)
 		assert.Empty(t, recorded)
