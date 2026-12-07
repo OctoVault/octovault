@@ -22,19 +22,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - name: Extract version from tag
-        id: extract_metadata
-        run: |
-          TAG="${{ github.ref_name || github.event.release.tag_name }}"
-          echo "raw=${TAG}" >> $GITHUB_OUTPUT
-          echo "stripped=${TAG#v}" >> $GITHUB_OUTPUT
-          echo "version=${TAG}" >> $GITHUB_OUTPUT
-
-      - name: Display extracted version
-        run: |
-          echo "Raw tag: ${{ steps.extract_metadata.outputs.raw }}"
-          echo "Stripped tag: ${{ steps.extract_metadata.outputs.stripped }}"
-          echo "Version: ${{ steps.extract_metadata.outputs.version }}"
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
+        with:
+          images: ${{ env.IMAGE_REPO }}
+          # latest 는 정식 릴리스에서만 붙인다. prerelease(예: v0.0.3-rc2)가 latest 를 덮어쓰지 않도록 한다.
+          flavor: |
+            latest=false
+          tags: |
+            type=ref,event=tag
+            type=raw,value=latest,enable=${{ !github.event.release.prerelease }}
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
@@ -58,8 +56,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
           build-args: |
             TARGETOS=linux
-          tags: |
-            ${{ env.IMAGE_REPO }}:${{ steps.extract_metadata.outputs.version }}
-            ${{ env.IMAGE_REPO }}:latest
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=registry,ref=${{ env.IMAGE_REPO }}:buildcache
           cache-to: type=registry,ref=${{ env.IMAGE_REPO }}:buildcache,mode=max
