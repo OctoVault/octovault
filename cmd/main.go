@@ -343,31 +343,36 @@ func main() {
 	AwsPSTtl := controller.ParseDurationOr(os.Getenv("AWS_PS_TTL"), time.Minute)
 	// 서로 다른 AWS 참조(Parameter Store 는 복호화 여부별로 따로) 수가 이보다 많으면 캐시가 계속
 	// 밀려나 적중률이 떨어진다. octovault_external_cache_evictions_total 이 늘면 올린다.
-	awsCacheMax, ok := positiveIntEnv("AWS_CACHE_MAX_ENTRIES", ttlcache.DefaultMaxEntries)
-	if !ok {
+	awsCacheMax := cacheMaxEntriesEnv(os.Getenv, "AWS_CACHE_MAX_ENTRIES")
 
-		setupLog.Info("AWS_CACHE_MAX_ENTRIES is not a positive integer; using the default",
-			"value", os.Getenv("AWS_CACHE_MAX_ENTRIES"), "default", ttlcache.DefaultMaxEntries)
-	}
-
-	if awsCacheMax > maxAWSCacheEntries {
-
-		setupLog.Info("AWS_CACHE_MAX_ENTRIES is too large; capping it", "value", awsCacheMax, "max", maxAWSCacheEntries)
-		awsCacheMax = maxAWSCacheEntries
-	}
-
-	awsSMProv, err := awssm.New(context.Background(), region, awssm.CacheOptions{TTL: AwsSMTtl, MaxEntries: awsCacheMax})
-	if err != nil {
+	// provider 변수는 인터페이스 타입으로 두고 성공했을 때만 넣는다. 실패한 *Provider(nil 포인터)를
+	// 인터페이스에 넣으면 nil 이 아닌 인터페이스가 되어, 컨트롤러의 "설정되지 않음" 확인을 지나쳐
+	// nil 포인터로 호출하다 panic 난다.
+	var awsSMProv controller.AwsSecretsProvider
+	if p, err := awssm.New(context.Background(), region, awssm.CacheOptions{TTL: AwsSMTtl, MaxEntries: awsCacheMax}); err != nil {
 
 		setupLog.Error(err, "AWS Secrets Manager provider init failed; AwsSecretManager type will be unavailable")
-		awsSMProv = nil
+	} else {
+
+		awsSMProv = p
 	}
 
-	awsPSProv, err := awsps.New(context.Background(), region, awsps.CacheOptions{TTL: AwsPSTtl, MaxEntries: awsCacheMax})
-	if err != nil {
+	var awsPSProv controller.AwsParamProvider
+	if p, err := awsps.New(context.Background(), region, awsps.CacheOptions{TTL: AwsPSTtl, MaxEntries: awsCacheMax}); err != nil {
 
 		setupLog.Error(err, "AWS Parameter Store provider init failed; AwsParameterStore type will be unavailable")
-		awsPSProv = nil
+	} else {
+
+		awsPSProv = p
+	}
+
+	// NCP Secret Manager 는 NCP_SM_ENABLED=true 일 때만 켠다. 꺼져 있으면 NCP 로 가는 요청이 전혀 없다.
+	ncpSMProv, ncpSource, err := ncpSecretManagerFromEnv(os.Getenv)
+	switch {
+	case err != nil:
+		setupLog.Error(err, "NCP Secret Manager provider init failed; NcpSecretManager type will be unavailable")
+	case ncpSMProv != nil:
+		setupLog.Info("NCP Secret Manager configured", "endpoint", ncpEndpoint(os.Getenv), "credentials", ncpSource)
 	}
 
 	targetSecrets, err := newTargetSecretCache(mgr)
@@ -385,6 +390,7 @@ func main() {
 		Workers:  ovMaxWorkers,
 		AwsSM:    awsSMProv,
 		AwsPS:    awsPSProv,
+		NcpSM:    ncpSMProv,
 
 		Validator:  validator,
 		DefaultRef: gitRef,
@@ -504,15 +510,33 @@ func newTargetSecretCache(mgr ctrl.Manager) (cache.Cache, error) {
 	return c, nil
 }
 
-// maxAWSCacheEntries AWS_CACHE_MAX_ENTRIES 의 상한(provider 마다). 항목마다 조회한 시크릿/파라미터 값이
-// 메모리에 남으므로, 실수로 큰 값을 넣어도 컨트롤러가 메모리를 다 쓰지 않게 막는다.
-const maxAWSCacheEntries = 100_000
+// maxExternalCacheEntries 외부 소스 캐시 크기(AWS_CACHE_MAX_ENTRIES, NCP_CACHE_MAX_ENTRIES)의 상한
+// (provider 마다). 항목마다 조회한 시크릿/파라미터 값이 메모리에 남으므로, 실수로 큰 값을 넣어도
+// 컨트롤러가 메모리를 다 쓰지 않게 막는다.
+const maxExternalCacheEntries = 100_000
+
+// cacheMaxEntriesEnv 외부 소스 캐시 크기. 양의 정수가 아니면 기본값, 상한을 넘으면 상한으로 쓰고 로그를 남긴다.
+func cacheMaxEntriesEnv(getenv func(string) string, key string) int {
+
+	n, ok := positiveIntEnv(getenv, key, ttlcache.DefaultMaxEntries)
+	if !ok {
+
+		setupLog.Info(key+" is not a positive integer; using the default", "value", getenv(key), "default", ttlcache.DefaultMaxEntries)
+	}
+	if n > maxExternalCacheEntries {
+
+		setupLog.Info(key+" is too large; capping it", "value", n, "max", maxExternalCacheEntries)
+		n = maxExternalCacheEntries
+	}
+
+	return n
+}
 
 // positiveIntEnv 환경 변수가 양의 정수면 그 값, 비어 있으면 def. 값이 있는데 양의 정수가 아니면
 // def 와 false 를 돌려 호출자가 알릴 수 있게 한다(예: 차트가 큰 숫자를 2e+06 으로 렌더링한 경우).
-func positiveIntEnv(key string, def int) (int, bool) {
+func positiveIntEnv(getenv func(string) string, key string, def int) (int, bool) {
 
-	v := strings.TrimSpace(os.Getenv(key))
+	v := strings.TrimSpace(getenv(key))
 	if v == "" {
 
 		return def, true

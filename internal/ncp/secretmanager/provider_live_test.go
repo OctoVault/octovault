@@ -42,7 +42,8 @@ func TestLive_GetSecret(t *testing.T) {
 	v, meta, err := p.GetSecret(context.Background(), id, "")
 	require.NoError(t, err)
 	require.NotEmpty(t, v)
-	t.Logf("source=%s stage=%s value length=%d", creds.Source(), meta.Stage, len(v))
+	require.NotEmpty(t, meta.VersionID)
+	t.Logf("source=%s stage=%s version=%s value length=%d", creds.Source(), meta.Stage, meta.VersionID, len(v))
 
 	if k := os.Getenv("NCP_LIVE_JSON_KEY"); k != "" {
 

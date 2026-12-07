@@ -26,15 +26,14 @@ import (
 	"reflect"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 	awsps "github.com/octovault/octovault/internal/aws/parameter_store"
 	awssm "github.com/octovault/octovault/internal/aws/secret_manager"
-	"github.com/octovault/octovault/internal/extsrc"
 	ghclient "github.com/octovault/octovault/internal/github"
+	ncpsm "github.com/octovault/octovault/internal/ncp/secretmanager"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -169,18 +168,24 @@ type valuesDoc struct {
 		Labels      map[string]string `yaml:"labels,omitempty"`
 	} `yaml:"metadata"`
 	Spec struct {
-		Data []struct {
-			Key     string `yaml:"key"`
-			Value   string `yaml:"value,omitempty"`   // Text일 때 사용
-			Type    string `yaml:"type,omitempty"`    // "Text" | "AwsSecretManager"
-			Name    string `yaml:"name,omitempty"`    // SecretManager일 때 참조
-			JSONKey string `yaml:"jsonKey,omitempty"` // SecretManager의 SecretString(JSON) 키
-
-			// WithDecryption AwsParameterStore 의 복호화 여부. 생략하면 true 로 본다
-			// (이전 버전은 항상 복호화했으므로 기존 values.yaml 의 동작을 바꾸지 않는다).
-			WithDecryption *bool `yaml:"withDecryption,omitempty"`
-		} `yaml:"data"`
+		Data []valuesItem `yaml:"data"`
 	} `yaml:"spec"`
+}
+
+// valuesItem values.yaml 의 spec.data 항목 하나.
+type valuesItem struct {
+	Key     string `yaml:"key"`
+	Value   string `yaml:"value,omitempty"`   // Text일 때 사용
+	Type    string `yaml:"type,omitempty"`    // "Text" | "AwsSecretManager" | "AwsParameterStore" | "NcpSecretManager"
+	Name    string `yaml:"name,omitempty"`    // 외부 소스의 시크릿/파라미터 식별자(NCP 는 secretId)
+	JSONKey string `yaml:"jsonKey,omitempty"` // 값이 JSON 일 때 꺼낼 키
+
+	// WithDecryption AwsParameterStore 의 복호화 여부. 생략하면 true 로 본다
+	// (이전 버전은 항상 복호화했으므로 기존 values.yaml 의 동작을 바꾸지 않는다).
+	WithDecryption *bool `yaml:"withDecryption,omitempty"`
+
+	// Stage NcpSecretManager 의 스테이지(active | previous | pending). 생략하면 active.
+	Stage string `yaml:"stage,omitempty"`
 }
 
 // errTargetNotOwned 같은 이름의 ConfigMap/Secret 이 이미 있지만 이 OctoVault 가 소유하지 않은 경우.
@@ -202,6 +207,11 @@ type AwsSecretsProvider interface {
 	ExtractJSONKey(value []byte, jsonKey string) ([]byte, error)
 }
 
+type NcpSecretsProvider interface {
+	GetSecret(ctx context.Context, secretID, stage string) (value []byte, meta ncpsm.Meta, err error)
+	ExtractJSONKey(value []byte, jsonKey string) ([]byte, error)
+}
+
 type AwsParamProvider interface {
 	GetParameter(ctx context.Context, name string, withDecryption bool) (value []byte, meta awsps.Meta, err error)
 	ExtractJSONKey(value []byte, jsonKey string) (out []byte, err error)
@@ -218,6 +228,7 @@ type OctoVaultReconciler struct {
 
 	AwsSM AwsSecretsProvider
 	AwsPS AwsParamProvider
+	NcpSM NcpSecretsProvider
 
 	// statusBackoff conflict 가 아닌 status 기록 실패가 이어질 때 재시도 간격을 늘린다.
 	statusBackoff statusBackoff
@@ -593,7 +604,14 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 				r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "InvalidData", "data.key must be non-empty"))
 				return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
 			}
-			data[k] = it.Value
+
+			v, f := resolveConfigMapItem(k, it)
+			if f != nil {
+
+				r.updateStatusIfChanged(ctx, ov, fail(ov.Status, f.reason, f.message))
+				return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
+			}
+			data[k] = v
 		}
 		appliedHash = sha256OfStringMap(data)
 
@@ -629,117 +647,20 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 				r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "InvalidData", "data.key must be non-empty"))
 				return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
 			}
-			switch strings.ToLower(strings.TrimSpace(it.Type)) {
-			case "", "text":
-				bytes[k] = []byte(it.Value)
-			case "awssecretmanager":
 
-				if r.AwsSM == nil {
+			val, ref, f := r.resolveSecretItem(ctx, k, it)
+			if f != nil {
 
-					r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "AwsNotConfigured", "AwsSecretManager type requires controller to be configured with AWS provider"))
-
-					return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
-				}
-
-				name := strings.TrimSpace(it.Name)
-				if name == "" {
-
-					r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "InvalidData",
-						fmt.Sprintf("Secret data item %q missing 'name' for AwsSecretManager", k)))
-
-					return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
-				}
-
-				val, meta, err2 := r.AwsSM.GetSecret(ctx, name)
-				if err2 != nil {
-
-					// 외부 소스 조회 실패는 poll 주기로 물러난다. err 를 반환하면 5ms 백오프로
-					// 재시도하면서 이번엔 AWS 쪽 throttling 을 유발한다.
-					// AwsParameterStore 경로와 동일하게 처리한다.
-					r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "AwsSecretFetchFailed",
-						fmt.Sprintf("failed to fetch from AWS secret manager %q: %v", name, err2)))
-
-					return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
-				}
-
-				if jk := strings.TrimSpace(it.JSONKey); jk != "" {
-					var err error
-					val, err = r.AwsSM.ExtractJSONKey(val, jk)
-					if err != nil {
-
-						r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "AWSSecretJSONKeyError",
-							fmt.Sprintf("aws secret %q jsonKey=%q: %v", name, jk, err)))
-
-						return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
-					}
-				}
-
-				bytes[k] = val
-
-				extRefs = append(extRefs, octovaultv1alpha1.ExternalRefStatus{
-					Provider:  extsrc.ProviderAwsSecretsManager,
-					Name:      name,
-					VersionID: meta.VersionID,
-					// 순서가 바뀌어도 같은 상태로 보도록 정렬한다(AWS 가 순서를 보장하지 않는다).
-					VersionStages: sortedCopy(meta.VersionStages),
-					Key:           k,
-				})
-
-			case "awsparameterstore", "parameterstore", "ssm":
-				if r.AwsPS == nil {
-
-					r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "ExternalSourceUnavailable",
-						fmt.Sprintf("AwsParameterStore provider unavailable for %q", k)))
-
-					return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
-				}
-				paramName := strings.TrimSpace(it.Name)
-				if paramName == "" {
-
-					r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "InvalidData",
-						fmt.Sprintf("Secret data item %q requires .name for AwsParameterStore", k)))
-
-					return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
-				}
-				withDecryption := it.WithDecryption == nil || *it.WithDecryption
-				pv, psMeta, err2 := r.AwsPS.GetParameter(ctx, paramName, withDecryption)
-				if err2 != nil {
-
-					r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "ExternalSourceFetchFailed",
-						fmt.Sprintf("failed to fetch from AWS parameter store %q: %v", paramName, err2)))
-
-					return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
-				}
-				if jk := strings.TrimSpace(it.JSONKey); jk != "" {
-
-					// 값이 JSON일 때 특정 키만
-					out, err := r.AwsPS.ExtractJSONKey(pv, jk)
-					if err != nil {
-
-						r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "ExternalJSONExtractFailed",
-							fmt.Sprintf("aws parameter %q jsonKey=%q: %v", paramName, jk, err)))
-
-						return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
-					}
-
-					pv = out
-				}
-
-				bytes[k] = pv
-
-				extRefs = append(extRefs, octovaultv1alpha1.ExternalRefStatus{
-					Provider:  extsrc.ProviderAwsParameterStore,
-					Name:      paramName,
-					VersionID: strconv.FormatInt(psMeta.Version, 10),
-					Key:       k,
-				})
-
-			default:
-
-				r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "UnsupportedDataType",
-					fmt.Sprintf("unsupported data.type %q for key %q", it.Type, k)))
-
+				// 외부 소스 조회 실패는 poll 주기로 물러난다. err 를 반환하면 5ms 백오프로
+				// 재시도하면서 외부 서비스의 throttling 을 유발한다.
+				r.updateStatusIfChanged(ctx, ov, fail(ov.Status, f.reason, f.message))
 				return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
+			}
+
+			bytes[k] = val
+			if ref != nil {
+
+				extRefs = append(extRefs, *ref)
 			}
 		}
 
@@ -1321,8 +1242,13 @@ func summarizeExtRefs(refs []octovaultv1alpha1.ExternalRefStatus) string {
 			st = "[" + strings.Join(r.VersionStages, ",") + "]"
 		}
 
-		// key=name@vid[stages]
-		parts = append(parts, fmt.Sprintf("%s=%s@%s%s", r.Key, r.Name, r.VersionID, st))
+		// key=name@vid[stages]. 버전 ID 가 비어 있으면 key=name[stages].
+		vid := ""
+		if r.VersionID != "" {
+
+			vid = "@" + r.VersionID
+		}
+		parts = append(parts, fmt.Sprintf("%s=%s%s%s", r.Key, r.Name, vid, st))
 	}
 
 	// 너무 길어지는 경우, k8s printer가 자르겠지만 기본 합침

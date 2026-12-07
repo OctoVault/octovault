@@ -3,7 +3,11 @@
 // 값은 GET /api/v1/secrets/{secretId}/values 로 읽고, 응답의 data.decryptedSecretChain 에서 스테이지
 // (active/previous/pending)를 고른다. 문서에 있는 스테이지별 조회 API(/{secretId}/active)는
 // ocapi-kr 엔드포인트에서 404 (API Gateway errorCode 300) 가 나서 쓰지 않는다(2026-12-07 실측).
-// 체인 전체를 한 번에 받으므로 캐시 키는 secretId 하나다. 스테이지만 다른 참조가 있어도 호출은 한 번이다.
+// 체인 전체를 한 번에 받으므로 캐시 키는 secretId 하나다. 스테이지만 다른 참조가 있어도 조회는 한 번이다.
+//
+// NCP 는 값마다 버전 ID 를 주지 않는다. 그래서 값보다 먼저 시크릿 상세(GET /api/v1/secrets/{secretId})를
+// 읽어 updateDate 를 버전으로 쓴다(Meta.VersionID). 교체(자동/수동)와 값 변경 때 바뀌므로, 같은 값으로
+// 교체돼도 status.externalRefs 에 드러난다.
 package ncpsm
 
 import (
@@ -51,7 +55,15 @@ var secretIDPattern = regexp.MustCompile(`^[A-Za-z0-9]{1,128}$`)
 type Meta struct {
 	// Stage 응답에 쓰인 스테이지 이름(ACTIVE, PREVIOUS, PENDING).
 	Stage string
+
+	// VersionID 시크릿이 마지막으로 바뀐 시각(상세의 updateDate, 한 번도 바뀌지 않았으면 registerDate)을
+	// RFC 3339(밀리초, UTC)로 쓴 것. NCP 에는 값 버전 ID 가 없어서 바뀌면 달라지는 이 값을 대신 쓴다.
+	// 메모처럼 값이 아닌 속성을 고쳐도 바뀐다. 실제로 바뀐 것보다 덜 알리는 것보다는 낫다.
+	VersionID string
 }
+
+// versionLayout Meta.VersionID 형식.
+const versionLayout = "2006-01-02T15:04:05.000Z07:00"
 
 // KeySource 요청마다 쓸 인증 키. credentials.Credentials 가 구현한다.
 type KeySource interface {
@@ -101,7 +113,13 @@ type Provider struct {
 	http      *http.Client
 	now       func() time.Time
 	cacheOpts CacheOptions
-	cache     *ttlcache.Cache[map[string]string]
+	cache     *ttlcache.Cache[secretEntry]
+}
+
+// secretEntry 캐시 항목. 스테이지 이름(소문자) -> 값, 그리고 그 체인을 읽을 때의 버전.
+type secretEntry struct {
+	chain   map[string]string
+	version string
 }
 
 // New endpoint 는 https URL 이어야 한다(예: DefaultEndpoint). 경로 접두사(/secretmanager)도 서명에 들어간다.
@@ -134,8 +152,8 @@ func New(endpoint string, keys KeySource, opts ...Option) (*Provider, error) {
 		ttl = time.Minute
 	}
 	p.cache = ttlcache.New(ttl,
-		ttlcache.WithMaxEntries[map[string]string](p.cacheOpts.MaxEntries),
-		ttlcache.WithEvictHook[map[string]string](ovmetrics.CacheEvictHook(extsrc.ProviderNcpSecretManager)))
+		ttlcache.WithMaxEntries[secretEntry](p.cacheOpts.MaxEntries),
+		ttlcache.WithEvictHook[secretEntry](ovmetrics.CacheEvictHook(extsrc.ProviderNcpSecretManager)))
 
 	return p, nil
 }
@@ -198,7 +216,7 @@ func (p *Provider) GetSecret(ctx context.Context, secretID, stage string) ([]byt
 		return nil, Meta{}, fmt.Errorf("ncp sm: %w", err)
 	}
 
-	chain, err := p.cache.Get(ctx, id, func(ctx context.Context) (map[string]string, error) {
+	entry, err := p.cache.Get(ctx, id, func(ctx context.Context) (secretEntry, error) {
 		return p.fetch(ctx, id)
 	})
 	if err != nil {
@@ -208,13 +226,21 @@ func (p *Provider) GetSecret(ctx context.Context, secretID, stage string) ([]byt
 
 	// 빈 문자열도 값이 없는 것으로 본다. NCP 시크릿 값은 1~100 쌍의 JSON key-value 라서 빈 문자열은
 	// 정상 값일 수 없다. 받아들이면 빈 Secret 을 조용히 만들게 된다.
-	v, ok := chain[st]
+	v, ok := entry.chain[st]
 	if !ok || v == "" {
 
 		return nil, Meta{}, fmt.Errorf("ncp sm: secret %q has no %s stage value", id, st)
 	}
 
-	return []byte(v), Meta{Stage: strings.ToUpper(st)}, nil
+	return []byte(v), Meta{Stage: strings.ToUpper(st), VersionID: entry.version}, nil
+}
+
+type detailResponse struct {
+	Code string `json:"code"`
+	Data struct {
+		UpdateDate   int64 `json:"updateDate"`
+		RegisterDate int64 `json:"registerDate"`
+	} `json:"data"`
 }
 
 type valuesResponse struct {
@@ -224,22 +250,69 @@ type valuesResponse struct {
 	} `json:"data"`
 }
 
-// fetch 응답 본문에는 평문 시크릿이 들어 있으므로, 어떤 에러 메시지에도 본문을 넣지 않는다.
-func (p *Provider) fetch(ctx context.Context, id string) (map[string]string, error) {
+// fetch 상세를 먼저 읽고 값을 읽는다. 그 사이에 교체되면 버전은 옛것, 값은 새것이 되고 다음 조회에서
+// 버전이 따라온다. 반대 순서면 새 버전에 옛 값이 묶여, 다음 조회에서 값이 바뀌어도 버전이 그대로라
+// 교체가 status 에 드러나지 않는다.
+func (p *Provider) fetch(ctx context.Context, id string) (secretEntry, error) {
 
 	key, err := p.keys.Key(ctx)
 	if err != nil {
 
-		return nil, fmt.Errorf("ncp sm: %w", err)
+		return secretEntry{}, fmt.Errorf("ncp sm: %w", err)
 	}
 
+	var detail detailResponse
+	if err := p.getJSON(ctx, key, id, "", &detail); err != nil {
+
+		return secretEntry{}, err
+	}
+	if detail.Code != "SUCCESS" {
+
+		return secretEntry{}, fmt.Errorf("ncp sm: secret %q: unexpected detail response code %q", id, detail.Code)
+	}
+
+	changed := detail.Data.UpdateDate
+	if changed <= 0 {
+
+		changed = detail.Data.RegisterDate
+	}
+	if changed <= 0 {
+
+		return secretEntry{}, fmt.Errorf("ncp sm: secret %q: detail response has neither updateDate nor registerDate", id)
+	}
+
+	var values valuesResponse
+	if err := p.getJSON(ctx, key, id, "/values", &values); err != nil {
+
+		return secretEntry{}, err
+	}
+	if values.Code != "SUCCESS" {
+
+		return secretEntry{}, fmt.Errorf("ncp sm: secret %q: unexpected response code %q", id, values.Code)
+	}
+
+	chain := make(map[string]string, len(values.Data.DecryptedSecretChain))
+	for k, v := range values.Data.DecryptedSecretChain {
+		if v != nil {
+
+			chain[strings.ToLower(k)] = *v
+		}
+	}
+
+	return secretEntry{chain: chain, version: time.UnixMilli(changed).UTC().Format(versionLayout)}, nil
+}
+
+// getJSON /api/v1/secrets/{id}{suffix} 를 서명해 GET 하고 200 응답을 out 에 푼다. 값 응답 본문에는 평문
+// 시크릿이 들어 있으므로, 어떤 에러 메시지에도 본문을 넣지 않는다.
+func (p *Provider) getJSON(ctx context.Context, key signer.Key, id, suffix string, out any) error {
+
 	u := *p.endpoint
-	u.Path = p.endpoint.Path + "/api/v1/secrets/" + url.PathEscape(id) + "/values"
+	u.Path = p.endpoint.Path + "/api/v1/secrets/" + url.PathEscape(id) + suffix
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 
-		return nil, fmt.Errorf("ncp sm: build request: %w", err)
+		return fmt.Errorf("ncp sm: build request: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
 	signer.Sign(req, key, p.now())
@@ -247,7 +320,7 @@ func (p *Provider) fetch(ctx context.Context, id string) (map[string]string, err
 	resp, err := p.http.Do(req)
 	if err != nil {
 
-		return nil, fmt.Errorf("ncp sm: get secret %q: %w", id, err)
+		return fmt.Errorf("ncp sm: get secret %q: %w", id, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -261,38 +334,24 @@ func (p *Provider) fetch(ctx context.Context, id string) (map[string]string, err
 			p.keys.Invalidate(key)
 		}
 
-		return nil, apiErr
+		return apiErr
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes+1))
 	if err != nil {
 
-		return nil, fmt.Errorf("ncp sm: read response for %q: %w", id, err)
+		return fmt.Errorf("ncp sm: read response for %q: %w", id, err)
 	}
 	if len(body) > MaxResponseBytes {
 
-		return nil, fmt.Errorf("ncp sm: response for %q exceeds %d bytes", id, MaxResponseBytes)
+		return fmt.Errorf("ncp sm: response for %q exceeds %d bytes", id, MaxResponseBytes)
+	}
+	if err := json.Unmarshal(body, out); err != nil {
+
+		return fmt.Errorf("ncp sm: secret %q: response is not the expected JSON", id)
 	}
 
-	var out valuesResponse
-	if err := json.Unmarshal(body, &out); err != nil {
-
-		return nil, fmt.Errorf("ncp sm: secret %q: response is not the expected JSON", id)
-	}
-	if out.Code != "SUCCESS" {
-
-		return nil, fmt.Errorf("ncp sm: secret %q: unexpected response code %q", id, out.Code)
-	}
-
-	chain := make(map[string]string, len(out.Data.DecryptedSecretChain))
-	for k, v := range out.Data.DecryptedSecretChain {
-		if v != nil {
-
-			chain[strings.ToLower(k)] = *v
-		}
-	}
-
-	return chain, nil
+	return nil
 }
 
 // ExtractJSONKey NCP 시크릿 값은 평평한 JSON key-value 다(키와 값 모두 문자열). 그래서 jsonKey 를 먼저
