@@ -27,6 +27,7 @@ const maxMessageLen = 200
 
 // APIError Secret Manager 가 200 이 아닌 응답을 줬다. Hint 는 운영자가 먼저 확인할 것.
 type APIError struct {
+	// SecretID 목록 조회(이름 찾기)에서 난 오류면 비어 있다.
 	SecretID   string
 	HTTPStatus int
 	Code       string
@@ -37,7 +38,13 @@ type APIError struct {
 func (e *APIError) Error() string {
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "ncp sm: secret %q: HTTP %d", e.SecretID, e.HTTPStatus)
+	if e.SecretID == "" {
+
+		fmt.Fprintf(&b, "ncp sm: list secrets: HTTP %d", e.HTTPStatus)
+	} else {
+
+		fmt.Fprintf(&b, "ncp sm: secret %q: HTTP %d", e.SecretID, e.HTTPStatus)
+	}
 	if e.Code != "" {
 
 		fmt.Fprintf(&b, " errorCode=%s", e.Code)

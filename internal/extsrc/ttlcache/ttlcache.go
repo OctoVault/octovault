@@ -170,6 +170,11 @@ func (c *Cache[V]) store(key string, v V) {
 	}
 }
 
+// Delete key 의 항목을 지운다. 캐시한 값이 틀렸다는 것을 알았을 때(예: 가리키던 대상이 사라짐) 쓴다.
+func (c *Cache[V]) Delete(key string) {
+	c.entries.DropIf(key, func(entry[V]) bool { return true })
+}
+
 // Len 현재 항목 수.
 func (c *Cache[V]) Len() int {
 	return c.entries.Len()

@@ -323,3 +323,26 @@ func TestCache_EvictHookPanicBecomesError(t *testing.T) {
 	_, err = c.Get(ctx, "b", func(context.Context) (int, error) { return 2, nil })
 	require.ErrorContains(t, err, "lookup panicked: hook boom")
 }
+
+func TestDelete(t *testing.T) {
+
+	c := New[int](time.Minute)
+	loads := 0
+	load := func(context.Context) (int, error) {
+
+		loads++
+
+		return loads, nil
+	}
+
+	v, err := c.Get(context.Background(), "k", load)
+	require.NoError(t, err)
+	require.Equal(t, 1, v)
+
+	c.Delete("k")
+	c.Delete("missing")
+
+	v, err = c.Get(context.Background(), "k", load)
+	require.NoError(t, err)
+	require.Equal(t, 2, v)
+}

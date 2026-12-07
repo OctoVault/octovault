@@ -177,7 +177,7 @@ type valuesItem struct {
 	Key     string `yaml:"key"`
 	Value   string `yaml:"value,omitempty"`   // Text일 때 사용
 	Type    string `yaml:"type,omitempty"`    // "Text" | "AwsSecretManager" | "AwsParameterStore" | "NcpSecretManager"
-	Name    string `yaml:"name,omitempty"`    // 외부 소스의 시크릿/파라미터 식별자(NCP 는 secretId)
+	Name    string `yaml:"name,omitempty"`    // 외부 소스의 시크릿/파라미터 식별자(NCP 는 시크릿 이름 또는 ID)
 	JSONKey string `yaml:"jsonKey,omitempty"` // 값이 JSON 일 때 꺼낼 키
 
 	// WithDecryption AwsParameterStore 의 복호화 여부. 생략하면 true 로 본다
@@ -186,6 +186,10 @@ type valuesItem struct {
 
 	// Stage NcpSecretManager 의 스테이지(active | previous | pending). 생략하면 active.
 	Stage string `yaml:"stage,omitempty"`
+
+	// NcpEndpoint NcpSecretManager 의 엔드포인트 이름(kr | kr-global | jp). 생략하면 컨트롤러의 기본값.
+	// URL 은 받지 않는다(ncpsm 의 endpointURLs 참고).
+	NcpEndpoint string `yaml:"ncpEndpoint,omitempty"`
 }
 
 // errTargetNotOwned 같은 이름의 ConfigMap/Secret 이 이미 있지만 이 OctoVault 가 소유하지 않은 경우.
@@ -208,7 +212,7 @@ type AwsSecretsProvider interface {
 }
 
 type NcpSecretsProvider interface {
-	GetSecret(ctx context.Context, secretID, stage string) (value []byte, meta ncpsm.Meta, err error)
+	GetSecret(ctx context.Context, ref ncpsm.SecretRef) (value []byte, meta ncpsm.Meta, err error)
 	ExtractJSONKey(value []byte, jsonKey string) ([]byte, error)
 }
 

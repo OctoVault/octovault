@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -57,6 +58,12 @@ type fakeNCP struct {
 	chain  map[string]any
 	// detail 상세 응답의 data. nil 이면 updateDate 만 testUpdateDate 로 준다.
 	detail map[string]any
+	// list 목록 API 가 줄 시크릿(secretId, secretName). 한 페이지 20개로 나눠 준다.
+	list []map[string]any
+	// beforeList 목록 페이지를 주기 전에 불린다(읽는 사이 목록이 바뀌는 상황을 만든다).
+	beforeList func(page int)
+	// omitTotals 목록 응답에서 totalCount, totalPageNo 를 뺀다.
+	omitTotals bool
 
 	mu    sync.Mutex
 	paths []string
@@ -76,7 +83,7 @@ func (f *fakeNCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	f.mu.Lock()
-	f.paths = append(f.paths, r.URL.Path)
+	f.paths = append(f.paths, r.URL.RequestURI())
 	f.mu.Unlock()
 
 	if f.handle != nil {
@@ -90,6 +97,12 @@ func (f *fakeNCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // serveSecret 상세(/secrets/{id})와 값(/secrets/{id}/values) 응답.
 func (f *fakeNCP) serveSecret(w http.ResponseWriter, r *http.Request) {
+
+	if strings.TrimSuffix(r.URL.Path, "/") == "/secretmanager/api/v1/secrets" {
+
+		f.serveList(w, r)
+		return
+	}
 
 	rest, ok := strings.CutPrefix(r.URL.Path, "/secretmanager/api/v1/secrets/")
 	switch {
@@ -108,6 +121,33 @@ func (f *fakeNCP) serveSecret(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": map[string]any{"errorCode": "300", "message": "Not Found Exception"}})
 	}
+}
+
+// serveList 실제 API 처럼 pageNo(1부터) 쪽의 20개를 준다.
+func (f *fakeNCP) serveList(w http.ResponseWriter, r *http.Request) {
+
+	const perPage = 20
+	page, err := strconv.Atoi(r.URL.Query().Get("pageNo"))
+	if err != nil || page < 1 {
+
+		page = 1
+	}
+
+	if f.beforeList != nil {
+
+		f.beforeList(page)
+	}
+
+	total := (len(f.list) + perPage - 1) / perPage
+	start := min((page-1)*perPage, len(f.list))
+	end := min(start+perPage, len(f.list))
+	data := map[string]any{"totalPageNo": total, "currentPageNo": page, "totalCount": len(f.list), "secretList": f.list[start:end]}
+	if f.omitTotals {
+
+		delete(data, "totalPageNo")
+		delete(data, "totalCount")
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"code": "SUCCESS", "data": data})
 }
 
 // onValues 상세는 정상으로 주고 값 요청에만 fn 으로 응답한다.
@@ -255,9 +295,9 @@ func TestGetSecret_RejectsUnsafeIDsWithoutCalling(t *testing.T) {
 	f := &fakeNCP{chain: map[string]any{"active": "v"}}
 	p := newTestProvider(t, f)
 
-	for _, id := range []string{"", "../x", "a/b", "a?b", "a%2Fb", strings.Repeat("a", 129)} {
+	for _, id := range []string{"", "ab", "1abc", "prod-db-password", "../x", "a/b", "a?b", "a%2Fb", "abc/def/ghij/klmn", strings.Repeat("a", 129)} {
 		_, _, err := p.GetSecret(context.Background(), id, "")
-		require.ErrorContains(t, err, "invalid secret id", id)
+		require.ErrorContains(t, err, "neither a secret name nor a secret id", id)
 	}
 	require.Zero(t, f.calls.Load())
 }
@@ -395,7 +435,7 @@ func TestCacheEvictionsAreCounted(t *testing.T) {
 	}
 	before := value()
 
-	for _, id := range []string{"a1", "b2", "c3", "d4"} {
+	for _, id := range []string{testSecretID[:20] + "a1", testSecretID[:20] + "b2", testSecretID[:20] + "c3", testSecretID[:20] + "d4"} {
 		_, _, err := p.GetSecret(context.Background(), id, "")
 		require.NoError(t, err)
 	}

@@ -17,7 +17,8 @@ import (
 //	NCLOUD_ACCESS_KEY_ID=... NCLOUD_SECRET_KEY=... NCP_LIVE_SECRET_ID=<secretId> \
 //	  go test -tags ncp_live -run TestLive -v ./internal/ncp/secretmanager/
 //
-// NCP_LIVE_ENDPOINT(기본 DefaultEndpoint), NCP_LIVE_JSON_KEY(선택)를 줄 수 있다.
+// NCP_LIVE_ENDPOINT(기본 DefaultEndpoint), NCP_LIVE_JSON_KEY(선택), NCP_LIVE_SECRET_NAME(선택, 이름으로
+// 찾은 ID 가 NCP_LIVE_SECRET_ID 와 같은지 확인)을 줄 수 있다.
 // 값은 출력하지 않고 길이만 출력한다.
 func TestLive_GetSecret(t *testing.T) {
 
@@ -44,6 +45,15 @@ func TestLive_GetSecret(t *testing.T) {
 	require.NotEmpty(t, v)
 	require.NotEmpty(t, meta.VersionID)
 	t.Logf("source=%s stage=%s version=%s value length=%d", creds.Source(), meta.Stage, meta.VersionID, len(v))
+
+	if name := os.Getenv("NCP_LIVE_SECRET_NAME"); name != "" {
+
+		byName, nameMeta, err := p.GetSecret(context.Background(), name, "")
+		require.NoError(t, err)
+		require.Equal(t, v, byName)
+		require.Equal(t, meta.VersionID, nameMeta.VersionID)
+		t.Logf("name=%q resolves to the same secret", name)
+	}
 
 	if k := os.Getenv("NCP_LIVE_JSON_KEY"); k != "" {
 

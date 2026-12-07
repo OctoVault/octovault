@@ -368,11 +368,15 @@ func main() {
 
 	// NCP Secret Manager 는 NCP_SM_ENABLED=true 일 때만 켠다. 꺼져 있으면 NCP 로 가는 요청이 전혀 없다.
 	ncpSMProv, ncpSource, err := ncpSecretManagerFromEnv(os.Getenv)
+	// NCP 는 NCP_SM_ENABLED=true 로 직접 켜는 기능이다. 켰는데 설정(엔드포인트 이름 오타, 자격 증명 없음 등)이
+	// 틀렸으면 시작하지 않는다. 계속 돌면 로그 한 줄만 남고 모든 NcpSecretManager 항목이 NcpNotConfigured 로
+	// 실패해, 원인을 찾기 어렵다. (AWS 는 켜고 끄는 설정이 없어 실패해도 계속 돈다.)
 	switch {
 	case err != nil:
-		setupLog.Error(err, "NCP Secret Manager provider init failed; NcpSecretManager type will be unavailable")
+		setupLog.Error(err, "NCP_SM_ENABLED is true but the NCP Secret Manager configuration is invalid")
+		os.Exit(1)
 	case ncpSMProv != nil:
-		setupLog.Info("NCP Secret Manager configured", "endpoint", ncpEndpoint(os.Getenv), "credentials", ncpSource)
+		setupLog.Info("NCP Secret Manager configured", "credentials", ncpSource)
 	}
 
 	targetSecrets, err := newTargetSecretCache(mgr)

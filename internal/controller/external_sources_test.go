@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -20,17 +21,18 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
-// fakeNcpProvider 받은 (secretId, stage) 를 기록한다. values 는 secretId -> stage -> 값.
+// fakeNcpProvider 받은 ref 를 기록한다. values 는 secret -> stage -> 값.
 type fakeNcpProvider struct {
-	calls   [][2]string
+	calls   []ncpsm.SecretRef
 	values  map[string]map[string]string
 	version string
 	err     error
 }
 
-func (p *fakeNcpProvider) GetSecret(_ context.Context, secretID, stage string) ([]byte, ncpsm.Meta, error) {
+func (p *fakeNcpProvider) GetSecret(_ context.Context, ref ncpsm.SecretRef) ([]byte, ncpsm.Meta, error) {
 
-	p.calls = append(p.calls, [2]string{secretID, stage})
+	p.calls = append(p.calls, ref)
+	secretID, stage := ref.Secret, ref.Stage
 	if p.err != nil {
 
 		return nil, ncpsm.Meta{}, p.err
@@ -49,7 +51,7 @@ func (p *fakeNcpProvider) GetSecret(_ context.Context, secretID, stage string) (
 }
 
 func (p *fakeNcpProvider) ExtractJSONKey(value []byte, jsonKey string) ([]byte, error) {
-	return (&ncpsm.Provider{}).ExtractJSONKey(value, jsonKey)
+	return ncpsm.ExtractJSONKey(value, jsonKey)
 }
 
 const ncpTestSecretID = "82b4c373db2252e49d7bfc37e1b834ea641ec1732dd7e1b212c5181e2665b420"
@@ -89,7 +91,9 @@ func TestOctoVault_NcpSecretManager_SyncsValuesAndStatus(t *testing.T) {
 	require.NoError(t, err)
 
 	// stage 를 생략하면 active 로 넘긴다.
-	assert.Equal(t, [][2]string{{ncpTestSecretID, "active"}, {ncpTestSecretID, "active"}, {ncpTestSecretID, "previous"}}, ncp.calls)
+	assert.Equal(t, []ncpsm.SecretRef{
+		{Secret: ncpTestSecretID, Stage: "active"}, {Secret: ncpTestSecretID, Stage: "active"}, {Secret: ncpTestSecretID, Stage: "previous"},
+	}, ncp.calls)
 
 	var sec corev1.Secret
 	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: ov.Spec.TargetName, Namespace: ov.Namespace}, &sec))
@@ -191,6 +195,7 @@ func TestResolveConfigMapItem(t *testing.T) {
 		{name: "explicit text", it: valuesItem{Type: " Text ", Value: "v"}, want: "v"},
 		{name: "blank stage is not a stage", it: valuesItem{Value: "v", Stage: "  "}, want: "v"},
 		{name: "stage", it: valuesItem{Value: "v", Stage: "active"}, wantReason: "InvalidData"},
+		{name: "ncpEndpoint", it: valuesItem{Value: "v", NcpEndpoint: "kr"}, wantReason: "InvalidData"},
 		{name: "ncp", it: valuesItem{Type: "NcpSecretManager", Name: "id1"}, wantReason: "UnsupportedDataType"},
 		{name: "aws", it: valuesItem{Type: "AwsSecretManager", Name: "x"}, wantReason: "UnsupportedDataType"},
 	}
@@ -254,6 +259,7 @@ func TestResolveSecretItem(t *testing.T) {
 		wantReason string
 		wantMsg    string
 		noCall     bool
+		wantCall   *ncpsm.SecretRef
 	}{
 		{name: "text", rec: &OctoVaultReconciler{}, it: valuesItem{Value: "v"}, wantVal: "v"},
 		{name: "text with blank stage", rec: &OctoVaultReconciler{}, it: valuesItem{Value: "v", Stage: " "}, wantVal: "v"},
@@ -286,6 +292,17 @@ func TestResolveSecretItem(t *testing.T) {
 		{name: "ncp blank stage is active", rec: &OctoVaultReconciler{NcpSM: &fakeNcpProvider{values: map[string]map[string]string{"id1": {"active": "a"}}}},
 			it: valuesItem{Type: "NcpSecretManager", Name: "id1", Stage: "  "}, wantVal: "a",
 			wantRef: &octovaultv1alpha1.ExternalRefStatus{Provider: "NcpSecretManager", Name: "id1", VersionStages: []string{"ACTIVE"}, Key: "K"}},
+		{name: "ncp endpoint is passed normalized", rec: &OctoVaultReconciler{NcpSM: &fakeNcpProvider{values: map[string]map[string]string{"db-pass": {"active": "a"}}}},
+			it: valuesItem{Type: "NcpSecretManager", Name: "db-pass", NcpEndpoint: " KR-Global "}, wantVal: "a", wantCall: &ncpsm.SecretRef{Endpoint: "kr-global", Secret: "db-pass", Stage: "active"},
+			wantRef: &octovaultv1alpha1.ExternalRefStatus{Provider: "NcpSecretManager", Name: "db-pass", VersionStages: []string{"ACTIVE"}, Key: "K"}},
+		{name: "ncp unknown endpoint is rejected before calling", rec: &OctoVaultReconciler{NcpSM: &fakeNcpProvider{}},
+			it: valuesItem{Type: "NcpSecretManager", Name: "id1", NcpEndpoint: "https://evil.example"}, wantReason: "InvalidData", wantMsg: "unknown NCP endpoint", noCall: true},
+		{name: "ncp endpoint not allowed", rec: &OctoVaultReconciler{NcpSM: &fakeNcpProvider{err: fmt.Errorf("%w: \"jp\"", ncpsm.ErrEndpointNotAllowed)}},
+			it: valuesItem{Type: "NcpSecretManager", Name: "id1", NcpEndpoint: "jp"}, wantReason: "NcpEndpointNotAllowed", wantMsg: "NCP_SM_ALLOWED_ENDPOINTS"},
+		{name: "text rejects ncpEndpoint", rec: &OctoVaultReconciler{}, it: valuesItem{Value: "v", NcpEndpoint: "kr"},
+			wantReason: "InvalidData", wantMsg: "ncpEndpoint is only supported for NcpSecretManager"},
+		{name: "aws rejects ncpEndpoint", rec: &OctoVaultReconciler{AwsSM: &fakeAwsSM{value: "v"}}, it: valuesItem{Type: "AwsSecretManager", Name: "x", NcpEndpoint: "kr"},
+			wantReason: "InvalidData", wantMsg: "ncpEndpoint is only supported for NcpSecretManager"},
 	}
 	for _, tc := range cases {
 		val, ref, f := tc.rec.resolveSecretItem(ctx, "K", tc.it)
@@ -304,5 +321,9 @@ func TestResolveSecretItem(t *testing.T) {
 		require.Nil(t, f, tc.name)
 		assert.Equal(t, tc.wantVal, string(val), tc.name)
 		assert.Equal(t, tc.wantRef, ref, tc.name)
+		if tc.wantCall != nil {
+
+			assert.Equal(t, []ncpsm.SecretRef{*tc.wantCall}, tc.rec.NcpSM.(*fakeNcpProvider).calls, tc.name)
+		}
 	}
 }
