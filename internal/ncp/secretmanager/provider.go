@@ -142,8 +142,8 @@ type Provider struct {
 	cacheOpts CacheOptions
 	cache     *ttlcache.Cache[secretEntry]
 
-	// names 이름 -> ID. 키는 하나(namesKey)다. 같은 이름이 여럿이면 ID 를 비워 둔다.
-	names *ttlcache.Cache[map[string]string]
+	// names 이름 -> 목록 항목. 키는 하나(namesKey)다. 같은 이름이 여럿이면 ID 를 비워 둔다.
+	names *ttlcache.Cache[map[string]listedSecret]
 
 	// listFail 마지막 목록 조회 실패와, 그 에러를 그대로 돌려줄 기한.
 	listFailMu    sync.Mutex
@@ -153,6 +153,20 @@ type Provider struct {
 }
 
 const namesKey = "names"
+
+// listedSecret 목록에서 본 시크릿.
+type listedSecret struct {
+	id     string
+	status string
+}
+
+// statusRevoked 삭제를 예약한 시크릿의 secretStatus. 실제로 지워질 때까지 목록에 남고, 값을 읽으면
+// HTTP 400 501007 이 온다(2026-12-07 실측). 이름 맵에는 넣지 않는다. 넣으면 같은 이름으로 다시 만든
+// 시크릿과 겹쳐 삭제 대기 기간 내내 "이름 중복"이 된다.
+const statusRevoked = "REVOKE"
+
+// statusEnabled 값을 읽을 수 있는 상태.
+const statusEnabled = "ENABLE"
 
 // secretEntry 캐시 항목. 스테이지 이름(소문자) -> 값, 그리고 그 체인을 읽을 때의 버전.
 type secretEntry struct {
@@ -192,7 +206,7 @@ func New(endpoint string, keys KeySource, opts ...Option) (*Provider, error) {
 	p.cache = ttlcache.New(ttl,
 		ttlcache.WithMaxEntries[secretEntry](p.cacheOpts.MaxEntries),
 		ttlcache.WithEvictHook[secretEntry](ovmetrics.CacheEvictHook(extsrc.ProviderNcpSecretManager)))
-	p.names = ttlcache.New(ttl, ttlcache.WithLoadTimeout[map[string]string](namesLoadTimeout))
+	p.names = ttlcache.New(ttl, ttlcache.WithLoadTimeout[map[string]listedSecret](namesLoadTimeout))
 	p.listRetry = min(listRetryAfter, ttl)
 
 	return p, nil
@@ -251,13 +265,14 @@ func (p *Provider) GetSecret(ctx context.Context, secret, stage string) ([]byte,
 	}
 
 	ref := strings.TrimSpace(secret)
-	entry, err := p.load(ctx, ref)
-	// 이름으로 찾은 ID 가 없다면, 같은 이름으로 지우고 다시 만들어 ID 가 바뀌었을 수 있다. 이름 맵을
-	// 버리고 한 번만 다시 찾는다. 정말 없는 이름이면 새 맵에 없다는 결과가 TTL 동안 캐시된다.
-	if isName(ref) && isNotFound(err) {
+	entry, listed, err := p.load(ctx, ref)
+	// 이름 맵은 읽을 수 있다(ENABLE)고 했는데 NCP 가 없다(501001)거나 지금 상태로는 못 읽는다(501007)고
+	// 하면 맵이 낡은 것이다. 같은 이름으로 지우고 다시 만들어 ID 가 바뀌었을 수 있다. 맵을 버리고 한 번만
+	// 다시 찾는다. 새 맵이 그 상태를 반영하면(없음, DISABLE 등) 다음 조회부터는 다시 읽지 않는다.
+	if isName(ref) && listed.status == statusEnabled && isStaleTarget(err) {
 
 		p.names.Delete(namesKey)
-		entry, err = p.load(ctx, ref)
+		entry, _, err = p.load(ctx, ref)
 	}
 	if err != nil {
 
@@ -275,18 +290,20 @@ func (p *Provider) GetSecret(ctx context.Context, secret, stage string) ([]byte,
 	return []byte(v), Meta{Stage: strings.ToUpper(st), VersionID: entry.version}, nil
 }
 
-// load ref(이름 또는 ID)의 체인과 버전.
-func (p *Provider) load(ctx context.Context, ref string) (secretEntry, error) {
+// load ref(이름 또는 ID)의 체인과 버전. ref 가 이름이면 목록에서 본 항목도 돌려준다.
+func (p *Provider) load(ctx context.Context, ref string) (secretEntry, listedSecret, error) {
 
-	id, err := p.secretID(ctx, ref)
+	listed, err := p.secretID(ctx, ref)
 	if err != nil {
 
-		return secretEntry{}, err
+		return secretEntry{}, listedSecret{}, err
 	}
 
-	return p.cache.Get(ctx, id, func(ctx context.Context) (secretEntry, error) {
-		return p.fetch(ctx, id)
+	entry, err := p.cache.Get(ctx, listed.id, func(ctx context.Context) (secretEntry, error) {
+		return p.fetch(ctx, listed.id)
 	})
+
+	return entry, listed, err
 }
 
 // isName 이름은 3~15자, ID 는 64자라서 길이로 구분한다.
@@ -294,51 +311,53 @@ func isName(ref string) bool {
 	return len(ref) <= maxNameLen
 }
 
-// isNotFound 서비스가 시크릿이 없다고 답했다(501001). 게이트웨이의 경로 없음(300)은 엔드포인트 문제라 들지 않는다.
-func isNotFound(err error) bool {
+// isStaleTarget 서비스가 시크릿이 없다(501001)거나 지금 상태로는 읽을 수 없다(501007)고 답했다. 게이트웨이의
+// 경로 없음(300)은 엔드포인트 문제라 들지 않는다.
+func isStaleTarget(err error) bool {
 
 	var apiErr *APIError
 
-	return errors.As(err, &apiErr) && apiErr.Code == serviceNotFound
+	return errors.As(err, &apiErr) && (apiErr.Code == serviceNotFound || apiErr.Code == serviceOperationNotSupported)
 }
 
-// secretID s 가 이름이면 목록에서 ID 를 찾고, ID 면 그대로 쓴다. 둘 다 경로에 넣기 전에 문자 집합을 확인한다.
-func (p *Provider) secretID(ctx context.Context, s string) (string, error) {
+// secretID s 가 이름이면 목록에서 ID 를 찾고, ID 면 그대로 쓴다(status 는 비어 있다). 둘 다 경로에 넣기 전에
+// 문자 집합을 확인한다.
+func (p *Provider) secretID(ctx context.Context, s string) (listedSecret, error) {
 
 	const rules = "a name is 3-15 characters (starts with a letter; letters, digits, - and _), an id is 16-128 letters and digits"
 	if !isName(s) {
 		if !secretIDPattern.MatchString(s) {
 
-			return "", fmt.Errorf("ncp sm: %q is neither a secret name nor a secret id (%s)", s, rules)
+			return listedSecret{}, fmt.Errorf("ncp sm: %q is neither a secret name nor a secret id (%s)", s, rules)
 		}
 
-		return s, nil
+		return listedSecret{id: s}, nil
 	}
 
 	if !secretNamePattern.MatchString(s) {
 
-		return "", fmt.Errorf("ncp sm: %q is neither a secret name nor a secret id (%s)", s, rules)
+		return listedSecret{}, fmt.Errorf("ncp sm: %q is neither a secret name nor a secret id (%s)", s, rules)
 	}
 
 	names, err := p.lookupNames(ctx)
 	if err != nil {
 
-		return "", err
+		return listedSecret{}, err
 	}
 
-	id, ok := names[s]
+	listed, ok := names[s]
 	switch {
 	case !ok:
-		return "", fmt.Errorf("ncp sm: no secret named %q at this endpoint (names are case-sensitive; a secret is only visible at the endpoint that matches its KMS key isolation type)", s)
-	case id == "":
-		return "", fmt.Errorf("ncp sm: more than one secret is named %q; use the secret id", s)
+		return listedSecret{}, fmt.Errorf("ncp sm: no secret named %q at this endpoint (names are case-sensitive; a secret is only visible at the endpoint that matches its KMS key isolation type)", s)
+	case listed.id == "":
+		return listedSecret{}, fmt.Errorf("ncp sm: more than one secret is named %q; use the secret id", s)
 	}
 
-	return id, nil
+	return listed, nil
 }
 
 // lookupNames 이름 맵. 최근에 목록 조회가 실패했으면 다시 요청하지 않고 그 에러를 돌려준다.
-func (p *Provider) lookupNames(ctx context.Context) (map[string]string, error) {
+func (p *Provider) lookupNames(ctx context.Context) (map[string]listedSecret, error) {
 
 	p.listFailMu.Lock()
 	if err := p.listFailErr; err != nil && p.now().Before(p.listFailUntil) {
@@ -367,8 +386,9 @@ type listResponse struct {
 		TotalCount  int `json:"totalCount"`
 		TotalPageNo int `json:"totalPageNo"`
 		SecretList  []struct {
-			SecretID   string `json:"secretId"`
-			SecretName string `json:"secretName"`
+			SecretID     string `json:"secretId"`
+			SecretName   string `json:"secretName"`
+			SecretStatus string `json:"secretStatus"`
 		} `json:"secretList"`
 	} `json:"data"`
 }
@@ -379,7 +399,7 @@ type listResponse struct {
 // 페이지는 번호(오프셋)로 나뉘므로, 읽는 사이 시크릿이 생기거나 지워지면 항목이 다음/이전 페이지로
 // 밀려 같은 시크릿을 두 번 보거나 하나를 건너뛴다. 그런 맵은 TTL 동안 틀린 답(중복, 없음)을 낸다.
 // 그래서 한 번 읽은 결과가 일관된지 확인하고, 아니면 처음부터 다시 읽는다(listOnce 참고).
-func (p *Provider) listNames(ctx context.Context) (map[string]string, error) {
+func (p *Provider) listNames(ctx context.Context) (map[string]listedSecret, error) {
 
 	key, err := p.keys.Key(ctx)
 	if err != nil {
@@ -406,11 +426,12 @@ func (p *Provider) listNames(ctx context.Context) (map[string]string, error) {
 //   - 페이지마다 오는 전체 개수(totalCount)가 첫 페이지와 다르다(생성 또는 삭제).
 //   - 끝까지 읽은 서로 다른 시크릿 수가 전체 개수와 다르다(밀려서 건너뜀).
 //
-// 같은 시크릿(같은 ID)을 두 번 보면 한 번으로 센다. 이름이 같고 ID 가 다를 때만 중복 이름이다.
+// 같은 시크릿(같은 ID)을 두 번 보면 한 번으로 센다. 이름이 같고 ID 가 다를 때만 중복 이름이다. 삭제를
+// 예약한 시크릿(REVOKE)은 개수 확인에는 세지만 이름 맵에는 넣지 않는다(statusRevoked 참고).
 // 페이지 끝은 totalPageNo 가 있으면 그것으로, 없으면 빈 페이지로 판단한다.
-func (p *Provider) listOnce(ctx context.Context, key signer.Key) (map[string]string, bool, error) {
+func (p *Provider) listOnce(ctx context.Context, key signer.Key) (map[string]listedSecret, bool, error) {
 
-	names := map[string]string{}
+	names := map[string]listedSecret{}
 	seen := map[string]bool{}
 	total := -1
 	for page := 1; ; page++ {
@@ -447,13 +468,17 @@ func (p *Provider) listOnce(ctx context.Context, key signer.Key) (map[string]str
 			}
 			// 같은 ID 를 두 번 봐도 seen 과 names 에는 한 번만 들어간다.
 			seen[s.SecretID] = true
+			if s.SecretStatus == statusRevoked {
 
-			if prev, dup := names[s.SecretName]; dup && prev != s.SecretID {
+				continue
+			}
 
-				names[s.SecretName] = ""
+			if prev, dup := names[s.SecretName]; dup && prev.id != s.SecretID {
+
+				names[s.SecretName] = listedSecret{}
 			} else if !dup {
 
-				names[s.SecretName] = s.SecretID
+				names[s.SecretName] = listedSecret{id: s.SecretID, status: s.SecretStatus}
 			}
 		}
 

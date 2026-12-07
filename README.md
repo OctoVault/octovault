@@ -232,7 +232,7 @@ spec:
       name: "db-pass"               # secret name (3-15 chars) or secret ID (64 hex chars)
       jsonKey: "password"           # optional; NCP values are flat JSON key-value pairs
       stage: active                 # optional: active (default) | previous | pending
-      ncpEndpoint: kr               # optional: kr | kr-global | jp; default is the controller's NCP_SM_ENDPOINT
+      ncpEndpoint: kr               # optional: kr | kr-global; default is the controller's NCP_SM_ENDPOINT
 ```
 
 - If `metadata.type` is `Secret`, values become `.data[bytes]` (`Opaque`).
@@ -421,7 +421,7 @@ kubectl apply -f config/crd/bases/      # CRDs
 | `AWS_PS_TTL`             | AWS Parameter Store cache TTL (Go duration)                   | `1m`                     |
 | `AWS_CACHE_MAX_ENTRIES`  | Entries per AWS lookup cache (one per provider). Each distinct secret/parameter is one entry; Parameter Store counts each `withDecryption` setting separately. Raise it if `octovault_external_cache_evictions_total` keeps growing. Capped at 100000; an invalid value is logged and the default is used. | `1024` |
 | `NCP_SM_ENABLED`         | Enable NCP Secret Manager. When off, nothing is sent to NCP and the other `NCP_*` settings are not read. When on, an invalid NCP configuration stops the controller at startup. A value that is not a boolean is an error, not "off". | `false` |
-| `NCP_SM_ENDPOINT`        | Endpoint **name** for items without `ncpEndpoint`: `kr`, `kr-global` or `jp`. URLs are not accepted. | `kr` |
+| `NCP_SM_ENDPOINT`        | Endpoint **name** for items without `ncpEndpoint`: `kr` or `kr-global`. URLs are not accepted. | `kr` |
 | `NCP_SM_ALLOWED_ENDPOINTS` | Other endpoint names items may pick with `ncpEndpoint` (comma-separated). The default endpoint is always allowed. | *(none)* |
 | `NCP_SM_TTL`             | NCP cache TTL (Go duration), for values and for the name → ID map. | `1m` |
 | `NCP_CACHE_MAX_ENTRIES`  | Entries per NCP value cache. There is **one cache per allowed endpoint**, like one per provider for AWS. Same cap and fallback as `AWS_CACHE_MAX_ENTRIES`. | `1024` |
@@ -442,7 +442,7 @@ It is off by default.
 controller:
   ncp:
     enabled: true
-    endpoint: kr                   # kr | kr-global | jp
+    endpoint: kr                   # kr | kr-global
     allowedEndpoints: []           # e.g. [kr-global] to let items pick it with ncpEndpoint
     credentials:
       existingSecret: octovault-ncp-keys   # keys: accessKey, secretKey
@@ -473,8 +473,9 @@ A secret is only visible at the endpoint that matches its KMS key isolation type
 | Name | URL | Secrets | Verified |
 |---|---|---|---|
 | `kr` | `https://ocapi-kr.ncloud.com/secretmanager` | Korea, region-isolated key (default for new secrets) | yes |
-| `kr-global` | `https://secretmanager.apigw.ntruss.com` | Korea, global key | no (from the API docs) |
-| `jp` | `https://ocapi-jp.ncloud.com/secretmanager` | Japan (region-isolated keys only) | no (from the API docs) |
+| `kr-global` | `https://secretmanager.apigw.ntruss.com` | Korea, global key | signature and list API only (no global-key secret to read) |
+
+Only Korea-region endpoints are supported.
 
 `values.yaml` can only pick one of these names, never a URL. The request signature does not cover the host, so
 a signed request sent to another host could be replayed to NCP within 5 minutes to read the secret. An item that
@@ -512,7 +513,7 @@ If the old key is deleted before the controller picks up the new one, NCP items 
 |---|---|
 | `NcpNotConfigured` | The controller runs without NCP (`NCP_SM_ENABLED` is not `true`). |
 | `NcpEndpointNotAllowed` | The item's `ncpEndpoint` is not in `NCP_SM_ALLOWED_ENDPOINTS`. |
-| `NcpSecretFetchFailed` | NCP returned an error, or the name was not found. The message carries the NCP error code and a hint (permission, endpoint mismatch, authentication). |
+| `NcpSecretFetchFailed` | NCP returned an error, or the name was not found. The message carries the NCP error code and a hint (permission, endpoint mismatch, authentication, a secret scheduled for deletion). |
 | `NcpSecretJSONKeyError` | `jsonKey` was not found in the value. |
 | `InvalidData` | Missing `name`, an unknown `stage` or `ncpEndpoint`, or an NCP-only field on another type. |
 

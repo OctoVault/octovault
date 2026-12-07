@@ -115,10 +115,10 @@ rendering here instead of making the controller exit at startup:
 {{- if ne $sources 1 -}}
 {{- fail "controller.ncp.enabled needs exactly one credential source: credentials.existingSecret, podIdentity or useServerRole" -}}
 {{- end -}}
-{{- $known := list "kr" "kr-global" "jp" -}}
+{{- $known := list "kr" "kr-global" -}}
 {{- range $i, $e := prepend ($ncp.allowedEndpoints | default list) ($ncp.endpoint | default "kr") -}}
 {{- if not (has (lower (trim (toString $e))) $known) -}}
-{{- fail (printf "controller.ncp: unknown endpoint %q (want one of kr, kr-global, jp; URLs are not accepted)" (toString $e)) -}}
+{{- fail (printf "controller.ncp: unknown endpoint %q (want kr or kr-global; URLs are not accepted)" (toString $e)) -}}
 {{- end -}}
 {{- end -}}
 {{- range $.Values.controller.extraEnv -}}

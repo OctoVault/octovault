@@ -319,6 +319,7 @@ func TestGetSecret_ErrorClassification(t *testing.T) {
 		{"redirect", 302, "", "redirects are not followed", false},
 		{"service forbidden", 403, "501006", "View/getSecretValue", false},
 		{"bad request", 400, "", "does not match the endpoint", false},
+		{"secret scheduled for deletion", 400, "501007", "scheduled for deletion", false},
 		{"throttled", 429, "", "temporary", true},
 		{"server error", 503, "", "temporary", true},
 	}

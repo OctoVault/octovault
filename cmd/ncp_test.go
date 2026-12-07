@@ -47,7 +47,9 @@ func TestNcpSecretManagerFromEnv(t *testing.T) {
 		{name: "unknown allowed endpoint", env: map[string]string{"NCP_SM_ENABLED": "true", "NCLOUD_ACCESS_KEY_ID": "a", "NCLOUD_SECRET_KEY": "s",
 			"NCP_SM_ALLOWED_ENDPOINTS": "kr-global, us"}, wantErr: "unknown NCP endpoint"},
 		{name: "default and allowed endpoints", env: map[string]string{"NCP_SM_ENABLED": "true", "NCLOUD_ACCESS_KEY_ID": "a", "NCLOUD_SECRET_KEY": "s",
-			"NCP_SM_ENDPOINT": "kr-global", "NCP_SM_ALLOWED_ENDPOINTS": " kr ,,jp"}, wantSource: credentials.SourceEnv, wantEndpoints: []string{"jp", "kr", "kr-global"}},
+			"NCP_SM_ENDPOINT": "kr-global", "NCP_SM_ALLOWED_ENDPOINTS": " kr ,,"}, wantSource: credentials.SourceEnv, wantEndpoints: []string{"kr", "kr-global"}},
+		{name: "jp is not supported", env: map[string]string{"NCP_SM_ENABLED": "true", "NCLOUD_ACCESS_KEY_ID": "a", "NCLOUD_SECRET_KEY": "s",
+			"NCP_SM_ALLOWED_ENDPOINTS": "jp"}, wantErr: "unknown NCP endpoint"},
 	}
 	for _, tc := range cases {
 		p, src, err := ncpSecretManagerFromEnv(envMap(tc.env))

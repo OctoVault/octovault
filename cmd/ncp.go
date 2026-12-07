@@ -14,7 +14,7 @@ import (
 // ncpSecretManagerFromEnv NCP Secret Manager provider 를 환경변수로 만든다.
 //
 //	NCP_SM_ENABLED          true 일 때만 만든다. 아니면 nil, nil (NCP 로 가는 요청이 전혀 없다).
-//	NCP_SM_ENDPOINT         기본 엔드포인트 이름(kr | kr-global | jp). 기본 kr(한국 리전, KMS 리전 격리 키).
+//	NCP_SM_ENDPOINT         기본 엔드포인트 이름(kr | kr-global). 기본 kr(한국 리전, KMS 리전 격리 키).
 //	                        values.yaml 에서 ncpEndpoint 를 생략한 항목이 쓴다. URL 은 받지 않는다.
 //	NCP_SM_ALLOWED_ENDPOINTS values.yaml 의 ncpEndpoint 로 고를 수 있는 다른 엔드포인트(쉼표로 구분).
 //	                        기본 엔드포인트는 늘 허용된다. 비우면 기본 엔드포인트만 쓴다.

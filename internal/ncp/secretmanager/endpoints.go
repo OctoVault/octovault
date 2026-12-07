@@ -16,18 +16,15 @@ const (
 
 	// EndpointKRGlobal 한국 리전, 글로벌 키로 만든 시크릿.
 	EndpointKRGlobal = "kr-global"
-
-	// EndpointJP 일본 리전(리전 격리 키만 있다). 실측하지 않았다.
-	EndpointJP = "jp"
 )
 
-// endpointURLs 엔드포인트 이름 -> URL. values.yaml 에서는 이 이름만 고를 수 있고 URL 은 받지 않는다.
+// endpointURLs 엔드포인트 이름 -> URL. 한국 리전만 지원한다(일본 리전은 지원 계획이 없어 넣지 않았다).
+// 바꾸면 차트의 octovault.ncp 헬퍼와 README 의 Endpoints 표도 같이 바꾼다. values.yaml 에서는 이 이름만 고를 수 있고 URL 은 받지 않는다.
 // 서명에 호스트가 들어가지 않아서, 다른 호스트로 보낸 서명 요청을 5분 안에 NCP 로 재전송하면 시크릿을
 // 꺼낼 수 있기 때문이다.
 var endpointURLs = map[string]string{
 	EndpointKR:       DefaultEndpoint,
 	EndpointKRGlobal: "https://secretmanager.apigw.ntruss.com",
-	EndpointJP:       "https://ocapi-jp.ncloud.com/secretmanager",
 }
 
 // ErrEndpointNotAllowed 컨트롤러가 허용하지 않은 엔드포인트를 골랐다(NCP_SM_ALLOWED_ENDPOINTS).

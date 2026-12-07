@@ -20,6 +20,11 @@ const (
 	servicePermissionDenied = "501000"
 	serviceNotFound         = "501001"
 	serviceForbidden        = "501006"
+
+	// serviceOperationNotSupported 지금 시크릿 상태에서는 할 수 없는 요청이다. 삭제를 예약한(REVOKE) 시크릿의
+	// 값을 읽으면 HTTP 400 과 함께 온다(2026-12-07 실측). 비활성화한 시크릿도 값을 읽을 수 없다고 문서에 있어
+	// 같은 코드일 것으로 보지만 실측하지 않았다.
+	serviceOperationNotSupported = "501007"
 )
 
 // maxMessageLen 서버가 준 message 를 에러에 넣을 때의 최대 길이.
@@ -114,6 +119,8 @@ func hint(status int, code string) string {
 		return "authentication failed; check the access key and secret key, and that the controller clock is within 5 minutes of NCP"
 	case status == http.StatusForbidden:
 		return "permission denied; the key needs View/getSecretValue, View/getSecretDetail and View/getSecretList"
+	case code == serviceOperationNotSupported:
+		return "not supported in the secret's current state; a secret scheduled for deletion cannot be read (likely also a disabled one)"
 	case code == serviceNotFound:
 		return "secret not found at this endpoint; a secret is only visible at the endpoint that matches its KMS key isolation type"
 	case code == gatewayNotFound:

@@ -19,7 +19,7 @@ func secretsNamed(n int) []map[string]any {
 
 	out := make([]map[string]any, 0, n)
 	for i := range n {
-		out = append(out, map[string]any{"secretId": fmt.Sprintf("%064x", i+1), "secretName": fmt.Sprintf("s-%d", i+1)})
+		out = append(out, secret(i+1, fmt.Sprintf("s-%d", i+1)))
 	}
 
 	return out
@@ -63,7 +63,7 @@ func TestGetSecret_ByNameAcrossPages(t *testing.T) {
 
 func TestGetSecret_ByNameErrors(t *testing.T) {
 
-	dup := append(secretsNamed(2), map[string]any{"secretId": testSecretID, "secretName": "s-1"})
+	dup := append(secretsNamed(2), map[string]any{"secretId": testSecretID, "secretName": "s-1", "secretStatus": statusEnabled})
 	cases := []struct {
 		name    string
 		list    []map[string]any
@@ -133,7 +133,7 @@ func newTestRouter(t *testing.T, cfg RouterConfig) (*Router, map[string]*fakeNCP
 func TestRouter(t *testing.T) {
 
 	ctx := context.Background()
-	r, fakes := newTestRouter(t, RouterConfig{Default: "KR", Allowed: []string{"kr-global"}})
+	r, _ := newTestRouter(t, RouterConfig{Default: "KR", Allowed: []string{"kr-global"}})
 	require.Equal(t, EndpointKR, r.Default())
 	require.Equal(t, []string{EndpointKR, EndpointKRGlobal}, r.Endpoints())
 
@@ -145,12 +145,21 @@ func TestRouter(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "from-kr-global", string(v))
 
-	_, _, err = r.GetSecret(ctx, SecretRef{Endpoint: "jp", Secret: testSecretID})
-	require.ErrorIs(t, err, ErrEndpointNotAllowed)
-	require.Zero(t, fakes[EndpointJP].calls.Load())
+	for _, e := range []string{"https://evil.example", "jp"} {
+		_, _, err = r.GetSecret(ctx, SecretRef{Endpoint: e, Secret: testSecretID})
+		require.ErrorContains(t, err, "unknown NCP endpoint", e)
+	}
+}
 
-	_, _, err = r.GetSecret(ctx, SecretRef{Endpoint: "https://evil.example", Secret: testSecretID})
-	require.ErrorContains(t, err, "unknown NCP endpoint")
+// 허용하지 않은 엔드포인트로는 요청을 보내지 않는다.
+func TestRouter_EndpointNotAllowed(t *testing.T) {
+
+	r, fakes := newTestRouter(t, RouterConfig{Default: EndpointKR})
+	require.Equal(t, []string{EndpointKR}, r.Endpoints())
+
+	_, _, err := r.GetSecret(context.Background(), SecretRef{Endpoint: EndpointKRGlobal, Secret: testSecretID})
+	require.ErrorIs(t, err, ErrEndpointNotAllowed)
+	require.Zero(t, fakes[EndpointKRGlobal].calls.Load())
 }
 
 func TestNewRouter_RejectsUnknownEndpoints(t *testing.T) {
@@ -168,8 +177,16 @@ func TestNewRouter_RejectsUnknownEndpoints(t *testing.T) {
 	require.Equal(t, []string{EndpointKR}, r.Endpoints())
 }
 
-func secret(id int, name string) map[string]any {
-	return map[string]any{"secretId": fmt.Sprintf("%064x", id), "secretName": name}
+// secret 실제 목록 응답처럼 secretStatus 를 넣는다(기본 ENABLE).
+func secret(id int, name string, status ...string) map[string]any {
+
+	st := statusEnabled
+	if len(status) > 0 {
+
+		st = status[0]
+	}
+
+	return map[string]any{"secretId": fmt.Sprintf("%064x", id), "secretName": name, "secretStatus": st}
 }
 
 // 읽는 사이 목록이 바뀌면(오프셋 페이지가 밀림) 처음부터 다시 읽는다. 밀린 결과를 쓰면 하나뿐인 이름을
@@ -315,4 +332,71 @@ func TestGetSecret_ByNameFollowsRecreatedSecret(t *testing.T) {
 	_, _, err = p.GetSecret(context.Background(), oldID, "")
 	require.ErrorContains(t, err, "501001")
 	require.Equal(t, 2, f.countPaths(listPath))
+}
+
+// 삭제를 예약한(REVOKE) 시크릿은 목록에 남지만 이름 맵에는 넣지 않는다. 같은 이름으로 다시 만든 시크릿과
+// 겹쳐 "이름 중복"이 되지 않아야 한다.
+func TestGetSecret_ByNameIgnoresRevokedSecrets(t *testing.T) {
+
+	f := &fakeNCP{chain: map[string]any{"active": "v"}, list: []map[string]any{secret(1, "db-pass", statusRevoked), secret(2, "db-pass")}}
+	p := newTestProvider(t, f)
+
+	_, _, err := p.GetSecret(context.Background(), "db-pass", "")
+	require.NoError(t, err)
+	require.Equal(t, 1, f.countPaths("/secretmanager/api/v1/secrets/"+fmt.Sprintf("%064x", 2)+"/values"))
+
+	// 삭제 예약만 남은 이름은 없는 이름이다.
+	f2 := &fakeNCP{list: []map[string]any{secret(1, "gone", statusRevoked)}}
+	_, _, err = newTestProvider(t, f2).GetSecret(context.Background(), "gone", "")
+	require.ErrorContains(t, err, "no secret named")
+}
+
+// 캐시한 맵이 ENABLE 이라던 시크릿이 삭제 예약되어 501007 이 오면, 맵을 버리고 다시 찾아 새 시크릿을 쓴다.
+func TestGetSecret_ByNameFollowsRevokedAndRecreatedSecret(t *testing.T) {
+
+	oldID := fmt.Sprintf("%064x", 1)
+	f := &fakeNCP{chain: map[string]any{"active": "v"}, list: []map[string]any{secret(1, "db-pass")}}
+	p := newTestProvider(t, f, WithCache(CacheOptions{TTL: time.Hour}))
+
+	_, _, err := p.GetSecret(context.Background(), "db-pass", "")
+	require.NoError(t, err)
+
+	p.cache.Delete(oldID)
+	f.list = []map[string]any{secret(1, "db-pass", statusRevoked), secret(2, "db-pass")}
+	f.handle = func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, oldID) {
+
+			writeJSON(w, 400, map[string]any{"error": map[string]any{"errorCode": "501007"}})
+			return
+		}
+
+		f.serveSecret(w, r)
+	}
+
+	_, _, err = p.GetSecret(context.Background(), "db-pass", "")
+	require.NoError(t, err)
+	require.Equal(t, 2, f.countPaths(listPath))
+}
+
+// 맵이 이미 읽을 수 없는 상태(DISABLE)라고 알고 있으면 501007 이 와도 목록을 다시 읽지 않는다. 다시 읽으면
+// 비활성 시크릿을 이름으로 가리키는 항목이 reconcile 할 때마다 목록 전체를 읽는다.
+func TestGetSecret_ByNameDisabledSecretDoesNotRelist(t *testing.T) {
+
+	f := &fakeNCP{list: []map[string]any{secret(1, "db-pass", "DISABLE")}}
+	f.handle = func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/values") || strings.Contains(r.URL.Path, fmt.Sprintf("%064x", 1)) {
+
+			writeJSON(w, 400, map[string]any{"error": map[string]any{"errorCode": "501007"}})
+			return
+		}
+
+		f.serveSecret(w, r)
+	}
+	p := newTestProvider(t, f)
+
+	for range 3 {
+		_, _, err := p.GetSecret(context.Background(), "db-pass", "")
+		require.ErrorContains(t, err, "501007")
+	}
+	require.Equal(t, 1, f.countPaths(listPath))
 }

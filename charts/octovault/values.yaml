@@ -68,7 +68,7 @@ controller:
   # See README "NCP Secret Manager".
   ncp:
     enabled: false
-    # Endpoint used by items without ncpEndpoint: kr | kr-global | jp. URLs are not accepted.
+    # Endpoint used by items without ncpEndpoint: kr | kr-global. URLs are not accepted.
     endpoint: kr
     # Other endpoints items may pick with ncpEndpoint, e.g. [kr-global]. The default endpoint is always allowed.
     allowedEndpoints: []
