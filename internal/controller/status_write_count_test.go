@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -75,7 +76,7 @@ func TestOctoRepository_FirstSync_WritesStatusOnce(t *testing.T) {
 type deniedChecker struct{}
 
 func (deniedChecker) CheckAccess(ctx context.Context, org, pwd string) (ghclient.AccessResult, error) {
-	return ghclient.AccessResult{}, errors.New("401 unauthorized: token revoked")
+	return ghclient.AccessResult{}, &ghclient.AccessDeniedError{StatusCode: http.StatusUnauthorized, Message: "401 unauthorized: token revoked"}
 }
 
 // conflictingRepoClient 상태 쓰기를 모두 conflict 로 실패시키는 클라이언트.

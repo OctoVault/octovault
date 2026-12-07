@@ -66,12 +66,14 @@ type AccessResult struct {
 // 5xx 같은 일시적 실패는 이 타입이 아니며 캐시하지 않는다. 그런 실패를 접근 거부로 보고하면
 // GitHub 가 잠깐 흔들린 것만으로 negative TTL 내내 Failed/AccessDenied 로 남는다.
 type AccessDeniedError struct {
-	msg string
+	// StatusCode 거절한 응답의 상태 코드. 조직/사용자 프로브의 거절을 합친 에러면 0 이다.
+	StatusCode int
+	Message    string
 }
 
 func (e *AccessDeniedError) Error() string {
 
-	return e.msg
+	return e.Message
 }
 
 // IsAccessDenied 에러 체인에 확정적인 접근 거부(AccessDeniedError)가 있는지 확인한다.
@@ -82,9 +84,9 @@ func IsAccessDenied(err error) bool {
 	return errors.As(err, &denied)
 }
 
-func denied(format string, args ...any) error {
+func denied(status int, format string, args ...any) error {
 
-	return &AccessDeniedError{msg: fmt.Sprintf(format, args...)}
+	return &AccessDeniedError{StatusCode: status, Message: fmt.Sprintf(format, args...)}
 }
 
 type accessEntry struct {
@@ -285,7 +287,7 @@ func (a *AccessChecker) probe(ctx context.Context, target probeTarget) (probeOut
 	// 두 프로브가 모두 확정적으로 거절됐을 때만 접근 거부다. 하나라도 일시적 오류면 다시 물어볼 가치가 있다.
 	if IsAccessDenied(orgErr) && IsAccessDenied(userErr) {
 
-		return probeOutcome{preferUser: target.preferUser}, denied("org probe failed: %v; user probe failed: %v", orgErr, userErr)
+		return probeOutcome{preferUser: target.preferUser}, denied(0, "org probe failed: %v; user probe failed: %v", orgErr, userErr)
 	}
 
 	return probeOutcome{preferUser: target.preferUser}, fmt.Errorf("org probe failed: %v; user probe failed: %v", orgErr, userErr)
@@ -354,7 +356,7 @@ func (a *AccessChecker) probeList(ctx context.Context, spec probeSpec) (bool, er
 		return limitedToPublic(resp.Header), nil
 
 	case http.StatusUnauthorized:
-		return false, denied("401 unauthorized: invalid token or scope")
+		return false, denied(http.StatusUnauthorized, "401 unauthorized: invalid token or scope")
 
 	case http.StatusForbidden, http.StatusTooManyRequests:
 		peek, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
@@ -364,10 +366,10 @@ func (a *AccessChecker) probeList(ctx context.Context, spec probeSpec) (bool, er
 			return false, rle
 		}
 
-		return false, denied("403 forbidden: token lacks access to the resource")
+		return false, denied(http.StatusForbidden, "403 forbidden: token lacks access to the resource")
 
 	case http.StatusNotFound:
-		return false, denied("404 not found: no access to the %s %q or it does not exist", spec.subject, spec.owner)
+		return false, denied(http.StatusNotFound, "404 not found: no access to the %s %q or it does not exist", spec.subject, spec.owner)
 
 	default:
 		return false, fmt.Errorf("%d unexpected: cannot verify %s %q", resp.StatusCode, spec.subject, spec.owner)
