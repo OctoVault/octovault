@@ -196,6 +196,16 @@ default for integer settings and "" for the others, as before.
 {{- end -}}
 {{- end -}}
 {{- end -}}
+{{- /* Tenant boundaries: rendered only when on, so the default env is unchanged and a missing block
+       (helm upgrade --reuse-values from an older release) keeps the controller default (off). */ -}}
+{{- with .Values.controller.tenancy -}}
+{{- if include "octovault.bool" .requireAllowedNamespaces -}}
+{{- $vars = append $vars (dict "name" "REQUIRE_ALLOWED_NAMESPACES" "value" "true") -}}
+{{- end -}}
+{{- if include "octovault.bool" .requireExternalSecretAllowlist -}}
+{{- $vars = append $vars (dict "name" "REQUIRE_EXTERNAL_SECRET_ALLOWLIST" "value" "true") -}}
+{{- end -}}
+{{- end -}}
 {{- range .Values.controller.extraEnv -}}
 {{- $e := deepCopy . -}}
 {{- if hasKey $e "value" -}}
