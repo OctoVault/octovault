@@ -1,9 +1,13 @@
 package controller
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
@@ -13,11 +17,10 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/sets"
-	"k8s.io/client-go/util/csaupgrade"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/structured-merge-diff/v4/fieldpath"
+	"sigs.k8s.io/structured-merge-diff/v4/value"
 )
 
 // errTargetNotOwned 같은 이름의 ConfigMap/Secret 이 이미 있지만 이 OctoVault 가 소유하지 않은 경우.
@@ -35,15 +38,8 @@ type appliedOutput struct {
 
 // applyOutput values.yaml 의 값을 풀어 대상에 적용한다. 값을 풀지 못한 것(키 오류, 외부 소스 조회 실패)은
 // poll 주기에 다시 본다. 백오프로 재시도하면 외부 서비스의 throttling 을 유발한다.
-func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1alpha1.OctoVault, doc valuesDoc, resolvedType, rev, targetNS string) (appliedOutput, error) {
+func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1alpha1.OctoVault, doc valuesDoc, kind targetKind, rev, targetNS string) (appliedOutput, error) {
 
-	// 키 검증은 값을 풀기 전에 한다. 외부 소스를 조회한 뒤에 실패하면 조회가 헛일이 된다.
-	if f := validateDataKeys(doc.Spec.Data); f != nil {
-
-		return appliedOutput{}, permanentFailure(f.reason, f.message)
-	}
-
-	kind := targetKindOf(resolvedType)
 	data := make(map[string][]byte, len(doc.Spec.Data))
 	var extRefs []octovaultv1alpha1.ExternalRefStatus
 	for _, it := range doc.Spec.Data {
@@ -71,12 +67,24 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 		return appliedOutput{}, r.applyError(ov, lowerName(kind), err)
 	}
 
-	return appliedOutput{resolvedType: resolvedType, targetUID: targetUID, rev: rev, hash: appliedHash, extRefs: extRefs}, nil
+	return appliedOutput{resolvedType: kind.name(), targetUID: targetUID, rev: rev, hash: appliedHash, extRefs: extRefs}, nil
 }
 
 // applyError 대상 적용 실패를 상태에 남길 실패로 바꾼다. 재시도해도 결과가 같은 실패는 poll 주기에 다시 보고,
 // 일시적 실패는 rate limiter 간격으로 다시 시도한다.
 func (r *OctoVaultReconciler) applyError(ov *octovaultv1alpha1.OctoVault, kind string, err error) error {
+	if apierrors.IsConflict(err) {
+		// 상태를 바꾸지 않고 다시 시도한다(tolerateTargetConflict).
+		if r.tolerateTargetConflict(ov) {
+
+			return err
+		}
+	} else {
+
+		// tolerateTargetConflict 는 "연속" conflict 를 센다. conflict 가 아닌 결과는 성공이든 실패든 연속을 끊는다.
+		r.targetConflicts.Delete(string(ov.UID))
+	}
+
 	// 소유하지 않은 리소스는 재시도해도 결과가 같다. 사용자가 이름을 바꾸거나
 	// 기존 리소스를 정리할 때까지 poll 주기로 물러난다.
 	//
@@ -86,14 +94,6 @@ func (r *OctoVaultReconciler) applyError(ov *octovaultv1alpha1.OctoVault, kind s
 
 		ov.Status.TargetUID = ""
 		return permanentFailure("TargetNotOwned", err.Error())
-	}
-
-	// apply 는 resourceVersion 을 보내지 않으므로 conflict 가 나지 않는다. resourceVersion 을 함께 보내는
-	// 이관/정리 patch(upgradeManagedFields, cleanupTarget)의 conflict 는 대상이 그사이 바뀌었다는 뜻일 뿐이라,
-	// 상태를 실패로 바꾸지 않고 rate limiter 간격으로 다시 시도한다.
-	if apierrors.IsConflict(err) {
-
-		return err
 	}
 
 	f := &syncFailure{reason: "ApplyFailed", msg: fmt.Sprintf("failed to apply %s: %v", kind, err)}
@@ -107,21 +107,45 @@ func (r *OctoVaultReconciler) applyError(ov *octovaultv1alpha1.OctoVault, kind s
 	return f
 }
 
-// isPermanentAPIError 같은 요청을 다시 보내도 API 서버가 같은 이유로 거부하는 에러인지.
-// 객체가 잘못되었거나(Invalid, BadRequest, 크기 초과) 권한이 없는(Forbidden) 경우로, values.yaml 이나
-// RBAC 을 고쳐야 풀린다. 타임아웃, 서버 에러, 충돌 같은 일시적 에러는 false.
+// maxSilentTargetConflicts 대상 쓰기 conflict 를 실패로 기록하지 않고 다시 시도하는 연속 횟수.
+const maxSilentTargetConflicts = 3
+
+// tolerateTargetConflict 대상 쓰기의 conflict 를 조용히 다시 시도해도 되면 true.
+//
+// 대상 쓰기(apply, 이관/정리 patch)는 소유를 판단한 객체의 resourceVersion 을 함께 보내므로, conflict 는 대상이
+// 그사이 바뀌었다는 뜻이다. 대부분 곧 풀린다(캐시가 방금 쓴 내용을 아직 받지 못한 경우). 하지만 다른 주체가
+// 같은 대상을 계속 고치면 영원히 이어지므로, 연속 maxSilentTargetConflicts 번을 넘으면 ApplyFailed 로
+// 드러낸다. conflict 가 아닌 결과(성공이나 다른 실패)가 나오면 초기화한다.
+func (r *OctoVaultReconciler) tolerateTargetConflict(ov *octovaultv1alpha1.OctoVault) bool {
+
+	n := 1
+	if v, ok := r.targetConflicts.Load(string(ov.UID)); ok {
+
+		n = v.(int) + 1
+	}
+
+	r.targetConflicts.Store(string(ov.UID), n)
+
+	return n <= maxSilentTargetConflicts
+}
+
+// isPermanentAPIError 같은 요청을 다시 보내도 API 서버가 같은 이유로 거부하는 에러인지. 거부 이유가
+// 요청한 객체 자체에 있어(Invalid, BadRequest, 크기 초과) values.yaml 을 고쳐야만 풀리는 경우다.
+//
+// Forbidden 은 넣지 않는다. 403 은 객체가 아니라 클러스터 상태에 달려 있다: RBAC 거부뿐 아니라
+// ResourceQuota 초과/상태 미확정, 네임스페이스가 아직 요청을 받을 준비가 안 된 경우도 403 이고, 이들은
+// 이벤트 없이 저절로 풀린다. RBAC 을 고쳐도 이 OctoVault 에 이벤트가 오지 않는다. poll 주기로 물러나면
+// 원인이 사라진 뒤에도 최대 한 주기 동안 대상이 없거나 낡은 채로 남으므로, 일시적 에러처럼 백오프로 다시 시도한다.
 func isPermanentAPIError(err error) bool {
 
 	return apierrors.IsInvalid(err) ||
 		apierrors.IsBadRequest(err) ||
-		apierrors.IsForbidden(err) ||
-		apierrors.IsRequestEntityTooLargeError(err) ||
-		apierrors.IsMethodNotSupported(err)
+		apierrors.IsRequestEntityTooLargeError(err)
 }
 
-// staleSecretExpected 이전 출력이 Secret 이었거나 지난 정리가 실패해, 남은 Secret 이 있을 수 있다.
-func staleSecretExpected(ov *octovaultv1alpha1.OctoVault) bool {
-	if ov.Status.ResolvedType == string(octovaultv1alpha1.OutputSecret) {
+// staleTargetExpected 이전 출력이 kind 였거나 지난 정리가 실패해, 남은 kind 대상이 있을 수 있다.
+func staleTargetExpected(ov *octovaultv1alpha1.OctoVault, kind targetKind) bool {
+	if ov.Status.ResolvedType == kind.name() {
 
 		return true
 	}
@@ -178,24 +202,38 @@ func (r *OctoVaultReconciler) applyTarget(ctx context.Context, ov *octovaultv1al
 
 // FieldOwner 대상(ConfigMap/Secret)을 쓰는 field manager.
 //
-// 대상은 Server-Side Apply 로 쓴다. 이 field manager 는 OctoVault 가 선언한 라벨/어노테이션/data 키만
-// 소유하고, 선언하지 않게 된 키(values.yaml 에서 지운 라벨 등)는 API 서버가 지운다. 다른 주체(mutating
-// webhook, kubectl label 등)가 붙인 라벨/어노테이션은 건드리지 않는다.
+// 대상은 Server-Side Apply 로 쓴다. 이 field manager 는 OctoVault 가 선언한 라벨/어노테이션/data 키를
+// 소유하고, 선언하지 않게 된 키(values.yaml 에서 지운 라벨 등)는 API 서버가 지운다. 다만 다른 field manager 도
+// 같은 키를 같은 값으로 소유하면(예: Argo CD/Helm 이 같은 공통 라벨을 apply) 소유가 공유되어, OctoVault 가
+// 선언을 그만둬도 그 키는 남는다. 다른 주체(mutating webhook, kubectl label 등)가 붙인 라벨/어노테이션은
+// 건드리지 않는다.
 const FieldOwner = "octovault"
 
 // dataHashField 이전 버전의 field manager 를 찾는 표식. data-hash 어노테이션은 OctoVault 만 쓴다.
-var dataHashField = fieldpath.NewSet(fieldpath.MakePathOrDie("metadata", "annotations", AnnoDataHash))
+var dataHashField = fieldpath.MakePathOrDie("metadata", "annotations", AnnoDataHash)
+
+// legacyFieldManager 대상을 Update 로 쓰던 이전 버전의 field manager. field manager 를 주지 않아 API 서버가
+// User-Agent 의 바이너리 이름(이미지의 /manager)으로 정했다.
+const legacyFieldManager = "manager"
+
+// ownUpdateManager 대상에 Update 소유로 남은 이 manager 가 OctoVault 자신의 것인지. Create(FieldOwner)와 이전
+// 버전(legacyFieldManager)이 그렇다. 이들이 가진 필드는 모두 OctoVault 가 쓴 것이다(이전 버전은 선언하지 않은
+// 라벨/어노테이션을 매번 지웠다).
+func ownUpdateManager(name string) bool {
+
+	return name == FieldOwner || name == legacyFieldManager
+}
 
 // serverSideApply desired(apply configuration)를 Server-Side Apply 로 쓰고, 결과를 out 에 담는다. existing 은 방금
-// 읽은 대상이다.
+// 읽은 대상이고, 호출자가 그 객체로 소유를 판단했다(claimTarget).
 //
-// 다른 field manager 와 겹치는 필드는 강제로 가져온다(ForceOwnership). 소유 판단은 호출자가 claimTarget 으로
-// 먼저 했다. apply 는 resourceVersion 을 보내지 않으므로 그사이 대상이 바뀌어도 conflict 가 나지 않는다.
+//   - 쓸 것이 없으면(targetUpToDate) 쓰지 않는다. 바뀌지 않은 apply 도 API 서버가 no-op 으로 처리하지만, 요청마다
+//     admission webhook 과 감사 로그(Secret 은 write 감사 이벤트)를 거친다.
+//   - existing 의 resourceVersion 을 함께 보낸다(optimistic lock). 그사이 대상이 바뀌었으면(다른 주체가 지우고
+//     다시 만들었거나 다른 OctoVault 가 adopt 로 가져감) conflict 로 실패해, 낡은 소유 판단으로 남의 대상을
+//     덮지 않는다. conflict 는 applyError 가 다시 시도한다.
+//   - 다른 field manager 와 겹치는 필드는 강제로 가져온다(ForceOwnership).
 func (r *OctoVaultReconciler) serverSideApply(ctx context.Context, existing client.Object, desired any, out client.Object) error {
-	if err := r.upgradeManagedFields(ctx, existing); err != nil {
-
-		return err
-	}
 
 	u, err := runtime.DefaultUnstructuredConverter.ToUnstructured(desired)
 	if err != nil {
@@ -204,6 +242,32 @@ func (r *OctoVaultReconciler) serverSideApply(ctx context.Context, existing clie
 	}
 
 	obj := &unstructured.Unstructured{Object: u}
+	declared := fieldpath.SetFromValue(value.NewValueInterface(obj.Object))
+
+	upToDate, err := targetUpToDate(existing, obj.Object, declared)
+	if err != nil {
+
+		return err
+	}
+
+	if upToDate {
+
+		live, err := runtime.DefaultUnstructuredConverter.ToUnstructured(existing)
+		if err != nil {
+
+			return err
+		}
+
+		return runtime.DefaultUnstructuredConverter.FromUnstructured(live, out)
+	}
+
+	if err := r.upgradeManagedFields(ctx, existing, declared); err != nil {
+
+		return err
+	}
+
+	// upgradeManagedFields 가 썼으면 existing 의 resourceVersion 도 그 결과로 바뀌어 있다.
+	obj.SetResourceVersion(existing.GetResourceVersion())
 	if err := r.Patch(ctx, obj, client.Apply, client.FieldOwner(FieldOwner), client.ForceOwnership); err != nil {
 
 		return err
@@ -212,33 +276,218 @@ func (r *OctoVaultReconciler) serverSideApply(ctx context.Context, existing clie
 	return runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, out)
 }
 
-// upgradeManagedFields Update 로 대상을 쓴 field manager 의 소유를 이 field manager 의 Apply 소유로 옮긴다
-// (client-side apply 에서 Server-Side Apply 로 옮길 때의 방법, csaupgrade).
-//
-// 이전 버전은 대상을 Get 한 뒤 통째로 Update 했다(manager 이름은 바이너리 이름, 보통 "manager"). 새 대상을
-// Create 할 때도 Update 소유가 생긴다. 그대로 두면 values.yaml 에서 지운 키를 Update 쪽이 계속 소유해
-// apply 가 지우지 못한다. 대상을 Update 로 쓴 OctoVault 는 언제나 data-hash 어노테이션을 썼으므로, 그
-// 어노테이션을 소유한 Update 항목을 모두 옮긴다. 옮길 것이 없으면 아무것도 쓰지 않는다.
-func (r *OctoVaultReconciler) upgradeManagedFields(ctx context.Context, obj client.Object) error {
+// targetUpToDate apply 해도 대상이 바뀌지 않는지 본다. 다음을 모두 만족해야 한다.
+//   - 선언한 필드(declared)가 모두 같은 값으로 대상에 있다.
+//   - 이 field manager 의 Apply 소유가 있고, 선언한 필드 밖의 것을 소유하지 않는다(apply 가 지울 것이 없다).
+//   - Apply 소유로 옮길 이전 Update 소유가 없다(upgradeManagedFields 가 할 일이 없다).
+func targetUpToDate(existing client.Object, desired map[string]any, declared *fieldpath.Set) (bool, error) {
 
-	managers := sets.New[string]()
-	for _, e := range csaupgrade.FindFieldsOwners(obj.GetManagedFields(), metav1.ManagedFieldsOperationUpdate, dataHashField) {
+	owned, ok, err := appliedFields(existing.GetManagedFields())
+	if err != nil || !ok || !owned.Difference(declared).Empty() {
 
-		managers.Insert(e.Manager)
+		return false, err
 	}
 
-	if managers.Len() == 0 {
+	for _, e := range existing.GetManagedFields() {
+		if e.Operation != metav1.ManagedFieldsOperationUpdate {
+
+			continue
+		}
+
+		s, err := fieldsOf(e)
+		if err != nil {
+
+			return false, err
+		}
+
+		if s.Has(dataHashField) && (ownUpdateManager(e.Manager) || !s.Intersection(declared).Empty()) {
+
+			return false, nil
+		}
+	}
+
+	live, err := runtime.DefaultUnstructuredConverter.ToUnstructured(existing)
+	if err != nil {
+
+		return false, err
+	}
+
+	same := true
+	declared.Leaves().Iterate(func(p fieldpath.Path) {
+
+		// 타입 정보(apiVersion, kind)는 캐시에서 읽은 객체에 비어 있을 수 있고 쓰는 값도 아니다.
+		if len(p) == 1 && p[0].FieldName != nil && (*p[0].FieldName == "apiVersion" || *p[0].FieldName == "kind") {
+
+			return
+		}
+
+		want, _ := lookupPath(desired, p)
+		have, found := lookupPath(live, p)
+		if !found || !reflect.DeepEqual(want, have) {
+
+			same = false
+		}
+	})
+
+	return same, nil
+}
+
+// lookupPath 필드 이름으로만 이루어진 경로의 값. 다른 경로 요소(리스트 등)는 찾지 못한 것으로 본다.
+func lookupPath(obj map[string]any, p fieldpath.Path) (any, bool) {
+
+	var cur any = obj
+	for _, pe := range p {
+
+		m, ok := cur.(map[string]any)
+		if !ok || pe.FieldName == nil {
+
+			return nil, false
+		}
+
+		if cur, ok = m[*pe.FieldName]; !ok {
+
+			return nil, false
+		}
+	}
+
+	return cur, true
+}
+
+// appliedFields 이 field manager 의 Apply 소유. 없으면 ok 가 false.
+func appliedFields(entries []metav1.ManagedFieldsEntry) (*fieldpath.Set, bool, error) {
+	for _, e := range entries {
+		if e.Manager == FieldOwner && e.Operation == metav1.ManagedFieldsOperationApply && e.Subresource == "" {
+
+			s, err := fieldsOf(e)
+			return s, err == nil, err
+		}
+	}
+
+	return nil, false, nil
+}
+
+func fieldsOf(e metav1.ManagedFieldsEntry) (*fieldpath.Set, error) {
+
+	s := fieldpath.NewSet()
+	if e.FieldsV1 == nil {
+
+		return s, nil
+	}
+
+	if err := s.FromJSON(bytes.NewReader(e.FieldsV1.Raw)); err != nil {
+
+		return nil, fmt.Errorf("managedFields of %s/%s: %w", e.Manager, e.Operation, err)
+	}
+
+	return s, nil
+}
+
+func fieldsV1Of(s *fieldpath.Set) (*metav1.FieldsV1, error) {
+
+	raw, err := s.ToJSON()
+	if err != nil {
+
+		return nil, err
+	}
+
+	return &metav1.FieldsV1{Raw: raw}, nil
+}
+
+// upgradeManagedFields Update 로 대상을 쓴 field manager 의 소유를 이 field manager 의 Apply 소유로 옮긴다
+// (client-side apply 에서 Server-Side Apply 로 옮길 때의 방법).
+//
+// 이전 버전은 대상을 Get 한 뒤 통째로 Update 했다(legacyFieldManager). 새 대상을 Create 할 때도 Update 소유가
+// 생긴다. 그대로 두면 values.yaml 에서 지운 키를 Update 쪽이 계속 소유해 apply 가 지우지 못한다. 대상을
+// Update 로 쓴 OctoVault 는 언제나 data-hash 어노테이션을 썼으므로, 그 어노테이션을 소유한 Update 항목에서 옮긴다.
+//
+//   - OctoVault 자신의 항목(ownUpdateManager): 모두 옮긴다.
+//   - 그 밖의 항목: OctoVault 가 지금 선언한 필드(declared)만 옮긴다. 대상을 통째로 다시 쓴 다른 주체(Velero
+//     복원, 덤프한 대상의 kubectl replace)도 data-hash 를 가진다. 그 항목의 라벨/어노테이션까지 옮기면
+//     values.yaml 이 선언하지 않았다는 이유로 apply 가 지운다.
+//
+// 옮길 것이 없으면 아무것도 쓰지 않는다.
+func (r *OctoVaultReconciler) upgradeManagedFields(ctx context.Context, obj client.Object, declared *fieldpath.Set) error {
+
+	entries := obj.GetManagedFields()
+	next := make([]metav1.ManagedFieldsEntry, 0, len(entries)+1)
+	moved := fieldpath.NewSet()
+	for _, e := range entries {
+		if e.Operation == metav1.ManagedFieldsOperationUpdate {
+
+			s, err := fieldsOf(e)
+			if err != nil {
+
+				return err
+			}
+
+			take := s.Intersection(declared)
+			if ownUpdateManager(e.Manager) {
+
+				take = s
+			}
+
+			if s.Has(dataHashField) && !take.Empty() {
+
+				moved = moved.Union(take)
+				rest := s.Difference(take)
+				if rest.Empty() {
+
+					continue
+				}
+
+				if e.FieldsV1, err = fieldsV1Of(rest); err != nil {
+
+					return err
+				}
+			}
+		}
+
+		next = append(next, e)
+	}
+
+	if moved.Empty() {
 
 		return nil
 	}
 
-	patch, err := csaupgrade.UpgradeManagedFieldsPatch(obj, managers, FieldOwner)
-	if err != nil || patch == nil {
+	applyIdx := slices.IndexFunc(next, func(e metav1.ManagedFieldsEntry) bool {
+		return e.Manager == FieldOwner && e.Operation == metav1.ManagedFieldsOperationApply && e.Subresource == ""
+	})
+	if applyIdx < 0 {
+
+		now := metav1.Now()
+		next = append(next, metav1.ManagedFieldsEntry{
+			Manager:    FieldOwner,
+			Operation:  metav1.ManagedFieldsOperationApply,
+			APIVersion: "v1",
+			Time:       &now,
+			FieldsType: "FieldsV1",
+		})
+		applyIdx = len(next) - 1
+	}
+
+	owned, err := fieldsOf(next[applyIdx])
+	if err != nil {
 
 		return err
 	}
 
-	// patch 는 resourceVersion 을 함께 바꾸므로 그사이 객체가 바뀌었으면 conflict 로 실패한다.
+	if next[applyIdx].FieldsV1, err = fieldsV1Of(owned.Union(moved)); err != nil {
+
+		return err
+	}
+
+	// resourceVersion 을 함께 보내 그사이 객체가 바뀌었으면 conflict 로 실패한다(csaupgrade 와 같은 방법).
+	// "test" 연산은 실패하면 conflict 가 아니라 잘못된 요청(400)으로 돌아와 영구 실패로 분류된다.
+	patch, err := json.Marshal([]map[string]any{
+		{"op": "replace", "path": "/metadata/resourceVersion", "value": obj.GetResourceVersion()},
+		{"op": "replace", "path": "/metadata/managedFields", "value": next},
+	})
+	if err != nil {
+
+		return err
+	}
+
 	return r.Patch(ctx, obj, client.RawPatch(types.JSONPatchType, patch))
 }
 
@@ -281,11 +530,11 @@ func (r *OctoVaultReconciler) deleteStaleTarget(ctx context.Context, ov *octovau
 
 	key := types.NamespacedName{Namespace: ov.Namespace, Name: ov.Spec.TargetName}
 
-	// 대상을 캐시 없이 읽는 종류(Secret)는, 평소에는 매 poll 마다 API 를 부르지 않도록 메타데이터 캐시로 먼저
+	// 메타데이터 캐시가 있는 종류(Secret)는, 평소에는 매 poll 마다 API 를 부르지 않도록 그 캐시로 먼저
 	// 존재와 소유를 확인한다. 지우는 데에는 이름과 UID 만 있으면 된다.
-	// 다만 이 캐시는 managed-by 라벨로 범위가 좁혀져 있어, 라벨이 바뀐 Secret 은 보이지 않는다.
-	// 남은 Secret 이 있을 법한 때(방금 Secret 에서 바뀌었거나 지난 정리가 실패했을 때)는 API 를 본다.
-	if metadata := kind.metadataCache(r); metadata != nil && !staleSecretExpected(ov) {
+	// 다만 이 캐시는 managed-by 라벨로 범위가 좁혀져 있어, 라벨이 바뀐 대상은 보이지 않는다.
+	// 남은 대상이 있을 법한 때(방금 그 종류에서 바뀌었거나 지난 정리가 실패했을 때)는 API 를 본다.
+	if metadata := kind.metadataCache(r); metadata != nil && !staleTargetExpected(ov, kind) {
 
 		m := newMetadata(kind)
 		if err := metadata.Get(ctx, key, m); err != nil {

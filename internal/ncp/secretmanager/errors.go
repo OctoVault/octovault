@@ -15,9 +15,6 @@ const (
 	gatewayNotFound         = "300"
 )
 
-// codeSuccess 성공 응답의 code 값.
-const codeSuccess = "SUCCESS"
-
 // Secret Manager 서비스 오류 코드.
 const (
 	servicePermissionDenied = "501000"

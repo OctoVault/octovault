@@ -120,7 +120,7 @@ spec:
 ```
 `externalSecrets` limits which external secrets the `values.yaml` files read through this `OctoRepository` may reference; see [External secret allowlist](#external-secret-allowlist).
 
-`allowedNamespaces` limits which namespaces' `OctoVault`s may use this `OctoRepository`. Leaving it empty (or unset) allows every namespace, unless the controller runs with `--require-allowed-namespaces` (see [Permissions & security](#permissions--security)): then an empty list allows no namespace. Entries are exact namespace names, plus `"*"`, which allows every namespace in either mode; there are no other wildcards, prefixes or label selectors (the CRD rejects anything that is not a namespace name or `"*"`, such as `team-*`). The token can read every repository it has access to, so set this in multi-tenant clusters. An `OctoVault` in an unlisted namespace fails with reason `NamespaceNotAllowed`. Because an older
+`allowedNamespaces` limits which namespaces' `OctoVault`s may use this `OctoRepository`. Leaving it empty (or unset) allows every namespace, unless the controller runs with `--require-allowed-namespaces` (see [Permissions & security](#permissions--security)): then an empty list allows no namespace. Entries are exact namespace names, plus `"*"`, which allows every namespace in either mode; there are no other wildcards, prefixes or label selectors. Once the CRDs from this release are applied, the API server rejects any entry that is not a namespace name or `"*"`, such as `team-*`. With an older CRD (for example after a `helm upgrade`, which does not update `crds/`) such an entry is accepted and treated as a literal namespace name that matches nothing, so the namespaces it was meant to cover fail with `NamespaceNotAllowed`. The token can read every repository it has access to, so set this in multi-tenant clusters. An `OctoVault` in an unlisted namespace fails with reason `NamespaceNotAllowed`. Because an older
 `OctoRepository` CRD would silently drop the field (and so allow every namespace), the controller checks the
 installed CRD at startup and refuses to start until it is updated (`kubectl apply -f charts/octovault/crds/`).
 It re-checks every minute while running and exits if an older CRD has been applied since, so the restart is refused
@@ -214,7 +214,7 @@ spec:
 - Only `Text` (default) type is supported. An item with any other `type` (an external secret source) fails the
   sync with `UnsupportedDataType`, because a `ConfigMap` is not meant to hold secrets. The NCP-only field
   `stage` fails it with `InvalidData`.
-- **OctoVault writes its targets with Server-Side Apply (field manager `octovault`).** System keys are always set even if they are not declared in `values.yaml`. Labels and annotations declared in `values.yaml` are owned by OctoVault: a key removed from `values.yaml` is removed from the target on the next sync. Labels and annotations added by anyone else (other controllers, mutating webhooks, `kubectl label`) are left alone. `data` always matches `values.yaml` exactly: data keys not declared there (and `binaryData` on a `ConfigMap`) are removed. Targets written by earlier releases, which replaced all labels and annotations with `Update`, are taken over on the first sync after the upgrade. Keys in the `octovault.it` domain (`octovault.it/...`, `*.octovault.it/...`) are reserved for the controller and are ignored if set in `values.yaml`.
+- **OctoVault writes its targets with Server-Side Apply (field manager `octovault`).** System keys are always set even if they are not declared in `values.yaml`. Labels and annotations declared in `values.yaml` are owned by OctoVault: a key removed from `values.yaml` is removed from the target on the next sync, unless another field manager also manages that key (for example Argo CD or Helm applying the same common label with the same value). Server-Side Apply then shares the ownership, and the key stays on the target until that manager drops it too. Labels and annotations added by anyone else (other controllers, mutating webhooks, `kubectl label`) are left alone. `data` always matches `values.yaml` exactly: data keys not declared there (and `binaryData` on a `ConfigMap`) are removed. Targets written by earlier releases, which replaced all labels and annotations with `Update`, are taken over on the first sync after the upgrade. If another tool rewrote a whole target (for example a Velero restore or `kubectl replace` of a dumped target), OctoVault takes over only the fields `values.yaml` declares and leaves that tool's other labels and annotations alone. When the target is unchanged, OctoVault sends no write request. Keys in the `octovault.it` domain (`octovault.it/...`, `*.octovault.it/...`) are reserved for the controller and are ignored if set in `values.yaml`.
 
 #### Secret
 ```yaml
@@ -388,6 +388,14 @@ Breaking changes to check before upgrading:
   ```bash
   kubectl apply -f charts/octovault/crds/
   ```
+
+  The new CRD only accepts namespace names and `"*"` in `allowedNamespaces`. Fix entries that are neither
+  (for example `team-*`, which never matched anything) before applying it: on clusters without CRD validation
+  ratcheting (Kubernetes before 1.30, or with the `CRDValidationRatcheting` feature gate off) every update of
+  such an `OctoRepository` is rejected, even one that only changes a label, until the entry is fixed.
+- **`"*"` in `allowedNamespaces` needs this release.** Earlier releases read `"*"` as a literal namespace
+  name. Before rolling back, replace `"*"` with the namespace names, or every `OctoVault` using that
+  `OctoRepository` fails with `NamespaceNotAllowed` on the older controller.
 
 - **Targets no longer carry an `ownerReference`.** Earlier versions made each target a dependent of its
   `OctoVault`. On the first reconcile after the upgrade, before anything is fetched and even if the sync
@@ -578,7 +586,7 @@ reset instead of continuing to poll. Status moves to `Failed` with reason `RateL
 
 ## Permissions & security
 
-- **Namespace access to `OctoRepository` credentials.** By default an `OctoRepository` with no `allowedNamespaces` can be used by an `OctoVault` in any namespace, so anyone who can create an `OctoVault` can read every repository its token can. To fail closed instead, run the controller with `--require-allowed-namespaces` (or `REQUIRE_ALLOWED_NAMESPACES=true`): an empty list then allows no namespace, and each `OctoRepository` must list its namespaces, or `"*"` to allow all of them on purpose. Existing `OctoRepository`s with an empty list stop syncing (reason `NamespaceNotAllowed`, with a message naming the flag) until a list is added, so add the lists before turning it on. With the Helm chart, pass the flag through `controller.extraArgs`.
+- **Namespace access to `OctoRepository` credentials.** By default an `OctoRepository` with no `allowedNamespaces` can be used by an `OctoVault` in any namespace, so anyone who can create an `OctoVault` can read every repository its token can. To fail closed instead, run the controller with `--require-allowed-namespaces` (or `REQUIRE_ALLOWED_NAMESPACES=true`): an empty list then allows no namespace, and each `OctoRepository` must list its namespaces, or `"*"` to allow all of them on purpose. Existing `OctoRepository`s with an empty list stop syncing (reason `NamespaceNotAllowed`, with a message naming the flag) until a list is added, so add the lists before turning it on. Turning it on only stops future syncs: targets that earlier syncs created in namespaces that are now not allowed are not deleted and stay readable there. Delete them by hand if access must be revoked. With the Helm chart, pass the flag through `controller.extraArgs`.
 - **GitHub PAT** in a K8s `Secret`.
     - Scopes:
         - public repos only → PAT optional,

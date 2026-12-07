@@ -209,6 +209,39 @@ func TestOctoVault_LegacyOwnerReferences_AreMigratedEvenWhenSyncFails(t *testing
 	}
 }
 
+// ConfigMap 은 기본 캐시가 목록에서 이미 전체 객체를 돌려주므로, 옮길 대상을 다시 읽지 않는다(복사본 두 번).
+func TestOctoVault_LegacyOwnerReferenceMigration_DoesNotRereadListedConfigMaps(t *testing.T) {
+
+	ctrlTrue := true
+	legacyCM := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+		Name: "previous-target-name", Namespace: ownershipNS,
+		Labels: map[string]string{LabelOVOwnerNS: ownershipNS, LabelOVOwnerName: "ov-ownership"},
+		OwnerReferences: []metav1.OwnerReference{
+			{APIVersion: octovaultv1alpha1.GroupVersion.String(), Kind: "OctoVault", Name: "ov-ownership", UID: types.UID("ov-uid"), Controller: &ctrlTrue},
+		},
+	}}
+	rec, cl, ov := newOwnershipReconciler(t, invalidTypeYAML, legacyCM)
+
+	gets := 0
+	rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*corev1.ConfigMap); ok && key.Name == legacyCM.Name {
+
+				gets++
+			}
+
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+
+	reconcileOwnership(t, rec, cl, ov)
+
+	var got corev1.ConfigMap
+	require.NoError(t, cl.Get(context.Background(), client.ObjectKeyFromObject(legacyCM), &got))
+	assert.Empty(t, got.OwnerReferences)
+	assert.Zero(t, gets, "the listed ConfigMap is migrated as listed")
+}
+
 // 한 번 모두 옮긴 뒤에는 poll 마다 대상을 다시 찾지 않는다.
 func TestOctoVault_LegacyOwnerReferenceMigration_RunsOnce(t *testing.T) {
 

@@ -111,28 +111,77 @@ func TestResolveExternalItem_ParameterStore(t *testing.T) {
 }
 
 // Registry 의 middleware 는 provider 를 부르기 전에 항목을 거부할 수 있다(OctoRepository 별 허용 목록 자리).
-// 거부는 그 provider 의 조회 실패 reason 으로 나간다.
-func TestResolveExternalItem_MiddlewareRunsBeforeFetch(t *testing.T) {
+// *extsrc.DeniedError 는 그 reason 과 message 로 나가고, 다른 에러는 그 provider 의 조회 실패로 나간다.
+func TestResolveExternal_MiddlewareRunsBeforeFetch(t *testing.T) {
 
 	ncp := &fakeNcpProvider{values: map[string]map[string]string{"ok": {"active": "v"}}}
 	rec := &OctoVaultReconciler{NcpSM: ncp}
-	rec.externalSources().Use(func(_ extsrc.Spec, next extsrc.Source) extsrc.Source {
+	reg := newExternalSources(rec, func(_ extsrc.Spec, next extsrc.Source) extsrc.Source {
 		return extsrc.SourceFunc(func(ctx context.Context, ref extsrc.Ref) (extsrc.Value, error) {
-			if ref.Name != "ok" {
-
-				return extsrc.Value{}, errors.New("not allowed")
+			switch ref.Name {
+			case "ok":
+				return next.Fetch(ctx, ref)
+			case "denied":
+				return extsrc.Value{}, &extsrc.DeniedError{Reason: "NotAllowed", Message: "data item " + ref.Key + " is not allowed"}
 			}
+
+			return extsrc.Value{}, errors.New("policy backend down")
+		})
+	})
+
+	_, _, f := resolveExternal(context.Background(), reg, "K", valuesItem{Type: "NcpSecretManager", Name: "denied"})
+	require.NotNil(t, f)
+	assert.Equal(t, "NotAllowed", f.reason, "a policy denial is not reported as a provider outage")
+	assert.Equal(t, "data item K is not allowed", f.message)
+
+	_, _, f = resolveExternal(context.Background(), reg, "K", valuesItem{Type: "NcpSecretManager", Name: "other"})
+	require.NotNil(t, f)
+	assert.Equal(t, "NcpSecretFetchFailed", f.reason)
+	assert.Empty(t, ncp.calls)
+
+	val, _, f := resolveExternal(context.Background(), reg, "K", valuesItem{Type: "NcpSecretManager", Name: "ok"})
+	require.Nil(t, f)
+	assert.Equal(t, "v", string(val))
+}
+
+// stage 는 middleware 와 조회보다 먼저 검사하고 정규화한다. 잘못된 stage 는 정책 거부보다 먼저 InvalidData 로
+// 나가고, 정책은 정규화한 stage 를 본다.
+func TestResolveExternal_StageIsValidatedBeforeMiddleware(t *testing.T) {
+
+	ncp := &fakeNcpProvider{values: map[string]map[string]string{"n": {"previous": "p"}}}
+	var seen []string
+	reg := newExternalSources(&OctoVaultReconciler{NcpSM: ncp}, func(_ extsrc.Spec, next extsrc.Source) extsrc.Source {
+		return extsrc.SourceFunc(func(ctx context.Context, ref extsrc.Ref) (extsrc.Value, error) {
+
+			seen = append(seen, ref.Stage)
 
 			return next.Fetch(ctx, ref)
 		})
 	})
 
-	_, _, f := rec.resolveSecretItem(noAllowlistCtx(), "K", valuesItem{Type: "NcpSecretManager", Name: "other"})
+	_, _, f := resolveExternal(context.Background(), reg, "K", valuesItem{Type: "NcpSecretManager", Name: "n", Stage: "latest"})
 	require.NotNil(t, f)
-	assert.Equal(t, "NcpSecretFetchFailed", f.reason)
-	assert.Empty(t, ncp.calls)
+	assert.Equal(t, "InvalidData", f.reason)
+	assert.Empty(t, seen, "an invalid stage never reaches the middleware")
 
-	val, _, f := rec.resolveSecretItem(noAllowlistCtx(), "K", valuesItem{Type: "NcpSecretManager", Name: "ok"})
+	val, _, f := resolveExternal(context.Background(), reg, "K", valuesItem{Type: "NcpSecretManager", Name: "n", Stage: " Previous "})
+	require.Nil(t, f)
+	assert.Equal(t, "p", string(val))
+	assert.Equal(t, []string{"previous"}, seen)
+}
+
+// provider 를 첫 조회 뒤에 설정해도 따른다. Registry 를 만들 때의 값으로 굳지 않는다.
+func TestResolveExternal_ProviderSetAfterFirstUse(t *testing.T) {
+
+	rec := &OctoVaultReconciler{}
+	it := valuesItem{Type: "NcpSecretManager", Name: "n"}
+
+	_, _, f := rec.resolveSecretItem(noAllowlistCtx(), "K", it)
+	require.NotNil(t, f)
+	assert.Equal(t, "NcpNotConfigured", f.reason)
+
+	rec.NcpSM = &fakeNcpProvider{values: map[string]map[string]string{"n": {"active": "v"}}}
+	val, _, f := rec.resolveSecretItem(noAllowlistCtx(), "K", it)
 	require.Nil(t, f)
 	assert.Equal(t, "v", string(val))
 }
