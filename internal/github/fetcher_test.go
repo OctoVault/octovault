@@ -127,9 +127,9 @@ func TestFetcher_Fetch_PerCallRef_AndSchema_CommitWins(t *testing.T) {
 	}
 }
 
-// 커밋 조회가 실패하면 blob SHA 로 대신하지 않고 동기화를 실패시킨다. 대신하면 revision 라벨이
-// commit SHA 와 blob SHA 사이를 오가며 내용이 같아도 대상을 갱신한다.
-func TestFetcher_Fetch_FailsWhenCommitLookupFails(t *testing.T) {
+// 커밋 조회가 실패하면 blob SHA 로 대신하지 않는다. 대신하면 revision 라벨이 commit SHA 와 blob SHA 사이를
+// 오가며 내용이 같아도 대상을 갱신한다. 받은 내용은 RevisionLookupError 와 함께 돌려줘 동기화는 막지 않는다.
+func TestFetcher_Fetch_CommitLookupFailure_ReturnsContentWithoutRevision(t *testing.T) {
 	ctx := context.Background()
 
 	const (
@@ -176,15 +176,16 @@ func TestFetcher_Fetch_FailsWhenCommitLookupFails(t *testing.T) {
 	}
 
 	values, schema, rev, err := f.Fetch(ctx, "github.com/"+owner, repo, valuesPath, "", token)
-	require.ErrorContains(t, err, "fetch commit revision failed")
-	require.Nil(t, values)
+	_, ok := AsRevisionLookupError(err)
+	require.True(t, ok, "got %v", err)
+	require.Equal(t, []byte("foo: bar\n"), values, "받은 내용은 그대로 돌려줘야 한다")
 	require.Nil(t, schema)
 	require.Empty(t, rev, "blob SHA 로 대신하면 안 된다")
 	require.NotEqual(t, blobSHA, rev)
 }
 
-// 커밋 목록이 비어 있어도 blob SHA 로 대신하지 않는다.
-func TestFetcher_Fetch_FailsWhenNoCommitForPath(t *testing.T) {
+// 커밋 목록이 비어 있어도 blob SHA 로 대신하지 않고, 내용은 돌려준다.
+func TestFetcher_Fetch_NoCommitForPath_ReturnsContentWithoutRevision(t *testing.T) {
 	ctx := context.Background()
 
 	stub := &stubRT{t: t}
@@ -199,8 +200,11 @@ func TestFetcher_Fetch_FailsWhenNoCommitForPath(t *testing.T) {
 
 	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}, RevisionFromCommit: true})
 
-	_, _, rev, err := f.Fetch(ctx, "github.com/acme", "repo", "values.yaml", "", "tok")
+	values, _, rev, err := f.Fetch(ctx, "github.com/acme", "repo", "values.yaml", "", "tok")
+	_, ok := AsRevisionLookupError(err)
+	require.True(t, ok, "got %v", err)
 	require.ErrorContains(t, err, "no commit found")
+	require.Equal(t, []byte("a: 1"), values)
 	require.Empty(t, rev)
 }
 
