@@ -36,29 +36,6 @@ func ncpFieldNotSupported(key, field string) *itemFailure {
 	return invalidData("data item %q: %s is only supported for NcpSecretManager", key, field)
 }
 
-// validateDataKeys data 항목의 키가 비지 않았고 서로 겹치지 않는지 본다. 키는 앞뒤 공백을 뗀 값으로
-// 비교한다(대상에 쓰는 키와 같은 기준). 겹치는 키를 받으면 뒤 항목이 앞 항목을 조용히 덮어쓰는데,
-// status.externalRefs 에는 둘 다 남아 실제 값과 어긋난다.
-func validateDataKeys(items []valuesItem) *itemFailure {
-
-	seen := make(map[string]struct{}, len(items))
-	for _, it := range items {
-
-		k := strings.TrimSpace(it.Key)
-		if k == "" {
-
-			return invalidData("data.key must be non-empty")
-		}
-		if _, dup := seen[k]; dup {
-
-			return invalidData("duplicate data.key %q", k)
-		}
-		seen[k] = struct{}{}
-	}
-
-	return nil
-}
-
 // isTextType type 을 비우거나 Text 면 values.yaml 의 value 를 그대로 쓴다.
 func isTextType(typ string) bool {
 
