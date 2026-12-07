@@ -449,7 +449,7 @@ func (p *Provider) listOnce(ctx context.Context, key signer.Key) (map[string]lis
 
 			return nil, false, err
 		}
-		if out.Code != "SUCCESS" {
+		if out.Code != codeSuccess {
 
 			return nil, false, fmt.Errorf("ncp sm: list secrets: unexpected response code %q", out.Code)
 		}
@@ -531,7 +531,7 @@ func (p *Provider) fetch(ctx context.Context, id string) (secretEntry, error) {
 
 		return secretEntry{}, err
 	}
-	if detail.Code != "SUCCESS" {
+	if detail.Code != codeSuccess {
 
 		return secretEntry{}, fmt.Errorf("ncp sm: secret %q: unexpected detail response code %q", id, detail.Code)
 	}
@@ -551,7 +551,7 @@ func (p *Provider) fetch(ctx context.Context, id string) (secretEntry, error) {
 
 		return secretEntry{}, err
 	}
-	if values.Code != "SUCCESS" {
+	if values.Code != codeSuccess {
 
 		return secretEntry{}, fmt.Errorf("ncp sm: secret %q: unexpected response code %q", id, values.Code)
 	}

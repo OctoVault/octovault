@@ -349,7 +349,8 @@ func main() {
 	// 인터페이스에 넣으면 nil 이 아닌 인터페이스가 되어, 컨트롤러의 "설정되지 않음" 확인을 지나쳐
 	// nil 포인터로 호출하다 panic 난다.
 	var awsSMProv controller.AwsSecretsProvider
-	if p, err := awssm.New(context.Background(), region, awssm.CacheOptions{TTL: AwsSMTtl, MaxEntries: awsCacheMax}); err != nil {
+	smOpts := awssm.CacheOptions{TTL: AwsSMTtl, MaxEntries: awsCacheMax}
+	if p, err := awssm.New(context.Background(), region, smOpts); err != nil {
 
 		setupLog.Error(err, "AWS Secrets Manager provider init failed; AwsSecretManager type will be unavailable")
 	} else {
@@ -358,7 +359,8 @@ func main() {
 	}
 
 	var awsPSProv controller.AwsParamProvider
-	if p, err := awsps.New(context.Background(), region, awsps.CacheOptions{TTL: AwsPSTtl, MaxEntries: awsCacheMax}); err != nil {
+	psOpts := awsps.CacheOptions{TTL: AwsPSTtl, MaxEntries: awsCacheMax}
+	if p, err := awsps.New(context.Background(), region, psOpts); err != nil {
 
 		setupLog.Error(err, "AWS Parameter Store provider init failed; AwsParameterStore type will be unavailable")
 	} else {
@@ -525,7 +527,8 @@ func cacheMaxEntriesEnv(getenv func(string) string, key string) int {
 	n, ok := positiveIntEnv(getenv, key, ttlcache.DefaultMaxEntries)
 	if !ok {
 
-		setupLog.Info(key+" is not a positive integer; using the default", "value", getenv(key), "default", ttlcache.DefaultMaxEntries)
+		setupLog.Info(key+" is not a positive integer; using the default",
+			"value", getenv(key), "default", ttlcache.DefaultMaxEntries)
 	}
 	if n > maxExternalCacheEntries {
 

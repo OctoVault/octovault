@@ -332,6 +332,7 @@ func TestCacheSizeIsConfigurableAndEvictionsAreCounted(t *testing.T) {
 		return m.GetCounter().GetValue()
 	}
 	external := ovmetrics.ExternalCacheEvictionsTotal.WithLabelValues(extsrc.ProviderAwsSecretsManager)
+	//nolint:staticcheck // 이전 지표가 계속 늘어나는지(대시보드 호환) 검증하므로 deprecated 지표를 일부러 쓴다.
 	legacy := ovmetrics.AWSCacheEvictionsTotal.WithLabelValues(extsrc.ProviderAwsSecretsManager)
 	beforeExternal, beforeLegacy := value(external), value(legacy)
 

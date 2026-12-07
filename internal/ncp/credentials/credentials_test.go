@@ -77,7 +77,7 @@ func TestNew_SelectsExactlyOneSource(t *testing.T) {
 }
 
 // fakeMetadata NCP 메타데이터 API 흉내. 역할 목록과 그 역할의 임시 키를 준다.
-func fakeMetadata(t *testing.T, creds map[string]any) (*httptest.Server, *atomic.Int32) {
+func fakeMetadata(t *testing.T, creds map[string]any) *atomic.Int32 {
 
 	t.Helper()
 
@@ -96,7 +96,7 @@ func fakeMetadata(t *testing.T, creds map[string]any) (*httptest.Server, *atomic
 	t.Cleanup(srv.Close)
 	t.Setenv("NCLOUD_METADATA_API_ENDPOINT", srv.URL)
 
-	return srv, hits
+	return hits
 }
 
 // Server Role 을 켜면 메타데이터 API 에서 임시 키를 받는다. 켜지 않으면 New 가 ErrNotConfigured 라
@@ -104,7 +104,7 @@ func fakeMetadata(t *testing.T, creds map[string]any) (*httptest.Server, *atomic
 func TestServerRole_UsesMetadataWhenEnabled(t *testing.T) {
 
 	exp := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
-	_, hits := fakeMetadata(t, map[string]any{"AccessKeyId": "ROLE-AK", "SecretAccessKey": "ROLE-SK", "Expiration": exp})
+	hits := fakeMetadata(t, map[string]any{"AccessKeyId": "ROLE-AK", "SecretAccessKey": "ROLE-SK", "Expiration": exp})
 
 	c, err := New(Config{UseServerRole: true, Getenv: envOf(nil)})
 	require.NoError(t, err)
