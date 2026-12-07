@@ -61,3 +61,14 @@ func readyConditionEqual(a, b []metav1.Condition) bool {
 	return ar.Status == br.Status && ar.Reason == br.Reason && ar.Message == br.Message &&
 		ar.ObservedGeneration == br.ObservedGeneration
 }
+
+// conditionsWithoutGeneration ObservedGeneration 을 지운 condition 사본. 입력 슬라이스는 건드리지 않는다.
+func conditionsWithoutGeneration(conds []metav1.Condition) []metav1.Condition {
+
+	out := slices.Clone(conds)
+	for i := range out {
+		out[i].ObservedGeneration = 0
+	}
+
+	return out
+}
