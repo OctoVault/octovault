@@ -3,14 +3,23 @@ package github
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 )
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+
+	return f(r)
+}
 
 func newTestChecker(t *testing.T, stub *stubRT, now *time.Time) *AccessChecker {
 	t.Helper()
@@ -339,8 +348,9 @@ func TestAccessChecker_CachedRateLimit_RecomputesRetryAfter(t *testing.T) {
 	require.Equal(t, 9*time.Minute, retryAfter)
 }
 
-// 네트워크 오류, 타임아웃, 5xx 같은 일시적 실패는 접근 거부가 아니며 캐시하지 않는다.
-func TestAccessChecker_TransientFailure_NotCachedNorDenied(t *testing.T) {
+// 네트워크 오류, 타임아웃, 5xx 같은 일시적 실패는 접근 거부가 아니다. transient TTL 동안만 캐시하고
+// 그 뒤에는 다시 프로브해 회복을 확인한다. 조직 프로브가 일시적으로 실패하면 사용자 프로브로 넘어가지 않는다.
+func TestAccessChecker_TransientFailure_CachedBrieflyNotDenied(t *testing.T) {
 	ctx := context.Background()
 
 	cases := []struct {
@@ -348,6 +358,7 @@ func TestAccessChecker_TransientFailure_NotCachedNorDenied(t *testing.T) {
 		failure func() (*http.Response, error)
 	}{
 		{name: "5xx", failure: func() (*http.Response, error) { return jsonResp(http.StatusBadGateway, nil), nil }},
+		{name: "408", failure: func() (*http.Response, error) { return jsonResp(http.StatusRequestTimeout, nil), nil }},
 		{name: "network error", failure: func() (*http.Response, error) { return nil, errors.New("connection reset by peer") }},
 		{name: "deadline", failure: func() (*http.Response, error) { return nil, context.DeadlineExceeded }},
 	}
@@ -376,18 +387,41 @@ func TestAccessChecker_TransientFailure_NotCachedNorDenied(t *testing.T) {
 			_, limited := RetryAfterFor(err)
 			require.False(t, limited)
 
-			// 바로 다음 검증에서 다시 프로브해 회복을 확인해야 한다.
+			te, ok := AsTransientAccessError(err)
+			require.True(t, ok, "got %v", err)
+			require.Equal(t, DefaultAccessTransientTTL, te.RetryAfter)
+			require.Len(t, stub.requests, 1, "조직 프로브가 일시적으로 실패하면 사용자 프로브를 보내지 않는다")
+
+			// transient TTL 안에서는 같은 결과를 공유하고, 남은 시간으로 RetryAfter 를 다시 계산한다.
 			failing = false
+			now = now.Add(20 * time.Second)
+
+			err = c.Check(ctx, "github.com/acme", "tok")
+			te, ok = AsTransientAccessError(err)
+			require.True(t, ok, "got %v", err)
+			require.Equal(t, DefaultAccessTransientTTL-20*time.Second, te.RetryAfter)
+			require.Len(t, stub.requests, 1)
+
+			// 기간이 지나면 다시 프로브해 회복을 확인한다.
+			now = now.Add(DefaultAccessTransientTTL)
 			require.NoError(t, c.Check(ctx, "github.com/acme", "tok"))
+			require.Len(t, stub.requests, 2)
 		})
 	}
 }
 
-// 401, 403(rate limit 아님), 404 는 확정적 거절이다.
+// 401, 403(rate limit 아님), 404, 그리고 408 을 뺀 나머지 4xx 와 따라가지 않은 3xx 는 확정적 거절이다.
+// 다시 보내도 결과가 같으므로 일시적 실패처럼 짧은 주기로 재시도하지 않는다.
 func TestAccessChecker_DefinitiveDenials(t *testing.T) {
 	ctx := context.Background()
 
-	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound} {
+	statuses := []int{
+		http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
+		http.StatusBadRequest, http.StatusGone, http.StatusUnprocessableEntity,
+		http.StatusUnavailableForLegalReasons, http.StatusNotModified,
+	}
+
+	for _, status := range statuses {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
 			now := time.Unix(1_700_000_000, 0)
 			stub := &stubRT{t: t}
@@ -424,9 +458,145 @@ func TestAccessChecker_MixedFailure_IsNotDenied(t *testing.T) {
 	err := c.Check(ctx, "github.com/someone", "tok")
 	require.Error(t, err)
 	require.False(t, IsAccessDenied(err))
+	require.Len(t, stub.requests, 2)
 
 	require.Error(t, c.Check(ctx, "github.com/someone", "tok"))
-	require.Len(t, stub.requests, 4, "일시적 실패는 캐시하지 않으므로 다시 프로브한다")
+	require.Len(t, stub.requests, 2, "transient TTL 안에서는 다시 프로브하지 않는다")
+
+	now = now.Add(DefaultAccessTransientTTL)
+	require.Error(t, c.Check(ctx, "github.com/someone", "tok"))
+	require.Len(t, stub.requests, 4, "transient TTL 이 지나면 다시 프로브한다")
+}
+
+// 시도마다 다른 IP 로 접속해 원본 에러가 달라져도 status 에 쓰는 요약은 같아야 한다.
+func TestAccessChecker_TransientSummary_IsStable(t *testing.T) {
+	ctx := context.Background()
+
+	now := time.Unix(1_700_000_000, 0)
+	addrs := []string{"140.82.112.6:443", "140.82.121.4:443"}
+	stub := &stubRT{t: t}
+	stub.handler = func(r *http.Request) (*http.Response, error) {
+
+		addr := addrs[(len(stub.requests)-1)%len(addrs)]
+
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.ParseIP(strings.Split(addr, ":")[0]), Port: 443}, Err: errors.New("connection refused")}
+	}
+
+	c := newTestChecker(t, stub, &now)
+
+	summaries := make([]string, 0, 2)
+	for range 2 {
+
+		err := c.Check(ctx, "github.com/acme", "tok")
+		te, ok := AsTransientAccessError(err)
+		require.True(t, ok, "got %v", err)
+		require.Contains(t, err.Error(), "140.82.", "원본 에러는 로그용으로 남아야 한다")
+		summaries = append(summaries, te.Summary())
+
+		now = now.Add(DefaultAccessTransientTTL)
+	}
+
+	require.Len(t, stub.requests, 2)
+	require.Equal(t, summaries[0], summaries[1])
+	require.Equal(t, `cannot verify organization "acme": network error`, summaries[0])
+}
+
+// 캐시가 빈 키를 동시에 검증하면 프로브는 한 번만 나간다.
+func TestAccessChecker_ConcurrentChecks_ShareOneProbe(t *testing.T) {
+	ctx := context.Background()
+
+	now := time.Unix(1_700_000_000, 0)
+	release := make(chan struct{})
+	var calls atomic.Int32
+
+	c := NewAccessChecker(AccessOptions{
+		BaseURL: "https://api.github.com",
+		HTTPClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+
+			calls.Add(1)
+			<-release
+
+			return jsonResp(http.StatusBadGateway, nil), nil
+		})},
+		Now: func() time.Time { return now },
+	})
+
+	const callers = 8
+	errs := make(chan error, callers)
+	for range callers {
+		go func() {
+
+			errs <- c.Check(ctx, "github.com/acme", "tok")
+		}()
+	}
+
+	require.Eventually(t, func() bool { return calls.Load() == 1 }, time.Second, time.Millisecond)
+
+	// 나머지 호출자가 singleflight 에 합류할 시간을 준다.
+	time.Sleep(20 * time.Millisecond)
+	close(release)
+
+	for range callers {
+
+		err := <-errs
+		_, ok := AsTransientAccessError(err)
+		require.True(t, ok, "got %v", err)
+	}
+
+	require.Equal(t, int32(1), calls.Load())
+}
+
+// 개인 계정으로 기억된 owner 의 사용자 프로브가 거절되면 조직 프로브를 보내고, 사용자 프로브는 다시 보내지 않는다.
+func TestAccessChecker_PreferUser_Denied_DoesNotRepeatUserProbe(t *testing.T) {
+	ctx := context.Background()
+
+	now := time.Unix(1_700_000_000, 0)
+	revoked := false
+
+	stub := &stubRT{t: t}
+	stub.handler = func(r *http.Request) (*http.Response, error) {
+		if !revoked && strings.Contains(r.URL.Path, "/users/eugene/repos") {
+
+			return jsonResp(http.StatusOK, []any{}), nil
+		}
+
+		return jsonResp(http.StatusNotFound, nil), nil
+	}
+
+	c := newTestChecker(t, stub, &now)
+
+	require.NoError(t, c.Check(ctx, "github.com/eugene", "tok"))
+	require.Len(t, stub.requests, 2)
+
+	now = now.Add(11 * time.Minute)
+	revoked = true
+
+	err := c.Check(ctx, "github.com/eugene", "tok")
+	require.True(t, IsAccessDenied(err), "got %v", err)
+	require.Len(t, stub.requests, 4, "사용자 프로브와 조직 프로브를 한 번씩만 보낸다")
+	require.Contains(t, stub.requests[2].URL.Path, "/users/eugene/repos")
+	require.Contains(t, stub.requests[3].URL.Path, "/orgs/eugene/repos")
+}
+
+// "." 로 시작하는 owner 는 프로브 URL 에서 경로 세그먼트로 해석되므로 요청 없이 거절한다.
+func TestAccessChecker_RejectsDotOwner(t *testing.T) {
+	ctx := context.Background()
+
+	now := time.Unix(1_700_000_000, 0)
+	stub := &stubRT{t: t}
+	stub.handler = func(r *http.Request) (*http.Response, error) {
+
+		return jsonResp(http.StatusOK, []any{}), nil
+	}
+
+	c := newTestChecker(t, stub, &now)
+
+	for _, org := range []string{"github.com/.", "github.com/..", "github.com/.hidden"} {
+
+		require.Error(t, c.Check(ctx, org, "tok"), org)
+	}
+
+	require.Empty(t, stub.requests)
 }
 
 // 개인 계정으로 기억된 owner 의 사용자 프로브가 rate limit 이면 조직 프로브를 보내지 않는다.

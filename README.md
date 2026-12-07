@@ -554,8 +554,11 @@ The controller reads `X-RateLimit-Remaining`, `X-RateLimit-Reset` and `Retry-Aft
 distinguishes a primary limit from a secondary one, and requeues only after the reported
 reset instead of continuing to poll. Status moves to `Failed` with reason `RateLimited`
 (distinct from `AccessDenied`, which means the token genuinely lacks access). A probe that
-fails for a reason unrelated to the token — a network error, a timeout or a GitHub `5xx` — is
-reported as `AccessCheckFailed`, is not cached, and is retried within a minute.
+fails for a reason unrelated to the token — a network error, a timeout, a `408` or a GitHub `5xx` —
+is reported as `AccessCheckFailed` and retried after a minute. That result is cached for the
+minute and shared by every `OctoRepository` using the same owner and token, so an outage does not
+multiply probes. Other unexpected statuses (`400`, `410`, `422`, …) do not change on retry and are
+reported as `AccessDenied`.
 
 **If you still exhaust the limit**, in order of effect:
 
