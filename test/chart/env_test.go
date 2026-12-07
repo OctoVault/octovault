@@ -172,7 +172,8 @@ func TestEnv_ExtraEnvOverridesNCPSettings(t *testing.T) {
 
 func TestEnv_ExtraEnvCannotChangeNCPCredentialSource(t *testing.T) {
 
-	for _, name := range []string{"NCLOUD_ACCESS_KEY_ID", "NCLOUD_SECRET_KEY_FILE", "NCP_USE_SERVER_ROLE", "NCP_SM_ENABLED"} {
+	names := []string{"NCLOUD_ACCESS_KEY_ID", "NCLOUD_SECRET_KEY_FILE", "NCP_USE_SERVER_ROLE", "NCP_SM_ENABLED"}
+	for _, name := range names {
 
 		out, err := render(t, map[string]any{"controller": map[string]any{
 			"ncp":      ncpWithSecret(),
