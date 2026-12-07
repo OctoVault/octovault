@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"fmt"
 	"sync/atomic"
 
@@ -14,6 +15,7 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
@@ -62,6 +64,14 @@ var _ = Describe("target Server-Side Apply", func() {
 		}
 
 		return out
+	}
+
+	watchClient := func() client.WithWatch {
+		GinkgoHelper()
+		c, err := client.NewWithWatch(cfg, client.Options{Scheme: scheme.Scheme})
+		Expect(err).NotTo(HaveOccurred())
+
+		return c
 	}
 
 	BeforeEach(func() {
@@ -234,5 +244,93 @@ var _ = Describe("target Server-Side Apply", func() {
 		Expect(sec.Annotations).To(HaveKeyWithValue(AnnoOVOwnerUID, string(live.UID)))
 		Expect(sec.Labels).To(HaveKeyWithValue("keep", "me"), "labels of other field managers are no longer pruned")
 		Expect(sec.Data).To(Equal(map[string][]byte{"token": []byte("s3cr3t")}))
+	})
+
+	It("does not send a write for a target that did not change", func() {
+		setValues("rev1", "metadata:\n  type: Secret\n  labels:\n    team: alpha\nspec:\n  data:\n    - key: token\n      value: s3cr3t\n")
+		reconcileOK()
+		reconcileOK()
+
+		var writes atomic.Int32
+		rec.Client = interceptor.NewClient(watchClient(), interceptor.Funcs{
+			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				switch obj.(type) {
+				case *octovaultv1alpha1.OctoVault:
+				default:
+					writes.Add(1)
+				}
+
+				return c.Patch(ctx, obj, patch, opts...)
+			},
+		})
+		reconcileOK()
+		reconcileOK()
+		Expect(writes.Load()).To(BeZero(), "an unchanged target needs no apply request (webhooks, audit)")
+	})
+
+	DescribeTable("does not overwrite a target that changed after the ownership check", func(syncs int) {
+		setValues("rev1", "metadata:\n  type: ConfigMap\nspec:\n  data:\n    - key: foo\n      value: bar\n")
+		for range syncs {
+			reconcileOK()
+		}
+
+		// 캐시에 남은 낡은 사본: 아직 이 OctoVault 의 것이다.
+		stale := getConfigMap()
+
+		// 그사이 사용자가 지우고 자기 ConfigMap 을 같은 이름으로 만들었다.
+		Expect(k8sClient.Delete(ctx, stale.DeepCopy())).To(Succeed())
+		Expect(k8sClient.Create(ctx, &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: targetKey.Name, Namespace: targetKey.Namespace},
+			Data:       map[string]string{"mine": "yes"},
+		}, client.FieldOwner("user"))).To(Succeed())
+
+		setValues("rev2", "metadata:\n  type: ConfigMap\nspec:\n  data:\n    - key: foo\n      value: baz\n")
+		rec.Client = interceptor.NewClient(watchClient(), interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if cm, ok := obj.(*corev1.ConfigMap); ok && key == targetKey {
+
+					stale.DeepCopyInto(cm)
+					return nil
+				}
+
+				return c.Get(ctx, key, obj, opts...)
+			},
+		})
+		_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ov)})
+		Expect(apierrors.IsConflict(err)).To(BeTrue(), "the apply carries the resourceVersion the ownership was decided on: %v", err)
+
+		cm := getConfigMap()
+		Expect(cm.Data).To(Equal(map[string]string{"mine": "yes"}))
+		Expect(cm.Annotations).NotTo(HaveKey(AnnoOVOwnerUID))
+	},
+		// 1 회: 생성 직후라 Create 의 Update 소유를 옮기는 patch 가 먼저 나간다.
+		Entry("before the managedFields upgrade", 1),
+		// 2 회: 이미 Apply 소유라 apply 만 나간다.
+		Entry("on the apply", 2),
+	)
+
+	It("keeps labels of another manager that rewrote the whole target", func() {
+		setValues("rev1", "metadata:\n  type: ConfigMap\nspec:\n  data:\n    - key: foo\n      value: bar\n")
+		reconcileOK()
+
+		// Velero 복원처럼 다른 주체가 data-hash 가 붙은 대상을 통째로 다시 썼다.
+		cm := getConfigMap()
+		Expect(k8sClient.Delete(ctx, cm.DeepCopy())).To(Succeed())
+		restored := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: cm.Name, Namespace: cm.Namespace,
+				Labels:      mergeLabels(cm.Labels, map[string]string{"velero.io/restore-name": "r1"}),
+				Annotations: cm.Annotations,
+			},
+			Data: cm.Data,
+		}
+		Expect(k8sClient.Create(ctx, restored, client.FieldOwner("velero-server"))).To(Succeed())
+
+		setValues("rev2", "metadata:\n  type: ConfigMap\nspec:\n  data:\n    - key: foo\n      value: baz\n")
+		reconcileOK()
+
+		cm = getConfigMap()
+		Expect(cm.Labels).To(HaveKeyWithValue("velero.io/restore-name", "r1"), "only fields OctoVault declares are taken over")
+		Expect(cm.Data).To(Equal(map[string]string{"foo": "baz"}))
 	})
 })

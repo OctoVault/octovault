@@ -180,3 +180,42 @@ func TestOctoVault_ApplyError_NonConflictResetsConflictCount(t *testing.T) {
 	require.Error(t, err)
 	assert.NotContains(t, readyMessage(), "cannot be fulfilled", "the conflict after a non-conflict failure is the first of a new run")
 }
+
+// 대상 쓰기의 conflict 가 계속되면(다른 주체가 대상을 계속 고침) 조용한 재시도를 멈추고 ApplyFailed 로 드러낸다.
+func TestOctoVault_ApplyError_PersistentConflictBecomesApplyFailed(t *testing.T) {
+
+	ctx := context.Background()
+	const path = "values/apply-error.yaml"
+
+	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"})
+	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
+	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	require.NoError(t, err)
+
+	rec.Git = &staticFetcher{files: map[string][]byte{path: []byte("metadata:\n  type: ConfigMap\nspec:\n  data:\n    - key: k\n      value: changed\n")}, rev: "rev2"}
+	conflict := apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, "target", errors.New("modified"))
+	rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if _, ok := obj.(*octovaultv1alpha1.OctoVault); ok {
+
+				return c.Patch(ctx, obj, patch, opts...)
+			}
+
+			return conflict
+		},
+	})
+
+	for range maxSilentTargetConflicts {
+		_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.Error(t, err)
+	}
+
+	_, err = rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	require.Error(t, err)
+
+	var updated octovaultv1alpha1.OctoVault
+	require.NoError(t, cl.Get(ctx, key, &updated))
+	cond := meta.FindStatusCondition(updated.Status.Conditions, CondReady)
+	require.NotNil(t, cond)
+	assert.Equal(t, "ApplyFailed", cond.Reason)
+}

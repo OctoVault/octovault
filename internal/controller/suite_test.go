@@ -75,6 +75,12 @@ var _ = BeforeSuite(func() {
 		testEnv.BinaryAssetsDirectory = getFirstFoundEnvTestBinaryDir()
 	}
 
+	// envtest 바이너리가 없으면(make setup-envtest 전) 이 스위트의 spec 만 건너뛴다. 실패로 두면
+	// TestControllers 가 패키지 전체를 실패시켜, 바이너리가 필요 없는 단위 테스트까지 못 돌린다.
+	if testEnv.BinaryAssetsDirectory == "" && os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		Skip("envtest binaries not found: run 'make setup-envtest' or set KUBEBUILDER_ASSETS")
+	}
+
 	// cfg is defined in this file globally.
 	cfg, err = testEnv.Start()
 	Expect(err).NotTo(HaveOccurred())
@@ -87,7 +93,12 @@ var _ = BeforeSuite(func() {
 
 var _ = AfterSuite(func() {
 	By("tearing down the test environment")
-	cancel()
+	if cancel != nil {
+		cancel()
+	}
+	if testEnv == nil || cfg == nil {
+		return
+	}
 	err := testEnv.Stop()
 	Expect(err).NotTo(HaveOccurred())
 })
