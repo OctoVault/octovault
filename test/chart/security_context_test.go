@@ -35,7 +35,7 @@ func TestSecurityContext_Defaults(t *testing.T) {
 func TestSecurityContext_NullFallsBackToSameDefaults(t *testing.T) {
 
 	want := deployment(t, nil)
-	got := deployment(t, nil, "--set", "podSecurityContext=null", "--set", "securityContext=null")
+	got := deployment(t, map[string]any{"podSecurityContext": nil, "securityContext": nil})
 
 	assert.Equal(t, want.Spec.Template.Spec.SecurityContext, got.Spec.Template.Spec.SecurityContext)
 	assert.Equal(t, manager(t, want).SecurityContext, manager(t, got).SecurityContext)
@@ -43,7 +43,9 @@ func TestSecurityContext_NullFallsBackToSameDefaults(t *testing.T) {
 
 func TestSecurityContext_RemoveSingleField(t *testing.T) {
 
-	c := manager(t, deployment(t, nil, "--set", "securityContext.readOnlyRootFilesystem=null")).SecurityContext
+	c := manager(t, deployment(t, map[string]any{
+		"securityContext": map[string]any{"readOnlyRootFilesystem": nil},
+	})).SecurityContext
 
 	require.NotNil(t, c)
 	assert.Nil(t, c.ReadOnlyRootFilesystem)
@@ -66,17 +68,17 @@ func TestSecurityContext_Disabled(t *testing.T) {
 func TestSecurityContext_RejectsNonMap(t *testing.T) {
 
 	for _, tc := range []struct {
-		name string
-		args []string
-		want string
+		name   string
+		values map[string]any
+		want   string
 	}{
-		{"pod string", []string{"--set", "podSecurityContext=foo"}, "podSecurityContext must be a map"},
-		{"container list", []string{"--set-json", "securityContext=[1]"}, "securityContext must be a map"},
-		{"enabled string", []string{"--set-string", "securityContext.enabled=no"}, "securityContext.enabled must be true or false"},
+		{"pod string", map[string]any{"podSecurityContext": "foo"}, "podSecurityContext must be a map"},
+		{"container list", map[string]any{"securityContext": []any{1}}, "securityContext must be a map"},
+		{"enabled string", map[string]any{"securityContext": map[string]any{"enabled": "no"}}, "securityContext.enabled must be true or false"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 
-			out, err := render(t, nil, tc.args...)
+			out, err := render(t, tc.values)
 			require.Error(t, err, out)
 			assert.Contains(t, out, tc.want)
 		})
