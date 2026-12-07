@@ -264,13 +264,14 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 	// 하므로(ConfigMap 은 기본 캐시, Secret 은 메타데이터 캐시) 남은 대상이 없으면 API 호출이 없다.
 	// 실패해도 ResolvedType 은 실제로 적용한 종류로 기록해 상태가 사실과 어긋나지 않게 한다.
 	// 정리는 이전 상태(ResolvedType 등)를 보므로 상태를 바꾸기 전에 한다(staleSecretExpected).
-	staleErr := r.deleteStaleTarget(ctx, ov, otherOutputKind(resolvedType))
+	stale := otherTargetKind(targetKindOf(resolvedType))
+	staleErr := r.deleteStaleTarget(ctx, ov, stale)
 	ov.Status = r.syncedStatus(ov, applied)
 	if staleErr != nil {
 
 		return ctrl.Result{}, permanentFailure(ReasonStaleTargetCleanupFailed,
 			fmt.Sprintf("applied %s but failed to delete the previous %s %s/%s: %v",
-				resolvedType, otherOutputKind(resolvedType), targetNS, ov.Spec.TargetName, staleErr))
+				resolvedType, stale.name(), targetNS, ov.Spec.TargetName, staleErr))
 	}
 
 	return ctrl.Result{RequeueAfter: poll}, nil

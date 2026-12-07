@@ -7,14 +7,13 @@ import (
 	"strings"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
-	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/client-go/util/csaupgrade"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -44,61 +43,32 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 		return appliedOutput{}, permanentFailure(f.reason, f.message)
 	}
 
-	var appliedHash string
-	var targetUID types.UID
+	kind := targetKindOf(resolvedType)
+	data := make(map[string][]byte, len(doc.Spec.Data))
 	var extRefs []octovaultv1alpha1.ExternalRefStatus
-	switch resolvedType {
-	case string(octovaultv1alpha1.OutputConfigMap):
-		data := make(map[string]string, len(doc.Spec.Data))
-		for _, it := range doc.Spec.Data {
+	for _, it := range doc.Spec.Data {
 
-			k := strings.TrimSpace(it.Key)
+		k := strings.TrimSpace(it.Key)
 
-			v, f := resolveConfigMapItem(k, it)
-			if f != nil {
+		// 외부 소스 조회 실패는 poll 주기로 물러난다.
+		val, ref, f := kind.resolve(ctx, r, k, it)
+		if f != nil {
 
-				return appliedOutput{}, permanentFailure(f.reason, f.message)
-			}
-			data[k] = v
-		}
-		appliedHash = sha256OfStringMap(data)
-
-		uid, err := r.applyConfigMap(ctx, ov, targetNS, ov.Spec.TargetName, rev, appliedHash, data, doc.Metadata.Labels, doc.Metadata.Annotations)
-		if err != nil {
-
-			return appliedOutput{}, r.applyError(ov, "configmap", err)
+			return appliedOutput{}, permanentFailure(f.reason, f.message)
 		}
 
-		targetUID = uid
+		data[k] = val
+		if ref != nil {
 
-	case string(octovaultv1alpha1.OutputSecret):
-		secretData := make(map[string][]byte, len(doc.Spec.Data))
-
-		for _, it := range doc.Spec.Data {
-
-			k := strings.TrimSpace(it.Key)
-
-			val, ref, f := r.resolveSecretItem(ctx, k, it)
-			if f != nil {
-
-				return appliedOutput{}, permanentFailure(f.reason, f.message)
-			}
-
-			secretData[k] = val
-			if ref != nil {
-
-				extRefs = append(extRefs, *ref)
-			}
+			extRefs = append(extRefs, *ref)
 		}
+	}
 
-		appliedHash = sha256OfBytesMap(secretData)
-		uid, err := r.applySecret(ctx, ov, targetNS, ov.Spec.TargetName, rev, appliedHash, secretData, doc.Metadata.Labels, doc.Metadata.Annotations)
-		if err != nil {
+	appliedHash := sha256OfMap(data)
+	targetUID, err := r.applyTarget(ctx, ov, kind, targetNS, ov.Spec.TargetName, rev, appliedHash, data, doc.Metadata.Labels, doc.Metadata.Annotations)
+	if err != nil {
 
-			return appliedOutput{}, r.applyError(ov, "secret", err)
-		}
-
-		targetUID = uid
+		return appliedOutput{}, r.applyError(ov, lowerName(kind), err)
 	}
 
 	return appliedOutput{resolvedType: resolvedType, targetUID: targetUID, rev: rev, hash: appliedHash, extRefs: extRefs}, nil
@@ -166,115 +136,43 @@ func staleSecretExpected(ov *octovaultv1alpha1.OctoVault) bool {
 	return false
 }
 
-func otherOutputKind(kind string) string {
-	if kind == string(octovaultv1alpha1.OutputConfigMap) {
-
-		return string(octovaultv1alpha1.OutputSecret)
-	}
-
-	return string(octovaultv1alpha1.OutputConfigMap)
-}
-
-func (r *OctoVaultReconciler) applyConfigMap(ctx context.Context, ov *octovaultv1alpha1.OctoVault, ns, name, rev, dataHash string, data map[string]string, userLabels, userAnnotations map[string]string) (types.UID, error) {
+// applyTarget 대상을 values.yaml 대로 만든다. 없으면 만들고, 있으면 이 OctoVault 가 관리해도 되는지
+// 확인한 뒤(claimTarget) Server-Side Apply 로 쓰고, apply 로는 지울 수 없는 것을 정리한다(cleanupTarget).
+//
+// 새 대상은 Create 로 만든다. ConfigMap 조회는 캐시를 거치므로, 캐시에 아직 없는 남의 객체를 apply 로 덮으면
+// 소유 확인을 건너뛰게 된다. Create 는 그런 객체가 있으면 AlreadyExists 로 실패한다.
+func (r *OctoVaultReconciler) applyTarget(ctx context.Context, ov *octovaultv1alpha1.OctoVault, kind targetKind, ns, name, rev, dataHash string, data map[string][]byte, userLabels, userAnnotations map[string]string) (types.UID, error) {
 
 	labels := mergeLabels(buildSysLabels(ov, rev), userLabels)
 	annotations := mergeAnnotations(buildSysAnnotations(ov, dataHash), userAnnotations)
 
-	var cm corev1.ConfigMap
-	err := r.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, &cm)
+	existing := kind.newObject()
+	err := r.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, existing)
 	if apierrors.IsNotFound(err) {
 
-		cm = corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: annotations, Name: name, Namespace: ns},
-			Data:       data,
-		}
+		obj := kind.build(metav1.ObjectMeta{Labels: labels, Annotations: annotations, Name: name, Namespace: ns}, data)
+		err = r.Create(ctx, obj, client.FieldOwner(FieldOwner))
 
-		err = r.Create(ctx, &cm, client.FieldOwner(FieldOwner))
-
-		return cm.UID, err
+		return obj.GetUID(), err
 	} else if err != nil {
 
 		return "", err
 	}
 
-	if !r.claimTarget(ctx, &cm.ObjectMeta, ov) {
+	if !r.claimTarget(ctx, existing, ov) {
 
-		return "", fmt.Errorf("configmap %s/%s: %w", ns, name, errTargetNotOwned)
+		return "", fmt.Errorf("%s %s/%s: %w", lowerName(kind), ns, name, errTargetNotOwned)
 	}
 
-	ac := corev1ac.ConfigMap(name, ns).WithLabels(labels).WithAnnotations(annotations)
-	if len(data) > 0 {
-
-		ac.WithData(data)
-	}
-
-	var applied corev1.ConfigMap
-	if err := r.applyTarget(ctx, &cm, ac, &applied); err != nil {
+	applied := kind.newObject()
+	if err := r.serverSideApply(ctx, existing, kind.applyConfiguration(name, ns, labels, annotations, data, existing), applied); err != nil {
 
 		return "", err
 	}
 
-	// values.yaml 은 binaryData 를 만들지 않으므로, 손으로 넣은 binaryData 도 지운다(watch 가 반응하는 변경을
-	// 실제로 되돌리지 않으면 이벤트마다 reconcile 만 돈다).
-	return applied.UID, r.cleanupTarget(ctx, &applied, ov, func() bool {
+	return applied.GetUID(), r.cleanupTarget(ctx, applied, ov, func() bool {
 
-		changed := dropUndeclaredKeys(applied.Data, data) || len(applied.BinaryData) > 0
-		applied.BinaryData = nil
-
-		return changed
-	})
-}
-
-func (r *OctoVaultReconciler) applySecret(ctx context.Context, ov *octovaultv1alpha1.OctoVault, ns, name, rev, dataHash string, data map[string][]byte, userLabels, userAnnotations map[string]string) (types.UID, error) {
-
-	labels := mergeLabels(buildSysLabels(ov, rev), userLabels)
-	annotations := mergeAnnotations(buildSysAnnotations(ov, dataHash), userAnnotations)
-
-	var sec corev1.Secret
-	err := r.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, &sec)
-	if apierrors.IsNotFound(err) {
-
-		sec = corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: annotations, Name: name, Namespace: ns},
-			Data:       data,
-			Type:       corev1.SecretTypeOpaque,
-		}
-
-		err = r.Create(ctx, &sec, client.FieldOwner(FieldOwner))
-
-		return sec.UID, err
-	} else if err != nil {
-
-		return "", err
-	}
-
-	if !r.claimTarget(ctx, &sec.ObjectMeta, ov) {
-
-		return "", fmt.Errorf("secret %s/%s: %w", ns, name, errTargetNotOwned)
-	}
-
-	// type 은 바꿀 수 없는 필드다. 이어받은 Secret 의 type 을 그대로 선언해, 소유는 하되 바꾸지 않는다.
-	secretType := sec.Type
-	if secretType == "" {
-
-		secretType = corev1.SecretTypeOpaque
-	}
-
-	ac := corev1ac.Secret(name, ns).WithLabels(labels).WithAnnotations(annotations).WithType(secretType)
-	if len(data) > 0 {
-
-		ac.WithData(data)
-	}
-
-	var applied corev1.Secret
-	if err := r.applyTarget(ctx, &sec, ac, &applied); err != nil {
-
-		return "", err
-	}
-
-	return applied.UID, r.cleanupTarget(ctx, &applied, ov, func() bool {
-
-		return dropUndeclaredKeys(applied.Data, data)
+		return kind.dropUndeclared(applied, data)
 	})
 }
 
@@ -288,12 +186,12 @@ const FieldOwner = "octovault"
 // dataHashField 이전 버전의 field manager 를 찾는 표식. data-hash 어노테이션은 OctoVault 만 쓴다.
 var dataHashField = fieldpath.NewSet(fieldpath.MakePathOrDie("metadata", "annotations", AnnoDataHash))
 
-// applyTarget desired(apply configuration)를 Server-Side Apply 로 쓰고, 결과를 out 에 담는다. existing 은 방금
+// serverSideApply desired(apply configuration)를 Server-Side Apply 로 쓰고, 결과를 out 에 담는다. existing 은 방금
 // 읽은 대상이다.
 //
 // 다른 field manager 와 겹치는 필드는 강제로 가져온다(ForceOwnership). 소유 판단은 호출자가 claimTarget 으로
 // 먼저 했다. apply 는 resourceVersion 을 보내지 않으므로 그사이 대상이 바뀌어도 conflict 가 나지 않는다.
-func (r *OctoVaultReconciler) applyTarget(ctx context.Context, existing client.Object, desired any, out client.Object) error {
+func (r *OctoVaultReconciler) serverSideApply(ctx context.Context, existing client.Object, desired any, out client.Object) error {
 	if err := r.upgradeManagedFields(ctx, existing); err != nil {
 
 		return err
@@ -378,57 +276,36 @@ func (r *OctoVaultReconciler) cleanupTarget(ctx context.Context, obj client.Obje
 	return r.Patch(ctx, obj, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(FieldOwner))
 }
 
-// dropUndeclaredKeys have 에서 want 에 없는 키를 지운다. 지웠으면 true.
-func dropUndeclaredKeys[V any](have, want map[string]V) bool {
-
-	changed := false
-	for k := range have {
-		if _, ok := want[k]; !ok {
-
-			delete(have, k)
-			changed = true
-		}
-	}
-
-	return changed
-}
-
 // deleteStaleTarget 이전 종류(kind)의 대상을 지운다. 이 OctoVault 가 소유한 것만 지운다.
-func (r *OctoVaultReconciler) deleteStaleTarget(ctx context.Context, ov *octovaultv1alpha1.OctoVault, kind string) error {
+func (r *OctoVaultReconciler) deleteStaleTarget(ctx context.Context, ov *octovaultv1alpha1.OctoVault, kind targetKind) error {
 
 	key := types.NamespacedName{Namespace: ov.Namespace, Name: ov.Spec.TargetName}
 
-	var obj client.Object
-	switch kind {
-	case string(octovaultv1alpha1.OutputConfigMap):
-		obj = &corev1.ConfigMap{}
-	case string(octovaultv1alpha1.OutputSecret):
-		// Secret 조회는 캐시를 거치지 않으므로, 평소에는 매 poll 마다 API 를 부르지 않도록 메타데이터
-		// 캐시로 먼저 존재와 소유를 확인한다. 지우는 데에는 이름과 UID 만 있으면 된다.
-		// 다만 이 캐시는 managed-by 라벨로 범위가 좁혀져 있어, 라벨이 바뀐 Secret 은 보이지 않는다.
-		// 남은 Secret 이 있을 법한 때(방금 Secret 에서 바뀌었거나 지난 정리가 실패했을 때)는 API 를 본다.
-		if r.TargetSecrets != nil && !staleSecretExpected(ov) {
+	// 대상을 캐시 없이 읽는 종류(Secret)는, 평소에는 매 poll 마다 API 를 부르지 않도록 메타데이터 캐시로 먼저
+	// 존재와 소유를 확인한다. 지우는 데에는 이름과 UID 만 있으면 된다.
+	// 다만 이 캐시는 managed-by 라벨로 범위가 좁혀져 있어, 라벨이 바뀐 Secret 은 보이지 않는다.
+	// 남은 Secret 이 있을 법한 때(방금 Secret 에서 바뀌었거나 지난 정리가 실패했을 때)는 API 를 본다.
+	if metadata := kind.metadataCache(r); metadata != nil && !staleSecretExpected(ov) {
 
-			secretMeta := &metav1.PartialObjectMetadata{}
-			secretMeta.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
-			if err := r.TargetSecrets.Get(ctx, key, secretMeta); err != nil {
+		m := newMetadata(kind)
+		if err := metadata.Get(ctx, key, m); err != nil {
 
-				return client.IgnoreNotFound(err)
-			}
-
-			if !ownedBy(secretMeta, ov) {
-
-				return nil
-			}
-
-			return r.deleteWithUID(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}}, secretMeta.UID)
+			return client.IgnoreNotFound(err)
 		}
 
-		obj = &corev1.Secret{}
-	default:
-		return nil
+		if !ownedBy(m, ov) {
+
+			return nil
+		}
+
+		obj := kind.newObject()
+		obj.SetName(key.Name)
+		obj.SetNamespace(key.Namespace)
+
+		return r.deleteWithUID(ctx, obj, m.UID)
 	}
 
+	obj := kind.newObject()
 	if err := r.Get(ctx, key, obj); err != nil {
 
 		return client.IgnoreNotFound(err)
@@ -485,43 +362,31 @@ func (r *OctoVaultReconciler) orphanTargets(ctx context.Context, ov *octovaultv1
 	owned := client.MatchingLabels{LabelOVOwnerNS: ov.Namespace, LabelOVOwnerName: labelSafe(ov.Name)}
 	current := types.NamespacedName{Namespace: targetNS, Name: ov.Spec.TargetName}
 
-	var cms corev1.ConfigMapList
-	recordErr(r.List(ctx, &cms, client.InNamespace(targetNS), owned))
-	seenCM := map[string]bool{}
-	for i := range cms.Items {
+	for _, kind := range targetKinds {
 
-		seenCM[cms.Items[i].Name] = true
-		release(&cms.Items[i])
-	}
+		list := kind.newList()
+		recordErr(r.List(ctx, list, client.InNamespace(targetNS), owned))
 
-	if !seenCM[current.Name] {
-
-		var cm corev1.ConfigMap
-		err := r.Get(ctx, current, &cm)
+		items, err := meta.ExtractList(list)
 		recordErr(err)
-		if err == nil {
 
-			release(&cm)
+		seen := map[string]bool{}
+		for _, item := range items {
+
+			obj := item.(client.Object)
+			seen[obj.GetName()] = true
+			release(obj)
 		}
-	}
 
-	var secs corev1.SecretList
-	recordErr(r.List(ctx, &secs, client.InNamespace(targetNS), owned))
-	seenSec := map[string]bool{}
-	for i := range secs.Items {
+		if !seen[current.Name] {
 
-		seenSec[secs.Items[i].Name] = true
-		release(&secs.Items[i])
-	}
+			obj := kind.newObject()
+			err := r.Get(ctx, current, obj)
+			recordErr(err)
+			if err == nil {
 
-	if !seenSec[current.Name] {
-
-		var sec corev1.Secret
-		err := r.Get(ctx, current, &sec)
-		recordErr(err)
-		if err == nil {
-
-			release(&sec)
+				release(obj)
+			}
 		}
 	}
 

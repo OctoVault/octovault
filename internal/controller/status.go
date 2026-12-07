@@ -82,21 +82,34 @@ func fail(prev octovaultv1alpha1.OctoVaultStatus, generation int64, reason, msg 
 	return next
 }
 
+// statusEqualOV 기록할 만큼 바뀌었는지 본다. LastSyncedTime 은 동기화마다 바뀌므로 보지 않는다.
 func statusEqualOV(a, b octovaultv1alpha1.OctoVaultStatus) bool {
-	if a.ObservedGeneration != b.ObservedGeneration || a.Phase != b.Phase || a.Message != b.Message || a.ObservedRevision != b.ObservedRevision || a.ObservedRef != b.ObservedRef || a.AppliedDataHash != b.AppliedDataHash || a.ResolvedType != b.ResolvedType || a.TargetUID != b.TargetUID {
+
+	return sameStatus(a, b, func(s *octovaultv1alpha1.OctoVaultStatus) *[]metav1.Condition {
+
+		s.LastSyncedTime = nil
+		return &s.Conditions
+	})
+}
+
+// sameStatus 두 status 가 기록할 만큼 다른지 본다. normalize 는 비교에서 뺄 필드(시각)를 지우고 conditions 를
+// 돌려준다. Ready condition 은 readyConditionEqual 로(LastTransitionTime 제외) 비교하고, 나머지 필드는
+// equality.Semantic 으로 비교한다.
+//
+// Semantic 은 nil 과 빈 슬라이스/맵을 같게 본다. reflect.DeepEqual 로 비교하면 외부 시크릿의 VersionStages 가
+// nil 로 돌아오는지 [] 로 돌아오는지에 따라 매번 바뀐 것으로 보고 쓰기와 이벤트를 반복할 수 있다. 외부 시크릿이
+// 회전돼 값은 같고 버전만 바뀐 경우는 ExternalRefs 가 달라지므로 기록된다.
+func sameStatus[S any](a, b S, normalize func(*S) *[]metav1.Condition) bool {
+
+	ac, bc := normalize(&a), normalize(&b)
+	if !readyConditionEqual(*ac, *bc) {
 
 		return false
 	}
 
-	// 외부 시크릿이 회전돼 값은 같고 버전만 바뀐 경우도 상태에 남아야 한다.
-	// Semantic 은 nil 과 빈 슬라이스를 같게 본다. reflect.DeepEqual 로 비교하면 VersionStages 가
-	// nil 로 돌아오는지 [] 로 돌아오는지에 따라 매번 바뀐 것으로 보고 쓰기와 이벤트를 반복할 수 있다.
-	if !equality.Semantic.DeepEqual(a.ExternalRefs, b.ExternalRefs) {
+	*ac, *bc = nil, nil
 
-		return false
-	}
-
-	return readyConditionEqual(a.Conditions, b.Conditions)
+	return equality.Semantic.DeepEqual(a, b)
 }
 
 func summarizeExtRefs(refs []octovaultv1alpha1.ExternalRefStatus) string {

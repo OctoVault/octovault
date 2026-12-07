@@ -7,6 +7,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -73,7 +74,7 @@ func ownedBy(obj metav1.Object, ov *octovaultv1alpha1.OctoVault) bool {
 // controller ownerReference 가 이를 막았다. 막지 않으면 같은 targetName 을 쓰는 두 OctoVault 사이에서
 // (GitOps 가 adopt 를 계속 다시 붙이면) 소유권과 데이터가 번갈아 바뀐다. 그 OctoVault 를 확인할 수 없으면
 // (목록 조회 실패) 안전하게 가져오지 않는다.
-func (r *OctoVaultReconciler) claimTarget(ctx context.Context, obj *metav1.ObjectMeta, ov *octovaultv1alpha1.OctoVault) bool {
+func (r *OctoVaultReconciler) claimTarget(ctx context.Context, obj metav1.Object, ov *octovaultv1alpha1.OctoVault) bool {
 	if ownedBy(obj, ov) {
 
 		return true
@@ -266,31 +267,35 @@ func (r *OctoVaultReconciler) migrateLegacyOwnerRefs(ctx context.Context, ov *oc
 		}
 	}
 
-	var cms corev1.ConfigMapList
-	if err := r.List(ctx, &cms, client.InNamespace(ov.Namespace), owned); err != nil {
+	// 후보는 메타데이터로 고르고(Secret 은 가능하면 메타데이터 캐시로), 옮길 것만 전체 객체로 읽는다.
+	for _, kind := range targetKinds {
 
-		logger.Error(err, "failed to list targets for ownerReference migration")
-		return
-	}
+		candidates, err := r.ownedTargetMetadata(ctx, kind, ov.Namespace, owned)
+		if err != nil {
 
-	for i := range cms.Items {
-		migrate(&cms.Items[i])
-	}
-
-	// Secret 은 캐시를 거치지 않으므로 가능하면 메타데이터 캐시로 후보만 고른 뒤, 옮길 것만 읽는다.
-	for _, name := range r.legacyOwnedSecretNames(ctx, ov, owned, &failed) {
-
-		var sec corev1.Secret
-		if err := r.Get(ctx, types.NamespacedName{Namespace: ov.Namespace, Name: name}, &sec); err != nil {
-			if client.IgnoreNotFound(err) != nil {
-
-				failed = true
-			}
-
+			logger.Error(err, "failed to list targets for ownerReference migration", "kind", kind.name())
+			failed = true
 			continue
 		}
 
-		migrate(&sec)
+		for _, m := range candidates {
+			if !hasOwnerRef(m, ov.UID) {
+
+				continue
+			}
+
+			obj := kind.newObject()
+			if err := r.Get(ctx, types.NamespacedName{Namespace: ov.Namespace, Name: m.GetName()}, obj); err != nil {
+				if client.IgnoreNotFound(err) != nil {
+
+					failed = true
+				}
+
+				continue
+			}
+
+			migrate(obj)
+		}
 	}
 
 	if !failed {
@@ -299,27 +304,17 @@ func (r *OctoVaultReconciler) migrateLegacyOwnerRefs(ctx context.Context, ov *oc
 	}
 }
 
-// legacyOwnedSecretNames 이 OctoVault 의 ownerReference 가 남은 대상 Secret 이름.
-func (r *OctoVaultReconciler) legacyOwnedSecretNames(ctx context.Context, ov *octovaultv1alpha1.OctoVault, owned client.MatchingLabels, failed *bool) []string {
+// ownedTargetMetadata ns 에서 owned 라벨이 붙은 kind 대상들의 메타데이터. 메타데이터 캐시가 있는 종류는 그
+// 캐시에서, 없으면 r.Client(ConfigMap 은 기본 캐시, Secret 은 API 서버)에서 읽는다.
+func (r *OctoVaultReconciler) ownedTargetMetadata(ctx context.Context, kind targetKind, ns string, owned client.MatchingLabels) ([]metav1.Object, error) {
 
-	var names []string
-	collect := func(objs []metav1.Object) {
-		for _, o := range objs {
-			if hasOwnerRef(o, ov.UID) {
+	if metadata := kind.metadataCache(r); metadata != nil {
 
-				names = append(names, o.GetName())
-			}
-		}
-	}
+		list := &metav1.PartialObjectMetadataList{}
+		list.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind(kind.name() + "List"))
+		if err := metadata.List(ctx, list, client.InNamespace(ns), owned); err != nil {
 
-	if r.TargetSecrets != nil {
-
-		var list metav1.PartialObjectMetadataList
-		list.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("SecretList"))
-		if err := r.TargetSecrets.List(ctx, &list, client.InNamespace(ov.Namespace), owned); err != nil {
-
-			*failed = true
-			return nil
+			return nil, err
 		}
 
 		objs := make([]metav1.Object, 0, len(list.Items))
@@ -327,26 +322,27 @@ func (r *OctoVaultReconciler) legacyOwnedSecretNames(ctx context.Context, ov *oc
 			objs = append(objs, &list.Items[i])
 		}
 
-		collect(objs)
-
-		return names
+		return objs, nil
 	}
 
-	var list corev1.SecretList
-	if err := r.List(ctx, &list, client.InNamespace(ov.Namespace), owned); err != nil {
+	list := kind.newList()
+	if err := r.List(ctx, list, client.InNamespace(ns), owned); err != nil {
 
-		*failed = true
-		return nil
+		return nil, err
 	}
 
-	objs := make([]metav1.Object, 0, len(list.Items))
-	for i := range list.Items {
-		objs = append(objs, &list.Items[i])
+	items, err := meta.ExtractList(list)
+	if err != nil {
+
+		return nil, err
 	}
 
-	collect(objs)
+	objs := make([]metav1.Object, 0, len(items))
+	for _, item := range items {
+		objs = append(objs, item.(metav1.Object))
+	}
 
-	return names
+	return objs, nil
 }
 
 func hasOwnerRef(obj metav1.Object, uid types.UID) bool {

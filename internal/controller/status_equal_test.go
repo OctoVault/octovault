@@ -2,8 +2,11 @@ package controller
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 )
@@ -26,4 +29,35 @@ func TestSortedCopy(t *testing.T) {
 	assert.Equal(t, []string{"AWSCURRENT", "AWSPREVIOUS"}, sortedCopy(in))
 	assert.Equal(t, []string{"AWSPREVIOUS", "AWSCURRENT"}, in, "the input is not modified")
 	assert.Nil(t, sortedCopy(nil))
+}
+
+// 시각(LastSyncedTime, LastCheckedTime, LastTransitionTime)만 다르면 같은 상태다. 그 밖의 필드가 다르면 다르다.
+func TestStatusEqual_IgnoresOnlyTimestamps(t *testing.T) {
+
+	now, later := metav1.Now(), metav1.NewTime(time.Now().Add(time.Hour))
+	ready := func(at metav1.Time) []metav1.Condition {
+		return []metav1.Condition{{Type: CondReady, Status: metav1.ConditionTrue, Reason: "Synced", Message: "ok", LastTransitionTime: at}}
+	}
+
+	ov := octovaultv1alpha1.OctoVaultStatus{Phase: "Synced", ObservedRevision: "r1", LastSyncedTime: &now, Conditions: ready(now)}
+	ovLater := ov
+	ovLater.LastSyncedTime = &later
+	ovLater.Conditions = ready(later)
+	assert.True(t, statusEqualOV(ov, ovLater))
+
+	changed := ov
+	changed.AppliedDataHash = "h2"
+	assert.False(t, statusEqualOV(ov, changed))
+
+	repo := octovaultv1alpha1.OctoRepositoryStatus{Phase: "Synced", SyncedSecretName: "s", LastCheckedTime: &now, Conditions: ready(now)}
+	repoLater := repo
+	repoLater.LastCheckedTime = &later
+	repoLater.Conditions = ready(later)
+	assert.True(t, statusEqual(repo, repoLater))
+
+	repoChanged := repo
+	repoChanged.SyncedSecretName = "other"
+	assert.False(t, statusEqual(repo, repoChanged))
+
+	assert.Equal(t, &now, ov.LastSyncedTime, "the inputs are not modified")
 }
