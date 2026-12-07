@@ -313,12 +313,12 @@ func TestGetSecret_ErrorClassification(t *testing.T) {
 	}{
 		{"gateway auth", 401, "200", "authentication failed", false},
 		{"gateway no route", 404, "300", "no such API path", false},
-		{"service not found", 404, "501001", "KMS key isolation type", false},
+		{"service not found", 404, "501001", "region-isolated KMS key", false},
 		{"service permission is not reported as auth failure", 401, "501000", "View/getSecretValue", false},
 		{"gateway permission is not reported as auth failure", 401, "210", "View/getSecretValue", false},
 		{"redirect", 302, "", "redirects are not followed", false},
 		{"service forbidden", 403, "501006", "View/getSecretValue", false},
-		{"bad request", 400, "", "does not match the endpoint", false},
+		{"bad request", 400, "", "one possible cause: the secret is encrypted with a global KMS key", false},
 		{"secret scheduled for deletion", 400, "501007", "scheduled for deletion", false},
 		{"throttled", 429, "", "temporary", true},
 		{"server error", 503, "", "temporary", true},
@@ -453,7 +453,7 @@ func TestNew_RejectsUnsafeEndpoints(t *testing.T) {
 		require.Error(t, err, ep)
 	}
 
-	p, err := New(DefaultEndpoint+"/", keys)
+	p, err := New(Endpoint+"/", keys)
 	require.NoError(t, err)
 	require.Equal(t, "/secretmanager", p.endpoint.Path)
 }

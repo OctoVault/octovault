@@ -64,16 +64,13 @@ controller:
     AWS_CACHE_MAX_ENTRIES: "1024" # per provider; raise if octovault_external_cache_evictions_total keeps growing
 
   # NCP (Naver Cloud Platform) Secret Manager. Off unless enabled; when off nothing is sent to NCP.
-  # When enabled with an invalid configuration (unknown endpoint, no credentials) the controller does not start.
+  # Only the Korea endpoint (https://ocapi-kr.ncloud.com/secretmanager) is supported and it is not configurable.
+  # When enabled with an invalid configuration (e.g. no credentials) the controller does not start.
   # See README "NCP Secret Manager".
   ncp:
     enabled: false
-    # Endpoint used by items without ncpEndpoint: kr | kr-global. URLs are not accepted.
-    endpoint: kr
-    # Other endpoints items may pick with ncpEndpoint, e.g. [kr-global]. The default endpoint is always allowed.
-    allowedEndpoints: []
     ttl: "1m"
-    cacheMaxEntries: 1024    # per endpoint
+    cacheMaxEntries: 1024
     # Pick exactly one credential source (static keys, Pod Identity, or Server Role). Flags must be true or false.
     # While enabled, do not also set NCP_*/NCLOUD_* in extraEnv or use the volume name ncp-keys: rendering fails.
     credentials:

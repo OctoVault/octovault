@@ -186,10 +186,6 @@ type valuesItem struct {
 
 	// Stage NcpSecretManager 의 스테이지(active | previous | pending). 생략하면 active.
 	Stage string `yaml:"stage,omitempty"`
-
-	// NcpEndpoint NcpSecretManager 의 엔드포인트 이름(kr | kr-global). 생략하면 컨트롤러의 기본값.
-	// URL 은 받지 않는다(ncpsm 의 endpointURLs 참고).
-	NcpEndpoint string `yaml:"ncpEndpoint,omitempty"`
 }
 
 // errTargetNotOwned 같은 이름의 ConfigMap/Secret 이 이미 있지만 이 OctoVault 가 소유하지 않은 경우.
@@ -212,7 +208,7 @@ type AwsSecretsProvider interface {
 }
 
 type NcpSecretsProvider interface {
-	GetSecret(ctx context.Context, ref ncpsm.SecretRef) (value []byte, meta ncpsm.Meta, err error)
+	GetSecret(ctx context.Context, secret, stage string) (value []byte, meta ncpsm.Meta, err error)
 	ExtractJSONKey(value []byte, jsonKey string) ([]byte, error)
 }
 

@@ -122,11 +122,12 @@ func hint(status int, code string) string {
 	case code == serviceOperationNotSupported:
 		return "not supported in the secret's current state; a secret scheduled for deletion cannot be read (likely also a disabled one)"
 	case code == serviceNotFound:
-		return "secret not found at this endpoint; a secret is only visible at the endpoint that matches its KMS key isolation type"
+		return "secret not found; only secrets encrypted with a region-isolated KMS key are supported (a global-key secret is not visible here)"
 	case code == gatewayNotFound:
-		return "the endpoint has no such API path; check the configured endpoint"
+		return "the endpoint has no such API path (an NCP API change or a controller bug)"
+	// 400 은 원인이 여럿이라(문서상: 키 격리 유형이 엔드포인트와 맞지 않음, 잘못된 stage 등) 하나로 단정하지 않는다.
 	case status == http.StatusBadRequest:
-		return "bad request; a secret whose KMS key isolation type does not match the endpoint returns 400"
+		return "bad request; NCP rejected the request (one possible cause: the secret is encrypted with a global KMS key, which is not supported)"
 	case status == http.StatusTooManyRequests || status >= 500:
 		return "temporary error; will retry on the next poll"
 	case status >= 300 && status < 400:

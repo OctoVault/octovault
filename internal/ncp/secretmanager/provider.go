@@ -32,8 +32,11 @@ import (
 )
 
 const (
-	// DefaultEndpoint 한국 리전, KMS 리전 격리 키. 새 시크릿은 격리 키로만 만들어진다.
-	DefaultEndpoint = "https://ocapi-kr.ncloud.com/secretmanager"
+	// Endpoint 지원하는 유일한 엔드포인트: 한국 리전, KMS 리전 격리 키(새 시크릿은 격리 키로만 만들어진다).
+	// 글로벌 키로 만든 예전 시크릿(secretmanager.apigw.ntruss.com)과 다른 리전은 지원하지 않는다.
+	// values.yaml 에서 엔드포인트를 고르게 하지 않는다. 서명에 호스트가 들어가지 않아서, 다른 호스트로 보낸
+	// 서명 요청을 5분 안에 NCP 로 재전송하면 시크릿을 꺼낼 수 있기 때문이다.
+	Endpoint = "https://ocapi-kr.ncloud.com/secretmanager"
 
 	// StageActive, StagePrevious, StagePending 시크릿 체인의 스테이지.
 	StageActive   = "active"
@@ -174,7 +177,7 @@ type secretEntry struct {
 	version string
 }
 
-// New endpoint 는 https URL 이어야 한다(예: DefaultEndpoint). 경로 접두사(/secretmanager)도 서명에 들어간다.
+// New endpoint 는 https URL 이어야 한다(운영에서는 Endpoint, 테스트에서는 가짜 서버). 경로 접두사(/secretmanager)도 서명에 들어간다.
 func New(endpoint string, keys KeySource, opts ...Option) (*Provider, error) {
 
 	u, err := parseEndpoint(endpoint)
@@ -348,7 +351,7 @@ func (p *Provider) secretID(ctx context.Context, s string) (listedSecret, error)
 	listed, ok := names[s]
 	switch {
 	case !ok:
-		return listedSecret{}, fmt.Errorf("ncp sm: no secret named %q at this endpoint (names are case-sensitive; a secret is only visible at the endpoint that matches its KMS key isolation type)", s)
+		return listedSecret{}, fmt.Errorf("ncp sm: no secret named %q (names are case-sensitive; secrets encrypted with a global KMS key are not supported)", s)
 	case listed.id == "":
 		return listedSecret{}, fmt.Errorf("ncp sm: more than one secret is named %q; use the secret id", s)
 	}

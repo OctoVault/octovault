@@ -198,8 +198,8 @@ spec:
 ```
 - If `metadata.type` is `ConfigMap`, values become `.data[string]`.
 - Only `Text` (default) type is supported. An item with any other `type` (an external secret source) fails the
-  sync with `UnsupportedDataType`, because a `ConfigMap` is not meant to hold secrets. The NCP-only fields
-  `stage` and `ncpEndpoint` fail it with `InvalidData`.
+  sync with `UnsupportedDataType`, because a `ConfigMap` is not meant to hold secrets. The NCP-only field
+  `stage` fails it with `InvalidData`.
 - **OctoVault owns the labels and annotations of the resource it creates.** System keys are always preserved even if they are not declared in `values.yaml`. For user/third-party `metadata.labels` and `metadata.annotations`, only keys declared in `values.yaml` are retained; any undeclared keys are removed on every reconcile. Keys in the `octovault.it` domain (`octovault.it/...`, `*.octovault.it/...`) are reserved for the controller and are ignored if set in `values.yaml`.
 
 #### Secret
@@ -232,12 +232,11 @@ spec:
       name: "db-pass"               # secret name (3-15 chars) or secret ID (64 hex chars)
       jsonKey: "password"           # optional; NCP values are flat JSON key-value pairs
       stage: active                 # optional: active (default) | previous | pending
-      ncpEndpoint: kr               # optional: kr | kr-global; default is the controller's NCP_SM_ENDPOINT
 ```
 
 - If `metadata.type` is `Secret`, values become `.data[bytes]` (`Opaque`).
 - Only Secret types `Text` (default), `AwsSecretManager`, `AwsParameterStore`, and `NcpSecretManager` are supported.
-- `stage` and `ncpEndpoint` are only accepted on `NcpSecretManager` items; on any other type they fail the sync
+- `stage` is only accepted on `NcpSecretManager` items; on any other type it fails the sync
   with `InvalidData`. A value of only spaces counts as not set.
 
 > Notes
@@ -340,7 +339,7 @@ Breaking changes to check before upgrading:
   points at a number, it is copied exactly as written; when it points at an object or array, that value is
   re-encoded as compact JSON (whitespace dropped, object keys sorted) with its numbers left as written. The
   resulting Secret value can change on the first sync after upgrading.
-- **`stage` (and `ncpEndpoint`) on non-NCP items now fail the sync.** `values.yaml` is parsed leniently, so a
+- **`stage` on non-NCP items now fails the sync.** `values.yaml` is parsed leniently, so a
   `stage:` on a `Text`, `AwsSecretManager` or `AwsParameterStore` item used to be ignored silently. Those items
   now fail with `InvalidData` ("stage is only supported for NcpSecretManager"): someone who wrote
   `stage: previous` on an AWS item expects the previous value and would otherwise get the current one. Remove the
@@ -421,10 +420,8 @@ kubectl apply -f config/crd/bases/      # CRDs
 | `AWS_PS_TTL`             | AWS Parameter Store cache TTL (Go duration)                   | `1m`                     |
 | `AWS_CACHE_MAX_ENTRIES`  | Entries per AWS lookup cache (one per provider). Each distinct secret/parameter is one entry; Parameter Store counts each `withDecryption` setting separately. Raise it if `octovault_external_cache_evictions_total` keeps growing. Capped at 100000; an invalid value is logged and the default is used. | `1024` |
 | `NCP_SM_ENABLED`         | Enable NCP Secret Manager. When off, nothing is sent to NCP and the other `NCP_*` settings are not read. When on, an invalid NCP configuration stops the controller at startup. A value that is not a boolean is an error, not "off". | `false` |
-| `NCP_SM_ENDPOINT`        | Endpoint **name** for items without `ncpEndpoint`: `kr` or `kr-global`. URLs are not accepted. | `kr` |
-| `NCP_SM_ALLOWED_ENDPOINTS` | Other endpoint names items may pick with `ncpEndpoint` (comma-separated). The default endpoint is always allowed. | *(none)* |
 | `NCP_SM_TTL`             | NCP cache TTL (Go duration), for values and for the name → ID map. | `1m` |
-| `NCP_CACHE_MAX_ENTRIES`  | Entries per NCP value cache. There is **one cache per allowed endpoint**, like one per provider for AWS. Same cap and fallback as `AWS_CACHE_MAX_ENTRIES`. | `1024` |
+| `NCP_CACHE_MAX_ENTRIES`  | Entries in the NCP value cache. Same cap and fallback as `AWS_CACHE_MAX_ENTRIES`. | `1024` |
 | `NCLOUD_ACCESS_KEY_ID` / `NCLOUD_SECRET_KEY` | NCP static keys from environment variables. | *(none)* |
 | `NCLOUD_ACCESS_KEY_ID_FILE` / `NCLOUD_SECRET_KEY_FILE` | NCP static keys from files (a mounted `Secret`); re-read when the files change. Setting both these and the variables above is an error. | *(none)* |
 | `NCP_USE_SERVER_ROLE`    | Use the VPC server's Server Role when no other NCP credential source is set. | `false` |
@@ -442,8 +439,6 @@ It is off by default.
 controller:
   ncp:
     enabled: true
-    endpoint: kr                   # kr | kr-global
-    allowedEndpoints: []           # e.g. [kr-global] to let items pick it with ncpEndpoint
     credentials:
       existingSecret: octovault-ncp-keys   # keys: accessKey, secretKey
 ```
@@ -454,7 +449,7 @@ kubectl -n octovault-system create secret generic octovault-ncp-keys \
 ```
 
 The chart checks what the controller would reject at startup and fails to render instead: the flags must be
-`true` or `false`, the endpoint names must be known, NCP settings must not also come from `controller.extraEnv`
+`true` or `false`, NCP settings must not also come from `controller.extraEnv`
 (`NCP_*`, `NCLOUD_*`) or reuse the volume name `ncp-keys`, and there must be **exactly one** credential source:
 
 | Source | Chart value | Notes |
@@ -466,21 +461,12 @@ The chart checks what the controller would reject at startup and fails to render
 The controller uses the first configured source in that order and never falls back to the next one when a
 source fails, so it cannot switch credentials silently.
 
-### Endpoints
+### Endpoint
 
-A secret is only visible at the endpoint that matches its KMS key isolation type.
-
-| Name | URL | Secrets | Verified |
-|---|---|---|---|
-| `kr` | `https://ocapi-kr.ncloud.com/secretmanager` | Korea, region-isolated key (default for new secrets) | yes |
-| `kr-global` | `https://secretmanager.apigw.ntruss.com` | Korea, global key | signature and list API only (no global-key secret to read) |
-
-Only Korea-region endpoints are supported.
-
-`values.yaml` can only pick one of these names, never a URL. The request signature does not cover the host, so
-a signed request sent to another host could be replayed to NCP within 5 minutes to read the secret. An item that
-picks an endpoint not in `NCP_SM_ALLOWED_ENDPOINTS` fails with `NcpEndpointNotAllowed`; an unknown name fails
-with `InvalidData` before any request is sent.
+Only `https://ocapi-kr.ncloud.com/secretmanager` (Korea region, region-isolated KMS key, the default for new
+secrets) is supported. Secrets encrypted with a global KMS key and other regions are not. The endpoint cannot be
+configured, and `values.yaml` never takes a URL: the request signature does not cover the host, so a signed
+request sent to another host could be replayed to NCP within 5 minutes to read the secret.
 
 ### Names and IDs
 
@@ -512,10 +498,9 @@ If the old key is deleted before the controller picks up the new one, NCP items 
 | Reason | Meaning |
 |---|---|
 | `NcpNotConfigured` | The controller runs without NCP (`NCP_SM_ENABLED` is not `true`). |
-| `NcpEndpointNotAllowed` | The item's `ncpEndpoint` is not in `NCP_SM_ALLOWED_ENDPOINTS`. |
-| `NcpSecretFetchFailed` | NCP returned an error, or the name was not found. The message carries the NCP error code and a hint (permission, endpoint mismatch, authentication, a secret scheduled for deletion). |
+| `NcpSecretFetchFailed` | NCP returned an error, or the name was not found. The message carries the NCP error code and a hint (permission, authentication, a secret scheduled for deletion, a possible global-key secret). |
 | `NcpSecretJSONKeyError` | `jsonKey` was not found in the value. |
-| `InvalidData` | Missing `name`, an unknown `stage` or `ncpEndpoint`, or an NCP-only field on another type. |
+| `InvalidData` | Missing `name`, an unknown `stage`, or an NCP-only field on another type. |
 
 ---
 
@@ -642,7 +627,7 @@ A healthy deployment shows `conditional_hits_total` growing at roughly the same 
 | `octovault_aws_cache_evictions_total{provider}` | counter | **Deprecated.** Same values for the AWS providers, kept for existing dashboards and alerts. Use `octovault_external_cache_evictions_total` |
 
 A steadily growing `octovault_external_cache_evictions_total` means more distinct references than
-`AWS_CACHE_MAX_ENTRIES` (or `NCP_CACHE_MAX_ENTRIES`, per endpoint) allows, so lookups keep missing the cache.
+`AWS_CACHE_MAX_ENTRIES` (or `NCP_CACHE_MAX_ENTRIES`) allows, so lookups keep missing the cache.
 Raise the limit.
 
 ---

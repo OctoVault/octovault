@@ -31,8 +31,6 @@ func TestNcpSecretManagerFromEnv(t *testing.T) {
 		wantNil    bool
 		wantSource credentials.Source
 		wantErr    string
-		// wantEndpoints 비우면 기본값(kr)만.
-		wantEndpoints []string
 	}{
 		{name: "disabled by default even with keys", env: map[string]string{"NCLOUD_ACCESS_KEY_ID": "a", "NCLOUD_SECRET_KEY": "s"}, wantNil: true},
 		{name: "explicitly disabled", env: map[string]string{"NCP_SM_ENABLED": "false"}, wantNil: true},
@@ -42,14 +40,6 @@ func TestNcpSecretManagerFromEnv(t *testing.T) {
 		{name: "key files", env: map[string]string{"NCP_SM_ENABLED": "1", "NCLOUD_ACCESS_KEY_ID_FILE": akf, "NCLOUD_SECRET_KEY_FILE": skf}, wantSource: credentials.SourceFile},
 		{name: "server role opt-in", env: map[string]string{"NCP_SM_ENABLED": "true", "NCP_USE_SERVER_ROLE": "true"}, wantSource: credentials.SourceServerRole},
 		{name: "bad server role flag", env: map[string]string{"NCP_SM_ENABLED": "true", "NCP_USE_SERVER_ROLE": "yes please"}, wantErr: "not a boolean"},
-		{name: "endpoint URL is not accepted, only names", env: map[string]string{"NCP_SM_ENABLED": "true", "NCLOUD_ACCESS_KEY_ID": "a", "NCLOUD_SECRET_KEY": "s",
-			"NCP_SM_ENDPOINT": "https://ocapi-kr.ncloud.com/secretmanager"}, wantErr: "unknown NCP endpoint"},
-		{name: "unknown allowed endpoint", env: map[string]string{"NCP_SM_ENABLED": "true", "NCLOUD_ACCESS_KEY_ID": "a", "NCLOUD_SECRET_KEY": "s",
-			"NCP_SM_ALLOWED_ENDPOINTS": "kr-global, us"}, wantErr: "unknown NCP endpoint"},
-		{name: "default and allowed endpoints", env: map[string]string{"NCP_SM_ENABLED": "true", "NCLOUD_ACCESS_KEY_ID": "a", "NCLOUD_SECRET_KEY": "s",
-			"NCP_SM_ENDPOINT": "kr-global", "NCP_SM_ALLOWED_ENDPOINTS": " kr ,,"}, wantSource: credentials.SourceEnv, wantEndpoints: []string{"kr", "kr-global"}},
-		{name: "jp is not supported", env: map[string]string{"NCP_SM_ENABLED": "true", "NCLOUD_ACCESS_KEY_ID": "a", "NCLOUD_SECRET_KEY": "s",
-			"NCP_SM_ALLOWED_ENDPOINTS": "jp"}, wantErr: "unknown NCP endpoint"},
 	}
 	for _, tc := range cases {
 		p, src, err := ncpSecretManagerFromEnv(envMap(tc.env))
@@ -69,12 +59,7 @@ func TestNcpSecretManagerFromEnv(t *testing.T) {
 		}
 		require.NotNil(t, p, tc.name)
 		assert.Equal(t, tc.wantSource, src, tc.name)
-		want := tc.wantEndpoints
-		if want == nil {
-
-			want = []string{"kr"}
-		}
-		assert.Equal(t, want, p.(*ncpsm.Router).Endpoints(), tc.name)
+		assert.IsType(t, &ncpsm.Provider{}, p, tc.name)
 	}
 }
 
@@ -86,7 +71,7 @@ func TestNcpSecretManagerFromEnv_DisabledReadsOnlyEnabledFlag(t *testing.T) {
 
 		read = append(read, k)
 
-		return map[string]string{"NCP_CACHE_MAX_ENTRIES": "2e+06", "NCP_SM_ENDPOINT": "http://x"}[k]
+		return map[string]string{"NCP_CACHE_MAX_ENTRIES": "2e+06", "NCP_SM_TTL": "bogus"}[k]
 	}
 
 	p, _, err := ncpSecretManagerFromEnv(getenv)

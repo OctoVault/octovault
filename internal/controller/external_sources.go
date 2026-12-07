@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -23,13 +22,11 @@ func invalidData(format string, args ...any) *itemFailure {
 }
 
 // ncpOnlyField it 에 NcpSecretManager 전용 필드가 있으면 그 이름. 공백뿐인 값은 쓰지 않은 것으로 본다
-// (ncpsm.NormalizeStage, ncpsm.NormalizeEndpoint 와 같은 기준).
+// (ncpsm.NormalizeStage 와 같은 기준).
 func ncpOnlyField(it valuesItem) string {
-	switch {
-	case strings.TrimSpace(it.Stage) != "":
+	if strings.TrimSpace(it.Stage) != "" {
+
 		return "stage"
-	case strings.TrimSpace(it.NcpEndpoint) != "":
-		return "ncpEndpoint"
 	}
 
 	return ""
@@ -92,7 +89,7 @@ func (r *OctoVaultReconciler) resolveSecretItem(ctx context.Context, key string,
 	return resolve(ctx, key, it)
 }
 
-// resolverFor 타입 이름(소문자)에 맞는 resolver 와, 그 타입이 NCP 전용 필드(stage, ncpEndpoint)를 받는지.
+// resolverFor 타입 이름(소문자)에 맞는 resolver 와, 그 타입이 NCP 전용 필드(stage)를 받는지.
 func (r *OctoVaultReconciler) resolverFor(typ string) (itemResolver, bool) {
 	switch typ {
 	case "awssecretmanager":
@@ -180,8 +177,7 @@ func (r *OctoVaultReconciler) resolveAwsParameterStore(ctx context.Context, k st
 	}, nil
 }
 
-// resolveNcpSecretManager name 은 시크릿 이름(3~15자) 또는 ID(64자 hex)다. stage 를 비우면 active,
-// ncpEndpoint 를 비우면 컨트롤러의 기본 엔드포인트.
+// resolveNcpSecretManager name 은 시크릿 이름(3~15자) 또는 ID(64자 hex)다. stage 를 비우면 active.
 // VersionID 는 시크릿이 마지막으로 바뀐 시각이다(ncpsm.Meta.VersionID). NCP 에는 값 버전 ID 가 없다.
 func (r *OctoVaultReconciler) resolveNcpSecretManager(ctx context.Context, k string, it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *itemFailure) {
 	if r.NcpSM == nil {
@@ -196,24 +192,14 @@ func (r *OctoVaultReconciler) resolveNcpSecretManager(ctx context.Context, k str
 		return nil, nil, invalidData("Secret data item %q missing 'name' (secret name or id) for NcpSecretManager", k)
 	}
 
-	// 잘못된 stage 나 엔드포인트 이름은 조회해 봐야 결과가 같으므로 요청 전에 InvalidData 로 알린다.
+	// 잘못된 stage 는 조회해 봐야 결과가 같으므로 요청 전에 InvalidData 로 알린다.
 	stage, err := ncpsm.NormalizeStage(it.Stage)
 	if err != nil {
 
 		return nil, nil, invalidData("Secret data item %q: %v", k, err)
 	}
-	endpoint, err := ncpsm.NormalizeEndpoint(it.NcpEndpoint)
-	if err != nil {
 
-		return nil, nil, invalidData("Secret data item %q: %v", k, err)
-	}
-
-	val, meta, err := r.NcpSM.GetSecret(ctx, ncpsm.SecretRef{Endpoint: endpoint, Secret: secretID, Stage: stage})
-	if errors.Is(err, ncpsm.ErrEndpointNotAllowed) {
-
-		return nil, nil, &itemFailure{reason: "NcpEndpointNotAllowed",
-			message: fmt.Sprintf("Secret data item %q: %v; add it to NCP_SM_ALLOWED_ENDPOINTS to use it", k, err)}
-	}
+	val, meta, err := r.NcpSM.GetSecret(ctx, secretID, stage)
 	if err != nil {
 
 		return nil, nil, &itemFailure{reason: "NcpSecretFetchFailed", message: fmt.Sprintf("failed to fetch from NCP secret manager %q: %v", secretID, err)}

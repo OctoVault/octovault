@@ -75,12 +75,6 @@ spec:
             {{- /* 꺼져 있으면 NCP env 를 하나도 렌더링하지 않는다(컨트롤러 기본값도 꺼짐). */}}
             - name: NCP_SM_ENABLED
               value: "true"
-            - name: NCP_SM_ENDPOINT
-              value: {{ .endpoint | default "kr" | quote }}
-            {{- with .allowedEndpoints }}
-            - name: NCP_SM_ALLOWED_ENDPOINTS
-              value: {{ join "," . | quote }}
-            {{- end }}
             - name: NCP_SM_TTL
               value: {{ .ttl | default "1m" | quote }}
             - name: NCP_CACHE_MAX_ENTRIES

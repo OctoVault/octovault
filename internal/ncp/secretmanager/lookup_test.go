@@ -5,14 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
-
-	"github.com/octovault/octovault/internal/ncp/signer"
 )
 
 func secretsNamed(n int) []map[string]any {
@@ -104,77 +101,6 @@ func TestGetSecret_ByNameListError(t *testing.T) {
 	require.True(t, errors.As(err, &apiErr))
 	require.Contains(t, err.Error(), "list secrets")
 	require.Contains(t, err.Error(), "View/getSecretList")
-}
-
-func newTestRouter(t *testing.T, cfg RouterConfig) (*Router, map[string]*fakeNCP) {
-
-	t.Helper()
-
-	fakes := map[string]*fakeNCP{}
-	urls := map[string]string{}
-	var client *httptest.Server
-	for _, n := range EndpointNames() {
-		f := &fakeNCP{chain: map[string]any{"active": "from-" + n}}
-		srv := httptest.NewTLSServer(f)
-		t.Cleanup(srv.Close)
-		fakes[n], urls[n], client = f, srv.URL+"/secretmanager", srv
-	}
-
-	// httptest 서버의 인증서는 서버마다 다르므로 검증을 끈 클라이언트를 쓴다(테스트 전용).
-	hc := client.Client()
-	hc.Transport.(*http.Transport).TLSClientConfig.InsecureSkipVerify = true
-
-	r, err := newRouter(cfg, urls, staticKeys{key: signer.Key{AccessKey: testAK, SecretKey: testSK}}, WithHTTPClient(hc))
-	require.NoError(t, err)
-
-	return r, fakes
-}
-
-func TestRouter(t *testing.T) {
-
-	ctx := context.Background()
-	r, _ := newTestRouter(t, RouterConfig{Default: "KR", Allowed: []string{"kr-global"}})
-	require.Equal(t, EndpointKR, r.Default())
-	require.Equal(t, []string{EndpointKR, EndpointKRGlobal}, r.Endpoints())
-
-	v, _, err := r.GetSecret(ctx, SecretRef{Secret: testSecretID})
-	require.NoError(t, err)
-	require.Equal(t, "from-kr", string(v))
-
-	v, _, err = r.GetSecret(ctx, SecretRef{Endpoint: " Kr-Global ", Secret: testSecretID})
-	require.NoError(t, err)
-	require.Equal(t, "from-kr-global", string(v))
-
-	for _, e := range []string{"https://evil.example", "jp"} {
-		_, _, err = r.GetSecret(ctx, SecretRef{Endpoint: e, Secret: testSecretID})
-		require.ErrorContains(t, err, "unknown NCP endpoint", e)
-	}
-}
-
-// 허용하지 않은 엔드포인트로는 요청을 보내지 않는다.
-func TestRouter_EndpointNotAllowed(t *testing.T) {
-
-	r, fakes := newTestRouter(t, RouterConfig{Default: EndpointKR})
-	require.Equal(t, []string{EndpointKR}, r.Endpoints())
-
-	_, _, err := r.GetSecret(context.Background(), SecretRef{Endpoint: EndpointKRGlobal, Secret: testSecretID})
-	require.ErrorIs(t, err, ErrEndpointNotAllowed)
-	require.Zero(t, fakes[EndpointKRGlobal].calls.Load())
-}
-
-func TestNewRouter_RejectsUnknownEndpoints(t *testing.T) {
-
-	keys := staticKeys{key: signer.Key{AccessKey: testAK, SecretKey: testSK}}
-
-	_, err := NewRouter(RouterConfig{Default: "us"}, keys)
-	require.ErrorContains(t, err, "unknown NCP endpoint")
-
-	_, err = NewRouter(RouterConfig{Allowed: []string{"kr", "https://ocapi-kr.ncloud.com/secretmanager"}}, keys)
-	require.ErrorContains(t, err, "unknown NCP endpoint")
-
-	r, err := NewRouter(RouterConfig{}, keys)
-	require.NoError(t, err)
-	require.Equal(t, []string{EndpointKR}, r.Endpoints())
 }
 
 // secret 실제 목록 응답처럼 secretStatus 를 넣는다(기본 ENABLE).

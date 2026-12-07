@@ -95,8 +95,6 @@ use (include "octovault.ncp" .) | fromYaml with "with". A missing ncp block (hel
 release that predates it) counts as disabled. The flags come out as real bools. Settings that cannot work fail
 rendering here instead of making the controller exit at startup:
   - not exactly one credential source;
-  - an endpoint name the controller does not know (keep the list in sync with endpointURLs in
-    internal/ncp/secretmanager/endpoints.go and the README "Endpoints" table);
   - NCP settings also given through extraEnv, or a volume named ncp-keys in extraVolumes/extraVolumeMounts: the
     same setting from two places renders duplicates, and an NCLOUD_* key in extraEnv would make the controller
     pick static keys over the source chosen here.
@@ -114,12 +112,6 @@ rendering here instead of making the controller exit at startup:
 {{- if $ncp.useServerRole }}{{ $sources = add1 $sources }}{{ end -}}
 {{- if ne $sources 1 -}}
 {{- fail "controller.ncp.enabled needs exactly one credential source: credentials.existingSecret, podIdentity or useServerRole" -}}
-{{- end -}}
-{{- $known := list "kr" "kr-global" -}}
-{{- range $i, $e := prepend ($ncp.allowedEndpoints | default list) ($ncp.endpoint | default "kr") -}}
-{{- if not (has (lower (trim (toString $e))) $known) -}}
-{{- fail (printf "controller.ncp: unknown endpoint %q (want kr or kr-global; URLs are not accepted)" (toString $e)) -}}
-{{- end -}}
 {{- end -}}
 {{- range $.Values.controller.extraEnv -}}
 {{- if or (hasPrefix "NCP_" .name) (hasPrefix "NCLOUD_" .name) -}}
