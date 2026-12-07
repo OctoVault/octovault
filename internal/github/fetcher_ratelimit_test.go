@@ -451,18 +451,18 @@ func TestFetcher_RateLimitMessageIsStableWhileLimited(t *testing.T) {
 }
 
 // 풀린 기록은 새 기록을 넣을 때 정리되어, 다시 쓰이지 않는 토큰의 기록이 쌓이지 않는다.
-func TestFetcher_ExpiredRateLimitEntriesAreSwept(t *testing.T) {
+func TestRateLimitGate_ExpiredEntriesAreSwept(t *testing.T) {
 
 	now := time.Unix(1_700_000_000, 0)
-	f := NewFetcher(Options{Now: func() time.Time { return now }})
+	g := NewRateLimitGate(func() time.Time { return now })
 
-	f.rememberLimit("old-token", &RateLimitError{RetryAfter: time.Minute})
+	g.remember(fingerprintOf("old-token"), &RateLimitError{RetryAfter: time.Minute})
 	now = now.Add(2 * time.Minute)
-	f.rememberLimit("new-token", &RateLimitError{RetryAfter: time.Minute})
+	g.remember(fingerprintOf("new-token"), &RateLimitError{RetryAfter: time.Minute})
 
-	f.limitedMu.Lock()
-	defer f.limitedMu.Unlock()
-	require.Len(t, f.limitedAt, 1)
-	_, stillThere := f.limitedAt[limitKey("old-token")]
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	require.Len(t, g.limited, 1)
+	_, stillThere := g.limited[fingerprintOf("old-token")]
 	require.False(t, stillThere)
 }

@@ -1,8 +1,6 @@
 package github
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -196,9 +194,9 @@ func isRateLimited(status int, h http.Header, snap RateLimit, body []byte) (Limi
 	return "", false
 }
 
-// observeRateLimit 모든 응답에서 사용량 헤더를 메트릭으로 내보낸다.
-// Fetcher 와 AccessChecker 가 공유한다.
-func observeRateLimit(kind, token string, resp *http.Response) {
+// observeRateLimit 모든 응답에서 사용량 헤더를 메트릭으로 내보낸다. metricsTransport 가 부른다.
+// cred 는 토큰 지문의 라벨(tokenFingerprint.label)이다.
+func observeRateLimit(kind, cred string, resp *http.Response) {
 
 	ovmetrics.RequestsTotal.WithLabelValues(kind, strconv.Itoa(resp.StatusCode)).Inc()
 
@@ -208,7 +206,6 @@ func observeRateLimit(kind, token string, resp *http.Response) {
 		return
 	}
 
-	cred := credentialLabel(token)
 	ovmetrics.RateLimitRemaining.WithLabelValues(snap.Resource, cred).Set(float64(snap.Remaining))
 
 	if snap.Limit > 0 {
@@ -245,17 +242,4 @@ func rateLimitErrorFrom(kind string, resp *http.Response, body []byte, now time.
 		RetryAfter: retryAfter,
 		Until:      now.Add(retryAfter).Truncate(time.Second),
 	}, true
-}
-
-// credentialLabel 토큰을 메트릭 라벨로 쓰기 위한 비가역 지문.
-// 원문 토큰은 절대 라벨/로그에 노출하지 않는다.
-func credentialLabel(token string) string {
-	if strings.TrimSpace(token) == "" {
-
-		return "anonymous"
-	}
-
-	sum := sha256.Sum256([]byte(token))
-
-	return hex.EncodeToString(sum[:4])
 }

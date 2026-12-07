@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -36,6 +35,10 @@ type AccessOptions struct {
 	NegativeTTL  time.Duration
 	CacheEntries int
 	Now          func() time.Time
+
+	// RateLimitGate 토큰별 rate limit 기억. Fetcher 와 같은 값을 넘기면 한쪽이 받은 제한을 함께 지킨다.
+	// nil 이면 Now 를 시계로 쓰는 이 검증기 전용 게이트를 만든다.
+	RateLimitGate *RateLimitGate
 }
 
 // AccessChecker 조직/사용자 접근 권한 검증기.
@@ -46,7 +49,6 @@ type AccessOptions struct {
 type AccessChecker struct {
 	baseURL     string
 	httpClient  *http.Client
-	userAgent   string
 	ttl         time.Duration
 	negativeTTL time.Duration
 	cache       *lru.Cache[accessEntry]
@@ -74,6 +76,12 @@ type AccessDeniedError struct {
 func (e *AccessDeniedError) Error() string {
 
 	return e.Message
+}
+
+// Is 404 거절은 errNotFound 로도 식별된다. Fetcher 는 이것으로 "파일 없음"을 구분한다.
+func (e *AccessDeniedError) Is(target error) bool {
+
+	return target == errNotFound && e.StatusCode == http.StatusNotFound
 }
 
 // IsAccessDenied 에러 체인에 확정적인 접근 거부(AccessDeniedError)가 있는지 확인한다.
@@ -137,10 +145,15 @@ func NewAccessChecker(opts AccessOptions) *AccessChecker {
 		nowFn = time.Now
 	}
 
+	gate := opts.RateLimitGate
+	if gate == nil {
+
+		gate = NewRateLimitGate(nowFn)
+	}
+
 	return &AccessChecker{
 		baseURL:     base,
-		httpClient:  hc,
-		userAgent:   ua,
+		httpClient:  newAPIClient(hc, base, ua, gate),
 		ttl:         ttl,
 		negativeTTL: negTTL,
 		cache:       lru.New[accessEntry](opts.CacheEntries),
@@ -165,7 +178,7 @@ func (a *AccessChecker) CheckAccess(ctx context.Context, org, token string) (Acc
 		return AccessResult{}, fmt.Errorf("invalid owner: expected 'github.com/<owner>', got %q", org)
 	}
 
-	key := credentialScopedKey(owner, token)
+	key := fingerprintOf(token).scopedKey(owner)
 	now := a.now()
 
 	prev, hadPrev := a.cache.Get(key)
@@ -173,7 +186,7 @@ func (a *AccessChecker) CheckAccess(ctx context.Context, org, token string) (Acc
 
 		ovmetrics.CredentialCheckCacheTotal.WithLabelValues("hit").Inc()
 
-		return prev.result, cachedError(prev, now)
+		return prev.result, prev.err
 	}
 
 	ovmetrics.CredentialCheckCacheTotal.WithLabelValues("miss").Inc()
@@ -184,8 +197,8 @@ func (a *AccessChecker) CheckAccess(ctx context.Context, org, token string) (Acc
 		preferUser: hadPrev && prev.preferUser,
 	})
 
-	// 일시적 실패는 TTL 0 으로 넣어 다음 검증에서 바로 다시 프로브하게 한다. 항목은 남겨 두어야
-	// preferUser 기억이 사라지지 않는다.
+	// 일시적 실패와 rate limit 은 TTL 0 으로 넣어 다음 검증에서 바로 다시 프로브하게 한다. rate limit 은
+	// RateLimitGate 가 리셋 시각까지 요청 없이 거절한다. 항목은 남겨 두어야 preferUser 기억이 사라지지 않는다.
 	result := AccessResult{LimitedToPublic: outcome.limitedToPublic}
 	a.cache.Put(key, accessEntry{
 		err:        err,
@@ -206,22 +219,6 @@ type probeTarget struct {
 type probeOutcome struct {
 	preferUser      bool // owner 가 개인 계정으로 판별됨
 	limitedToPublic bool
-}
-
-// cachedError 캐시된 실패를 돌려준다. rate limit 이면 RetryAfter 를 지금 기준으로 다시 계산한다.
-// 처음 계산한 값을 그대로 돌려주면 캐시에 오래 머물수록 호출자가 리셋 시각을 넘겨서까지 기다린다.
-func cachedError(e accessEntry, now time.Time) error {
-
-	rle, ok := AsRateLimitError(e.err)
-	if !ok {
-
-		return e.err
-	}
-
-	fresh := *rle
-	fresh.RetryAfter = clampBackoff(e.expiresAt.Sub(now))
-
-	return &fresh
 }
 
 // probe 접근 가능 여부를 실제로 확인한다.
@@ -293,17 +290,13 @@ func (a *AccessChecker) probe(ctx context.Context, target probeTarget) (probeOut
 	return probeOutcome{preferUser: target.preferUser}, fmt.Errorf("org probe failed: %v; user probe failed: %v", orgErr, userErr)
 }
 
-// cacheTTLFor rate limit 이면 리셋 시점까지 캐시해 재시도를 막는다. 확정적인 거절은 negative TTL 동안,
-// 그 밖의 실패(네트워크 오류, 타임아웃, 컨텍스트 취소, 5xx)는 캐시하지 않는다.
+// cacheTTLFor 성공은 TTL, 확정적인 거절은 negative TTL 동안 캐시한다. 그 밖의 실패(네트워크 오류, 타임아웃,
+// 컨텍스트 취소, 5xx)는 캐시하지 않는다. rate limit 도 캐시하지 않는다. 리셋 시각은 RateLimitGate 가
+// 토큰 단위로 한 곳에서 기억하고, 남은 시간으로 RetryAfter 를 다시 계산해 준다.
 func (a *AccessChecker) cacheTTLFor(err error) time.Duration {
 	if err == nil {
 
 		return a.ttl
-	}
-
-	if rle, ok := AsRateLimitError(err); ok {
-
-		return rle.RetryAfter
 	}
 
 	if IsAccessDenied(err) {
@@ -328,51 +321,34 @@ func (a *AccessChecker) probeList(ctx context.Context, spec probeSpec) (bool, er
 	cctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(cctx, http.MethodGet, spec.url, nil)
+	req, err := newRequest(cctx, spec.url, spec.kind, spec.token)
 	if err != nil {
 
 		return false, err
 	}
 
-	req.Header.Set("Authorization", "Bearer "+spec.token)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", a.userAgent)
-
-	resp, err := a.httpClient.Do(req)
+	resp, err := do(a.httpClient, req)
 	if err != nil {
 
 		return false, err
 	}
-	defer func() {
-		// 커넥션 재사용을 위해 바디를 드레인한다.
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBodyBytes))
-		_ = resp.Body.Close()
-	}()
+	defer drainAndClose(resp)
 
-	observeRateLimit(spec.kind, spec.token, resp)
+	if resp.StatusCode == http.StatusOK {
 
-	switch resp.StatusCode {
-	case http.StatusOK:
 		return limitedToPublic(resp.Header), nil
+	}
 
-	case http.StatusUnauthorized:
-		return false, denied(http.StatusUnauthorized, "401 unauthorized: invalid token or scope")
+	err = responseError(resp)
+	switch {
+	case errors.Is(err, errNotFound):
+		return false, fmt.Errorf("%w: no access to the %s %q or it does not exist", err, spec.subject, spec.owner)
 
-	case http.StatusForbidden, http.StatusTooManyRequests:
-		peek, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
-
-		if rle, limited := rateLimitErrorFrom(spec.kind, resp, peek, a.now()); limited {
-
-			return false, rle
-		}
-
-		return false, denied(http.StatusForbidden, "403 forbidden: token lacks access to the resource")
-
-	case http.StatusNotFound:
-		return false, denied(http.StatusNotFound, "404 not found: no access to the %s %q or it does not exist", spec.subject, spec.owner)
+	case IsAccessDenied(err):
+		return false, err
 
 	default:
-		return false, fmt.Errorf("%d unexpected: cannot verify %s %q", resp.StatusCode, spec.subject, spec.owner)
+		return false, fmt.Errorf("%w: cannot verify %s %q", err, spec.subject, spec.owner)
 	}
 }
 

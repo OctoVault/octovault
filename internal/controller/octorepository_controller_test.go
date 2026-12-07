@@ -87,14 +87,30 @@ func (s *stubTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}, nil
 }
 
-// testChecker withHTTPStub 이 갈아끼우는 http.DefaultClient 를 그대로 쓰는 검증기.
+// testChecker withHTTPStub 이 갈아끼우는 http.DefaultClient.Transport 로 요청을 보내는 검증기.
 // 테스트마다 새로 만들어 캐시가 테스트 간에 섞이지 않게 한다.
+//
+// 검증기는 만들 때 받은 클라이언트의 Transport 를 감싸 두므로, 검증기를 만든 뒤에 스텁을 끼워도
+// 보이도록 요청 시점에 http.DefaultClient.Transport 를 읽는다.
 func testChecker() *ghclient.AccessChecker {
 
 	return ghclient.NewAccessChecker(ghclient.AccessOptions{
 		BaseURL:    "https://api.github.com",
-		HTTPClient: http.DefaultClient,
+		HTTPClient: &http.Client{Transport: defaultClientTransport{}},
 	})
+}
+
+type defaultClientTransport struct{}
+
+func (defaultClientTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+
+	rt := http.DefaultClient.Transport
+	if rt == nil {
+
+		rt = http.DefaultTransport
+	}
+
+	return rt.RoundTrip(r)
 }
 
 func withHTTPStub(t *testing.T, rules map[string]int) func() {
