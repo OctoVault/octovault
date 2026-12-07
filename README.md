@@ -586,8 +586,13 @@ reset instead of continuing to poll. Status moves to `Failed` with reason `RateL
 - **AWS PS** via IRSA/web-identity. Grant `ssm:GetParameter` for referenced parameters, plus `kms:Decrypt` on the key for `SecureString` parameters encrypted with a customer-managed KMS key and read with `withDecryption: true` (the default `aws/ssm` key needs no extra grant).
 - The Helm chart runs the controller under the "restricted" Pod Security Standard by default: non-root,
   `RuntimeDefault` seccomp, read-only root filesystem, no privilege escalation and all capabilities dropped
-  (`podSecurityContext` / `securityContext` in the chart values). Override single fields there, or remove
-  one with `null` (e.g. `--set securityContext.readOnlyRootFilesystem=null`).
+  (`podSecurityContext` / `securityContext` in the chart values). Override single fields there, remove
+  one with `null` (e.g. `--set securityContext.readOnlyRootFilesystem=null`), or render no securityContext at
+  all with `enabled: false` (for platforms that assign their own, such as an OpenShift SCC). A missing or `null`
+  block falls back to the restricted defaults. When upgrading with a custom image (`image.repository`/`tag`),
+  the image must run as a numeric non-root UID and write only to mounted volumes; otherwise relax the matching
+  field (`--set podSecurityContext.runAsNonRoot=null` for a root image,
+  `--set securityContext.readOnlyRootFilesystem=null` for one that writes to its filesystem).
 - Operator writes into the target namespace. Targets are marked with the owning `OctoVault`'s UID
   (`octovault.it/owner-uid`) plus owner labels, **not** with `ownerReferences`, so Kubernetes garbage
   collection never deletes them: deleting an `OctoVault` keeps its targets with any deletion mode, including

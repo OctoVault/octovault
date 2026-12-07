@@ -21,7 +21,7 @@ fullname, which the Deployment and RoleBindings have always used.
 
 
 {{- define "octovault.labels" -}}
-app.kubernetes.io/name: {{ include "octovault.name" . }}
+app.kubernetes.io/name: {{ include "octovault.name" . | quote }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
@@ -37,32 +37,66 @@ Otherwise, fall back to .Chart.AppVersion.
 {{- end }}
 
 {{/*
-octovault.podSecurityContext and octovault.securityContext render the pod and container securityContext as YAML.
-The value from values.yaml is used when its key is present (Helm has already merged it with the chart defaults, so
-single fields are overridden, or removed with null). When the key is missing (helm upgrade --reuse-values from a
-release that predates the setting, or the whole block set to null) they fall back to the restricted defaults
-below, which must stay in sync with values.yaml, so an upgrade never drops the hardening.
+octovault.podSecurityContextDefaults and octovault.securityContextDefaults hold the restricted defaults. values.yaml
+repeats them so users can see and override single fields; test/chart checks that the two stay the same.
 */}}
-{{- define "octovault.podSecurityContext" -}}
-{{- if hasKey .Values "podSecurityContext" -}}
-{{- toYaml (.Values.podSecurityContext | default dict) -}}
-{{- else -}}
+{{- define "octovault.podSecurityContextDefaults" -}}
 runAsNonRoot: true
 seccompProfile:
   type: RuntimeDefault
-{{- end -}}
 {{- end }}
 
-{{- define "octovault.securityContext" -}}
-{{- if hasKey .Values "securityContext" -}}
-{{- toYaml (.Values.securityContext | default dict) -}}
-{{- else -}}
+{{- define "octovault.securityContextDefaults" -}}
 allowPrivilegeEscalation: false
 readOnlyRootFilesystem: true
 capabilities:
   drop:
     - ALL
+{{- end }}
+
+{{/*
+octovault.securityContext renders a securityContext body as YAML, or nothing. Takes (list name value defaults):
+- value missing or null: the defaults. Helm drops a key set to null, and helm upgrade --reuse-values from a release
+  that predates the setting has no key, so neither can be told apart from "never set". Both keep the hardening.
+- value is a map: used as given. Helm has already merged it with the defaults in values.yaml, so single fields are
+  overridden, or removed with null. enabled: false renders no securityContext at all (platforms such as OpenShift
+  that assign their own). enabled itself is not rendered.
+- anything else fails rendering, so a typo never leaves the pod without hardening.
+The map is rendered with toYaml directly: no include/fromYaml round trip, which turns bad input into an "Error" key.
+*/}}
+{{- define "octovault.securityContext" -}}
+{{- $name := index . 0 -}}
+{{- $value := index . 1 -}}
+{{- if kindIs "invalid" $value -}}
+{{- $value = index . 2 | fromYaml -}}
 {{- end -}}
+{{- if not (kindIs "map" $value) -}}
+{{- fail (printf "%s must be a map, got %v (%s)" $name $value (kindOf $value)) -}}
+{{- end -}}
+{{- $enabled := true -}}
+{{- if hasKey $value "enabled" -}}
+{{- $enabled = get $value "enabled" -}}
+{{- if not (kindIs "bool" $enabled) -}}
+{{- fail (printf "%s.enabled must be true or false, got %v (%s)" $name $enabled (kindOf $enabled)) -}}
+{{- end -}}
+{{- end -}}
+{{- $body := omit $value "enabled" -}}
+{{- if and $enabled $body -}}
+{{- toYaml $body -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+octovault.flag renders a "--name=value" container arg, quoted. Takes (list name value valuesPath). A null value (the
+key set to null) fails rendering instead of reaching the controller as "--name=<nil>". These keys have been in
+values.yaml since the first chart version, so helm upgrade --reuse-values always has them.
+*/}}
+{{- define "octovault.flag" -}}
+{{- $value := index . 1 -}}
+{{- if kindIs "invalid" $value -}}
+{{- fail (printf "%s must be set" (index . 2)) -}}
+{{- end -}}
+{{- printf "%s=%v" (index . 0) $value | quote -}}
 {{- end }}
 
 {{/*

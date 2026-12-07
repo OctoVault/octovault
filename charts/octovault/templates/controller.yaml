@@ -1,7 +1,7 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "octovault.fullname" . }}
+  name: {{ include "octovault.fullname" . | quote }}
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "octovault.labels" . | nindent 4 }}
@@ -9,7 +9,7 @@ spec:
   replicas: {{ .Values.replicaCount }}
   selector:
     matchLabels:
-      app.kubernetes.io/name: {{ include "octovault.name" . }}
+      app.kubernetes.io/name: {{ include "octovault.name" . | quote }}
       app.kubernetes.io/instance: {{ .Release.Name }}
   template:
     metadata:
@@ -19,10 +19,10 @@ spec:
         nks.ncloud.com/pod-identity: "true"
         {{- end }}
     spec:
-      serviceAccountName: {{ include "octovault.serviceaccount" . }}
-      {{- with include "octovault.podSecurityContext" . | fromYaml }}
+      serviceAccountName: {{ include "octovault.serviceaccount" . | quote }}
+      {{- with include "octovault.securityContext" (list "podSecurityContext" .Values.podSecurityContext (include "octovault.podSecurityContextDefaults" .)) }}
       securityContext:
-        {{- toYaml . | nindent 8 }}
+        {{- . | nindent 8 }}
       {{- end }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
@@ -30,27 +30,27 @@ spec:
       {{- end }}
       containers:
         - name: manager
-          image: {{ printf "%s:%s" .Values.image.repository (include "octovault.imageTag" .) | quote }}
+          image: {{ printf "%s:%s" (required "image.repository is required" .Values.image.repository) (include "octovault.imageTag" .) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy | quote }}
-          {{- with include "octovault.securityContext" . | fromYaml }}
+          {{- with include "octovault.securityContext" (list "securityContext" .Values.securityContext (include "octovault.securityContextDefaults" .)) }}
           securityContext:
-            {{- toYaml . | nindent 12 }}
+            {{- . | nindent 12 }}
           {{- end }}
           args:
             {{- /* 사용자 값은 모두 quote 로 렌더링한다. "..." 안에 그대로 넣으면 값에 든 " 나 \ 가 YAML 을 깨거나 구조를 바꾼다. */}}
-            - {{ printf "--leader-elect=%v" .Values.leaderElection.enabled | quote }}
-            - {{ printf "--health-probe-bind-address=%v" .Values.controller.probes.healthz | quote }}
+            - {{ include "octovault.flag" (list "--leader-elect" .Values.leaderElection.enabled "leaderElection.enabled") }}
+            - {{ include "octovault.flag" (list "--health-probe-bind-address" .Values.controller.probes.healthz "controller.probes.healthz") }}
             {{- if .Values.controller.metrics.enabled }}
-            - {{ printf "--metrics-secure=%v" .Values.controller.metrics.secure | quote }}
-            - {{ printf "--metrics-bind-address=:%v" .Values.controller.metrics.port | quote }}
+            - {{ include "octovault.flag" (list "--metrics-secure" .Values.controller.metrics.secure "controller.metrics.secure") }}
+            - {{ include "octovault.flag" (list "--metrics-bind-address" (printf ":%v" (required "controller.metrics.port must be set" .Values.controller.metrics.port)) "controller.metrics.port") }}
             {{- if and .Values.controller.metrics.secure .Values.metrics.existingSecret }}
             # Serve the mounted certificate instead of a generated self-signed one.
-            - {{ printf "--metrics-cert-path=%v" .Values.metrics.certPath | quote }}
+            - {{ include "octovault.flag" (list "--metrics-cert-path" .Values.metrics.certPath "metrics.certPath") }}
             {{- end }}
             {{- else }}
             - "--metrics-bind-address=0"
             {{- end }}
-            - {{ printf "--enable-http2=%v" .Values.controller.enableHTTP2 | quote }}
+            - {{ include "octovault.flag" (list "--enable-http2" .Values.controller.enableHTTP2 "controller.enableHTTP2") }}
             {{- range .Values.controller.extraArgs }}
             - {{ . | quote }}
             {{- end }}
