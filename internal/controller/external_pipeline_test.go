@@ -17,7 +17,7 @@ import (
 // 한 글자도 다르지 않아야 한다.
 func TestResolveExternalItem_ReasonsAndMessagesAreUnchanged(t *testing.T) {
 
-	ctx := context.Background()
+	ctx := noAllowlistCtx()
 	boom := errors.New("boom")
 	notJSON := map[string]map[string]string{"n": {"active": "plain"}}
 
@@ -72,7 +72,7 @@ func TestResolveExternalItem_ReasonsAndMessagesAreUnchanged(t *testing.T) {
 // AWS 는 점(.) 경로만 따른다. 추출은 provider 가 아니라 파이프라인이 한다.
 func TestResolveExternalItem_JSONKeyRulePerProvider(t *testing.T) {
 
-	ctx := context.Background()
+	ctx := noAllowlistCtx()
 	doc := `{"db.password":"flat","db":{"password":"nested"}}`
 	it := func(typ string) valuesItem { return valuesItem{Type: typ, Name: "n", JSONKey: "db.password"} }
 
@@ -98,14 +98,14 @@ func TestResolveExternalItem_ParameterStore(t *testing.T) {
 
 	for _, typ := range []string{"AwsParameterStore", " parameterstore ", "SSM"} {
 
-		val, ref, f := rec.resolveSecretItem(context.Background(), "K", valuesItem{Type: typ, Name: " /p ", WithDecryption: &no})
+		val, ref, f := rec.resolveSecretItem(noAllowlistCtx(), "K", valuesItem{Type: typ, Name: " /p ", WithDecryption: &no})
 		require.Nil(t, f, typ)
 		assert.Equal(t, "v", string(val))
 		assert.Equal(t, &octovaultv1alpha1.ExternalRefStatus{Provider: "AwsParameterStore", Name: "/p", VersionID: "7", Key: "K"}, ref, typ)
 		assert.Equal(t, fakeAwsPSCall{name: "/p", withDecryption: false}, ps.last, typ)
 	}
 
-	_, _, f := rec.resolveSecretItem(context.Background(), "K", valuesItem{Type: "SSM", Name: "/p"})
+	_, _, f := rec.resolveSecretItem(noAllowlistCtx(), "K", valuesItem{Type: "SSM", Name: "/p"})
 	require.Nil(t, f)
 	assert.True(t, ps.last.withDecryption, "withDecryption defaults to true")
 }
@@ -127,12 +127,12 @@ func TestResolveExternalItem_MiddlewareRunsBeforeFetch(t *testing.T) {
 		})
 	})
 
-	_, _, f := rec.resolveSecretItem(context.Background(), "K", valuesItem{Type: "NcpSecretManager", Name: "other"})
+	_, _, f := rec.resolveSecretItem(noAllowlistCtx(), "K", valuesItem{Type: "NcpSecretManager", Name: "other"})
 	require.NotNil(t, f)
 	assert.Equal(t, "NcpSecretFetchFailed", f.reason)
 	assert.Empty(t, ncp.calls)
 
-	val, _, f := rec.resolveSecretItem(context.Background(), "K", valuesItem{Type: "NcpSecretManager", Name: "ok"})
+	val, _, f := rec.resolveSecretItem(noAllowlistCtx(), "K", valuesItem{Type: "NcpSecretManager", Name: "ok"})
 	require.Nil(t, f)
 	assert.Equal(t, "v", string(val))
 }

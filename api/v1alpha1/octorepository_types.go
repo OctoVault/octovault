@@ -59,6 +59,53 @@ type OctoRepositorySpec struct {
 	// +kubebuilder:validation:items:MaxLength=63
 	// +kubebuilder:validation:items:Pattern=`^(\*|[a-z0-9]([-a-z0-9]*[a-z0-9])?)$`
 	AllowedNamespaces []string `json:"allowedNamespaces,omitempty"`
+
+	// ExternalSecrets limits which external secrets the values.yaml files fetched with this
+	// OctoRepository may reference, per provider. Without it, anyone who can edit such a
+	// values.yaml can read any secret the controller's cloud identity can read.
+	// An absent or empty list allows every name for that provider, unless the controller runs
+	// with --require-external-secret-allowlist, in which case it allows none.
+	// +optional
+	ExternalSecrets *ExternalSecretsAllowlist `json:"externalSecrets,omitempty"`
+}
+
+// ExternalSecretsAllowlist name patterns allowed per external secret provider.
+//
+// Each pattern is matched against the item's `name` exactly as written in values.yaml
+// (leading and trailing spaces removed), case-sensitively:
+//   - a pattern ending in "**" matches every name that starts with the text before it,
+//     which is compared literally ("prod/**" matches "prod/db" and "prod/a/b"; "**" matches everything);
+//   - any other pattern is a path.Match glob: "*" matches any run of characters except "/",
+//     "?" one character except "/", and "[...]" a character class ("prod/*" matches "prod/db"
+//     but not "prod/a/b").
+//
+// A malformed glob matches nothing.
+type ExternalSecretsAllowlist struct {
+	// AwsSecretsManager patterns for AwsSecretManager items (a secret name or ARN, as written).
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=2048
+	// +kubebuilder:validation:items:Pattern=`^([^*?\[\\]*\*\*|(\*?[^*])*\*?)$`
+	AwsSecretsManager []string `json:"awsSecretsManager,omitempty"`
+
+	// AwsParameterStore patterns for AwsParameterStore items (a parameter name or ARN, as written).
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=2048
+	// +kubebuilder:validation:items:Pattern=`^([^*?\[\\]*\*\*|(\*?[^*])*\*?)$`
+	AwsParameterStore []string `json:"awsParameterStore,omitempty"`
+
+	// NcpSecretManager patterns for NcpSecretManager items. They match the value written in
+	// `name`, which is either a secret name or a secret ID: an item that references a secret by
+	// ID is allowed only by a pattern that matches the ID.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=2048
+	// +kubebuilder:validation:items:Pattern=`^([^*?\[\\]*\*\*|(\*?[^*])*\*?)$`
+	NcpSecretManager []string `json:"ncpSecretManager,omitempty"`
 }
 
 // OctoRepositoryStatus defines the observed state of OctoRepository.

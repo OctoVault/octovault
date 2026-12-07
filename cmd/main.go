@@ -81,6 +81,7 @@ func main() {
 	var enableHTTP2 bool
 	var maxWorkers int
 	var requireAllowedNamespaces bool
+	var requireExternalSecretAllowlist bool
 	var tlsOpts []func(*tls.Config)
 
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
@@ -105,6 +106,9 @@ func main() {
 	flag.BoolVar(&requireAllowedNamespaces, "require-allowed-namespaces", false,
 		"If set, an OctoRepository with an empty spec.allowedNamespaces may not be used from any namespace "+
 			"(list \"*\" to allow every namespace). Also enabled by REQUIRE_ALLOWED_NAMESPACES=true.")
+	flag.BoolVar(&requireExternalSecretAllowlist, "require-external-secret-allowlist", false,
+		"If set, an external secret is fetched only if the OctoRepository's spec.externalSecrets lists a matching "+
+			"pattern for its provider (\"**\" allows every name). Also enabled by REQUIRE_EXTERNAL_SECRET_ALLOWLIST=true.")
 
 	opts := zap.Options{
 		Development: true,
@@ -139,7 +143,15 @@ func main() {
 		setupLog.Error(err, "invalid security setting")
 		os.Exit(1)
 	}
-	setupLog.Info("OctoRepository namespace policy", "requireAllowedNamespaces", requireNamespaces)
+	requireSecretAllowlist, err := securityToggle(requireExternalSecretAllowlist, os.Getenv,
+		"REQUIRE_EXTERNAL_SECRET_ALLOWLIST")
+	if err != nil {
+
+		setupLog.Error(err, "invalid security setting")
+		os.Exit(1)
+	}
+	setupLog.Info("OctoRepository access policy",
+		"requireAllowedNamespaces", requireNamespaces, "requireExternalSecretAllowlist", requireSecretAllowlist)
 
 	// Create watchers for metrics and webhooks certificates
 	var metricsCertWatcher, webhookCertWatcher *certwatcher.CertWatcher
@@ -413,7 +425,8 @@ func main() {
 		Validator:  validator,
 		DefaultRef: gitRef,
 
-		RequireAllowedNamespaces: requireNamespaces,
+		RequireAllowedNamespaces:       requireNamespaces,
+		RequireExternalSecretAllowlist: requireSecretAllowlist,
 
 		SecretCache: mgr.GetCache(),
 

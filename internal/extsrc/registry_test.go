@@ -129,6 +129,15 @@ func TestSpec_ExtractJSONKey(t *testing.T) {
 	assert.Equal(t, "custom", string(got))
 }
 
+func TestDeniedError(t *testing.T) {
+
+	var err error = &DeniedError{Reason: "R", Message: "m"}
+	var denied *DeniedError
+	require.ErrorAs(t, err, &denied)
+	assert.Equal(t, "R", denied.Reason)
+	assert.Equal(t, "m", err.Error())
+}
+
 func TestInvalidRefError(t *testing.T) {
 
 	cause := errors.New("bad stage")

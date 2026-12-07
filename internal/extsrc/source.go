@@ -54,6 +54,16 @@ func (e *InvalidRefError) Error() string { return e.Err.Error() }
 
 func (e *InvalidRefError) Unwrap() error { return e.Err }
 
+// DeniedError middleware 가 정책으로 ref 를 거부했다(예: OctoRepository 별 허용 목록). provider 를 부르지
+// 않았으므로 조회 실패가 아니다. 파이프라인은 Reason 과 Message 를 그대로 status 로 낸다. Message 에는
+// 정책 내용(허용 패턴 등)을 넣지 않는다. status 는 values.yaml 작성자보다 넓게 읽힐 수 있다.
+type DeniedError struct {
+	Reason  string
+	Message string
+}
+
+func (e *DeniedError) Error() string { return e.Message }
+
 // Reasons 실패 단계별 status Ready 조건 reason. 공개 API 이므로 provider 마다 이전 값을 그대로 쓴다.
 type Reasons struct {
 	// NotConfigured 컨트롤러에 provider 가 설정되지 않았다.

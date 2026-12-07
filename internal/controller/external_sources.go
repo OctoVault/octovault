@@ -138,6 +138,12 @@ func (r *OctoVaultReconciler) resolveExternalItem(ctx context.Context, key strin
 		Stage:          it.Stage,
 		WithDecryption: it.WithDecryption == nil || *it.WithDecryption,
 	})
+	var denied *extsrc.DeniedError
+	if errors.As(err, &denied) {
+
+		// 정책(허용 목록)이 막았다. provider 는 불리지 않았다.
+		return nil, nil, &itemFailure{reason: denied.Reason, message: denied.Message}
+	}
 	var invalid *extsrc.InvalidRefError
 	if errors.As(err, &invalid) {
 
@@ -168,11 +174,13 @@ func (r *OctoVaultReconciler) resolveExternalItem(ctx context.Context, key strin
 }
 
 // externalSources 설정된 provider 로 만든 외부 소스 Registry. 처음 쓸 때 한 번 만든다.
+// 모든 소스는 OctoRepository 의 허용 목록(externalSecretAllowlist)을 먼저 거친다.
 func (r *OctoVaultReconciler) externalSources() *extsrc.Registry {
 
 	r.sourcesOnce.Do(func() {
 
 		r.sources = newExternalSources(r.AwsSM, r.AwsPS, r.NcpSM)
+		r.sources.Use(externalSecretAllowlist)
 	})
 
 	return r.sources

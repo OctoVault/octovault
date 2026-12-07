@@ -109,6 +109,11 @@ type OctoVaultReconciler struct {
 	// 쓸 수 없다(fail-closed). 모든 네임스페이스를 허용하려면 "*" 를 넣어야 한다. false(기본)면 빈 목록은
 	// 모든 네임스페이스를 허용한다(--require-allowed-namespaces, REQUIRE_ALLOWED_NAMESPACES).
 	RequireAllowedNamespaces bool
+
+	// RequireExternalSecretAllowlist true 면 OctoRepository 의 spec.externalSecrets 에 목록이 없는 provider 의
+	// 외부 시크릿은 조회하지 않는다(fail-closed). false(기본)면 목록이 없는 provider 는 모든 이름을 허용한다
+	// (--require-external-secret-allowlist, REQUIRE_EXTERNAL_SECRET_ALLOWLIST).
+	RequireExternalSecretAllowlist bool
 }
 
 // +kubebuilder:rbac:groups=octovault.it,resources=octovaults,verbs=get;list;watch;create;update;patch;delete
@@ -216,6 +221,9 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 
 		return ctrl.Result{}, err
 	}
+
+	// values.yaml 이 참조하는 외부 시크릿은 이 OctoRepository 의 허용 목록 안에서만 조회한다.
+	ctx = withExternalSecretPolicy(ctx, orepo, r.RequireExternalSecretAllowlist)
 
 	// 2) Fetch values.yaml
 	valuesYAML, schemaJSON, rev, err := r.tryFetch(ctx, ov, orepo, token)
