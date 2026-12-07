@@ -9,6 +9,7 @@ import (
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 	"github.com/octovault/octovault/internal/extsrc"
+	ncpsm "github.com/octovault/octovault/internal/ncp/secretmanager"
 )
 
 // ReasonExternalSecretNotAllowed values.yaml 항목이 참조한 외부 시크릿이 OctoRepository 의
@@ -66,8 +67,12 @@ func externalSecretAllowlist(spec extsrc.Spec, next extsrc.Source) extsrc.Source
 
 // check ref.Name 이 provider 의 허용 목록에 맞는지. 맞지 않으면 *extsrc.DeniedError.
 // 메시지에는 data 키, provider, OctoRepository 와 필드 이름만 넣는다. 허용 패턴은 넣지 않는다.
+//
+// 항목이 실제로 읽는 시크릿의 provider 와 이름으로 본다(policyTarget). Parameter Store 의 Secrets Manager 참조는
+// Secrets Manager 시크릿이므로 awsSecretsManager 목록으로 본다.
 func (p externalSecretPolicy) check(provider string, ref extsrc.Ref) error {
 
+	provider, name := policyTarget(provider, ref.Name)
 	patterns, field, known := p.patterns(provider)
 	if !known {
 
@@ -87,7 +92,7 @@ func (p externalSecretPolicy) check(provider string, ref extsrc.Ref) error {
 				"requires one (--require-external-secret-allowlist)", ref.Key, p.repo, field)}
 	}
 
-	if slices.ContainsFunc(patterns, func(pattern string) bool { return secretNameMatches(pattern, ref.Name) }) {
+	if slices.ContainsFunc(patterns, func(pattern string) bool { return allowedBy(provider, pattern, name) }) {
 
 		return nil
 	}
@@ -111,10 +116,55 @@ func (p externalSecretPolicy) patterns(provider string) (patterns []string, fiel
 	return nil, "", false
 }
 
+// smReferencePrefix Parameter Store 로 Secrets Manager 시크릿을 읽는 예약 경로. 뒤에 secret-id 가 온다.
+const smReferencePrefix = "/aws/reference/secretsmanager/"
+
+// policyTarget 항목이 실제로 읽는 시크릿의 provider 와 이름.
+//
+// Parameter Store 의 /aws/reference/secretsmanager/<secret-id> 는 Secrets Manager 시크릿을 돌려준다. 이것을
+// awsParameterStore 목록으로 보면 awsSecretsManager 목록을 우회해 다른 팀의 시크릿을 읽을 수 있다. 그래서
+// Secrets Manager 의 secret-id 로 바꿔 본다. 파라미터 ARN(arn:<partition>:ssm:<region>:<account>:parameter/...)
+// 으로 쓴 것도 같다. 예약 경로의 대소문자는 가리지 않는다(넓게 잡아도 막는 쪽이라 안전하다).
+func policyTarget(provider, name string) (string, string) {
+	if provider != extsrc.ProviderAwsParameterStore {
+
+		return provider, name
+	}
+
+	param := name
+	if strings.HasPrefix(param, "arn:") {
+		if _, rest, ok := strings.Cut(param, ":parameter/"); ok {
+
+			param = "/" + rest
+		}
+	}
+
+	if len(param) > len(smReferencePrefix) && strings.EqualFold(param[:len(smReferencePrefix)], smReferencePrefix) {
+
+		return extsrc.ProviderAwsSecretsManager, param[len(smReferencePrefix):]
+	}
+
+	return provider, name
+}
+
+// allowedBy pattern 이 provider 의 name 을 허용하는지.
+//
+// NCP 는 name 이 16자 이상이면 시크릿 ID 로 읽는다(ncpsm.IsSecretIDRef). ID 는 hex 라 이름용 패턴("d*", "cafe**")이
+// 다른 팀 시크릿의 ID 와도 맞을 수 있으므로, ID 는 목록에 그대로 적힌 경우에만 허용한다.
+func allowedBy(provider, pattern, name string) bool {
+	if provider == extsrc.ProviderNcpSecretManager && ncpsm.IsSecretIDRef(name) {
+
+		return pattern == name
+	}
+
+	return secretNameMatches(pattern, name)
+}
+
 // secretNameMatches name 이 pattern 에 맞는지. 대소문자를 구분한다.
 //
 //   - "**" 로 끝나면 그 앞부분으로 시작하는 모든 이름(앞부분은 글자 그대로 비교한다. "**" 만 있으면 전부).
-//   - 그 밖에는 path.Match glob: "*" 와 "?" 는 "/" 를 넘지 않는다.
+//   - 그 밖에는 "/" 로 나눈 마디마다 path.Match glob 으로 맞춘다. 마디 수가 같아야 하므로 "*", "?", "[...]"
+//     어느 것도 "/" 를 넘지 않는다(path.Match 의 문자 클래스는 그대로 쓰면 "/" 와도 맞는다).
 //
 // 잘못된 glob(닫히지 않은 "[" 등)이나 "**" 앞부분에 glob 문자가 있는 패턴은 아무것도 맞지 않는다.
 // CRD 가 대부분 거부하지만, 거부를 우회해 들어온 값이 더 넓게 허용되면 안 된다.
@@ -125,7 +175,19 @@ func secretNameMatches(pattern, name string) bool {
 		return !strings.ContainsAny(prefix, `*?[\`) && strings.HasPrefix(name, prefix)
 	}
 
-	ok, err := path.Match(pattern, name)
+	patternSegs := strings.Split(pattern, "/")
+	nameSegs := strings.Split(name, "/")
+	if len(patternSegs) != len(nameSegs) {
 
-	return err == nil && ok
+		return false
+	}
+
+	for i, seg := range patternSegs {
+		if ok, err := path.Match(seg, nameSegs[i]); err != nil || !ok {
+
+			return false
+		}
+	}
+
+	return true
 }

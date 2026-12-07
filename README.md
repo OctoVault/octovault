@@ -605,8 +605,11 @@ reset instead of continuing to poll. Status moves to `Failed` with reason `RateL
     - **Least-privilege IAM/NCP permissions.** Grant the controller only the secrets and parameters
       `OctoVault`s are meant to use (for AWS, scope `secretsmanager:GetSecretValue` and `ssm:GetParameter` to
       resource ARNs or prefixes rather than `*`). This bounds what any `values.yaml` can reach.
-    - **A per-`OctoRepository` allowlist** ([External secret allowlist](#external-secret-allowlist)), so each
-      repository can only reach its own secrets even though the controller's identity can read more.
+    - **A per-`OctoRepository` allowlist** ([External secret allowlist](#external-secret-allowlist)), which
+      narrows what the `values.yaml` files fetched with that `OctoRepository` can reach. The list is shared by
+      every namespace in its `allowedNamespaces` and every repository it fetches, so it separates tenants only
+      if each tenant has its own `OctoRepository`: tenants that share one can read each other's allowed
+      secrets.
 - Operator writes into the target namespace. Targets are marked with the owning `OctoVault`'s UID
   (`octovault.it/owner-uid`) plus owner labels, **not** with `ownerReferences`, so Kubernetes garbage
   collection never deletes them: deleting an `OctoVault` keeps its targets with any deletion mode, including
@@ -650,16 +653,25 @@ spec:
   case-sensitively:
     - a pattern ending in `**` matches every name that starts with the text before it, compared literally
       (`shared/**` matches `shared/db` and `shared/a/b`; `**` alone matches everything);
-    - any other pattern is a Go [`path.Match`](https://pkg.go.dev/path#Match) glob: `*` matches any run of
-      characters except `/`, `?` one character except `/`, `[...]` a character class (`team-a/*` matches
-      `team-a/db` but not `team-a/x/y`).
+    - any other pattern is matched segment by segment, split at `/`: the pattern and the name must have the
+      same number of segments, and each segment is a Go [`path.Match`](https://pkg.go.dev/path#Match) glob
+      (`*` any run of characters, `?` one character, `[...]` a character class). Nothing in a pattern
+      matches `/` (`team-a/*` matches `team-a/db` but not `team-a/x/y`, and `team-a[^x]db` does not match
+      `team-a/db`).
 
   The CRD rejects `**` anywhere but the end, and glob characters before a trailing `**`. A malformed glob
   (such as an unclosed `[`) matches nothing.
 - The value is matched as written, not resolved: an AWS item referenced by ARN needs a pattern for the ARN
   (for example `arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:team-a/*`), and an NCP item matches
   on whatever `name` holds, a secret name or a 64-character secret ID. Allowing an NCP secret by name does
-  not allow the same secret by ID; list the ID too if items use it.
+  not allow the same secret by ID, and globs never match an ID (an ID is hex, so a name glob could match
+  someone else's ID): list each ID exactly if items use it.
+- An `AwsParameterStore` item that reads a Secrets Manager secret through
+  `/aws/reference/secretsmanager/<secret-id>` (also written as a parameter ARN) is checked against
+  `awsSecretsManager`, with `<secret-id>` as the name, not against `awsParameterStore`.
+- The lists belong to the `OctoRepository`, not to a namespace or a repository: every namespace in its
+  `allowedNamespaces` and every repository fetched with it get the same lists. Give each tenant its own
+  `OctoRepository` if tenants must not reach each other's secrets.
 - An absent or empty list allows every name for that provider, so existing `OctoRepository`s keep working.
   Run the controller with `--require-external-secret-allowlist` (or `REQUIRE_EXTERNAL_SECRET_ALLOWLIST=true`)
   to fail closed: a provider without a list then allows nothing, and `["**"]` allows everything on purpose.

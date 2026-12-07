@@ -65,6 +65,8 @@ type OctoRepositorySpec struct {
 	// values.yaml can read any secret the controller's cloud identity can read.
 	// An absent or empty list allows every name for that provider, unless the controller runs
 	// with --require-external-secret-allowlist, in which case it allows none.
+	// The lists apply to every namespace in allowedNamespaces and every repository fetched with
+	// this OctoRepository alike: they do not separate tenants that share one OctoRepository.
 	// +optional
 	ExternalSecrets *ExternalSecretsAllowlist `json:"externalSecrets,omitempty"`
 }
@@ -75,11 +77,18 @@ type OctoRepositorySpec struct {
 // (leading and trailing spaces removed), case-sensitively:
 //   - a pattern ending in "**" matches every name that starts with the text before it,
 //     which is compared literally ("prod/**" matches "prod/db" and "prod/a/b"; "**" matches everything);
-//   - any other pattern is a path.Match glob: "*" matches any run of characters except "/",
-//     "?" one character except "/", and "[...]" a character class ("prod/*" matches "prod/db"
-//     but not "prod/a/b").
+//   - any other pattern is matched segment by segment, split at "/": pattern and name must have
+//     the same number of segments, and each segment is a path.Match glob ("*" any run of
+//     characters, "?" one character, "[...]" a character class). So nothing in it matches "/"
+//     ("prod/*" matches "prod/db" but not "prod/a/b"; "prod[^x]db" does not match "prod/db").
 //
 // A malformed glob matches nothing.
+//
+// An AwsParameterStore item whose name is a Secrets Manager reference
+// (/aws/reference/secretsmanager/<secret-id>, also as a parameter ARN) reads a Secrets Manager
+// secret, so it is checked against AwsSecretsManager with <secret-id> as the name.
+// An NcpSecretManager item that references a secret by ID is allowed only by an entry equal to
+// that ID: name globs never match an ID.
 type ExternalSecretsAllowlist struct {
 	// AwsSecretsManager patterns for AwsSecretManager items (a secret name or ARN, as written).
 	// +optional
@@ -99,7 +108,7 @@ type ExternalSecretsAllowlist struct {
 
 	// NcpSecretManager patterns for NcpSecretManager items. They match the value written in
 	// `name`, which is either a secret name or a secret ID: an item that references a secret by
-	// ID is allowed only by a pattern that matches the ID.
+	// ID is allowed only by an entry equal to that ID.
 	// +optional
 	// +listType=set
 	// +kubebuilder:validation:items:MinLength=1

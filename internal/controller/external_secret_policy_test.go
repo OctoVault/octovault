@@ -237,3 +237,83 @@ spec:
 		assert.NotContains(t, got.Status.Message, "team-b/db", tc.name)
 	}
 }
+
+// Parameter Store 의 /aws/reference/secretsmanager/<secret-id> 는 Secrets Manager 시크릿을 읽는다. awsParameterStore
+// 목록이 아니라 awsSecretsManager 목록으로 본다(파라미터 ARN 으로 써도, 예약 경로의 대소문자가 달라도 같다).
+func TestExternalSecretAllowlist_ParameterStoreSecretsManagerReference(t *testing.T) {
+
+	list := &octovaultv1alpha1.ExternalSecretsAllowlist{
+		AwsParameterStore: []string{"/**"},
+		AwsSecretsManager: []string{"team-a/*"},
+	}
+	cases := []struct {
+		name    string
+		param   string
+		allowed bool
+	}{
+		{"plain parameter", "/team-b/db", true},
+		{"other team's secret", "/aws/reference/secretsmanager/team-b/db", false},
+		{"other team's secret, different case", "/AWS/Reference/SecretsManager/team-b/db", false},
+		{"other team's secret by ARN", "arn:aws:ssm:ap-northeast-2:123456789012:parameter/aws/reference/secretsmanager/team-b/db", false},
+		{"own secret", "/aws/reference/secretsmanager/team-a/db", true},
+	}
+	for _, tc := range cases {
+
+		ps := &fakeAwsPS{value: "v"}
+		rec := &OctoVaultReconciler{AwsPS: ps}
+		_, _, f := rec.resolveSecretItem(allowlistCtx(list, true), "K", valuesItem{Type: "AwsParameterStore", Name: tc.param})
+		if tc.allowed {
+
+			require.Nil(t, f, tc.name)
+			assert.Equal(t, tc.param, ps.last.name, tc.name)
+			continue
+		}
+
+		require.NotNil(t, f, tc.name)
+		assert.Equal(t, ReasonExternalSecretNotAllowed, f.reason, tc.name)
+		assert.Contains(t, f.message, "spec.externalSecrets.awsSecretsManager", tc.name)
+		assert.Empty(t, ps.last.name, "%s: a denied item must not reach the provider", tc.name)
+	}
+}
+
+// NCP 시크릿 ID 는 hex 라 이름용 glob 이 다른 시크릿의 ID 와도 맞을 수 있다. ID 는 목록에 그대로 적혀야 허용한다.
+func TestExternalSecretAllowlist_NcpIDNeedsExactEntry(t *testing.T) {
+
+	ncp := &fakeNcpProvider{values: map[string]map[string]string{ncpTestSecretID: {"active": "v"}}}
+	rec := &OctoVaultReconciler{NcpSM: ncp}
+	item := valuesItem{Type: "NcpSecretManager", Name: ncpTestSecretID}
+
+	for _, pattern := range []string{ncpTestSecretID[:1] + "*", ncpTestSecretID[:4] + "**", "**"} {
+
+		_, _, f := rec.resolveSecretItem(allowlistCtx(&octovaultv1alpha1.ExternalSecretsAllowlist{NcpSecretManager: []string{pattern}}, true), "K", item)
+		require.NotNil(t, f, pattern)
+		assert.Equal(t, ReasonExternalSecretNotAllowed, f.reason, pattern)
+	}
+	assert.Empty(t, ncp.calls)
+
+	_, _, f := rec.resolveSecretItem(allowlistCtx(&octovaultv1alpha1.ExternalSecretsAllowlist{NcpSecretManager: []string{ncpTestSecretID}}, true), "K", item)
+	require.Nil(t, f)
+	assert.Len(t, ncp.calls, 1)
+}
+
+// 문자 클래스와 "?" 도 "/" 를 넘지 않는다(path.Match 를 그대로 쓰면 "[^x]" 가 "/" 와 맞는다).
+func TestSecretNameMatches_NothingCrossesSlash(t *testing.T) {
+
+	cases := []struct {
+		pattern, name string
+		want          bool
+	}{
+		{"prod[^x]db", "prod/db", false},
+		{"prod[^x]db", "prod-db", true},
+		{"prod?db", "prod/db", false},
+		{"team-a/*", "team-a/db", true},
+		{"team-a/*", "team-a/x/y", false},
+		{"*/db", "team-a/db", true},
+		{"team-a/**", "team-a/x/y", true},
+		{"team-[/**", "team-[/x", false},
+		{"team-[", "team-[", false},
+	}
+	for _, tc := range cases {
+		assert.Equal(t, tc.want, secretNameMatches(tc.pattern, tc.name), "%q vs %q", tc.pattern, tc.name)
+	}
+}

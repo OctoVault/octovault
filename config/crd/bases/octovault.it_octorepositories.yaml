@@ -90,6 +90,8 @@ spec:
                   values.yaml can read any secret the controller's cloud identity can read.
                   An absent or empty list allows every name for that provider, unless the controller runs
                   with --require-external-secret-allowlist, in which case it allows none.
+                  The lists apply to every namespace in allowedNamespaces and every repository fetched with
+                  this OctoRepository alike: they do not separate tenants that share one OctoRepository.
                 properties:
                   awsParameterStore:
                     description: AwsParameterStore patterns for AwsParameterStore
@@ -115,7 +117,7 @@ spec:
                     description: |-
                       NcpSecretManager patterns for NcpSecretManager items. They match the value written in
                       `name`, which is either a secret name or a secret ID: an item that references a secret by
-                      ID is allowed only by a pattern that matches the ID.
+                      ID is allowed only by an entry equal to that ID.
                     items:
                       maxLength: 2048
                       minLength: 1
