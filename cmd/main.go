@@ -107,8 +107,10 @@ func main() {
 		"If set, an OctoRepository with an empty spec.allowedNamespaces may not be used from any namespace "+
 			"(list \"*\" to allow every namespace). Also enabled by REQUIRE_ALLOWED_NAMESPACES=true.")
 	flag.BoolVar(&requireExternalSecretAllowlist, "require-external-secret-allowlist", false,
-		"If set, an external secret is fetched only if the OctoRepository's spec.externalSecrets lists a matching "+
-			"pattern for its provider (\"**\" allows every name). Also enabled by REQUIRE_EXTERNAL_SECRET_ALLOWLIST=true.")
+		"If set, an external secret is fetched only if the OctoRepository's spec.externalSecrets has an entry for its "+
+			"provider whose pattern matches the name and whose namespaces include the OctoVault's namespace "+
+			"(pattern \"**\" allows every name, namespace \"*\" every namespace). Also enabled by "+
+			"REQUIRE_EXTERNAL_SECRET_ALLOWLIST=true.")
 
 	opts := zap.Options{
 		Development: true,

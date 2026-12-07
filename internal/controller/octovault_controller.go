@@ -234,8 +234,9 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 		return ctrl.Result{}, err
 	}
 
-	// values.yaml 이 참조하는 외부 시크릿은 이 OctoRepository 의 허용 목록 안에서만 조회한다.
-	ctx = withExternalSecretPolicy(ctx, orepo, r.RequireExternalSecretAllowlist)
+	// values.yaml 이 참조하는 외부 시크릿은 이 OctoRepository 의 허용 목록 가운데 OctoVault 의 네임스페이스에
+	// 적용되는 항목 안에서만 조회한다.
+	ctx = withExternalSecretPolicy(ctx, newExternalSecretPolicy(orepo, ov.Namespace, r.RequireExternalSecretAllowlist))
 
 	// 2) Fetch values.yaml
 	valuesYAML, schemaJSON, rev, err := r.tryFetch(ctx, ov, orepo, token)

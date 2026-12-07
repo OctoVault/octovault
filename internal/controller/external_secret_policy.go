@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"path"
-	"slices"
 	"strings"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
@@ -18,10 +17,13 @@ const ReasonExternalSecretNotAllowed = "ExternalSecretNotAllowed"
 
 // externalSecretPolicy OctoVault 하나를 동기화하는 동안 외부 시크릿 조회에 적용할 OctoRepository 의 정책.
 //
-// Registry 는 컨트롤러에 하나라서 OctoRepository 마다 다른 정책은 context 로 넘긴다(withExternalSecretPolicy).
+// Registry 는 컨트롤러에 하나라서 OctoVault 마다 다른 정책은 context 로 넘긴다(withExternalSecretPolicy).
 type externalSecretPolicy struct {
 	// repo 정책을 가진 OctoRepository 이름. 메시지에만 쓴다.
 	repo string
+
+	// namespace 동기화하는 OctoVault 의 네임스페이스. 이 네임스페이스에 적용되는 항목만 본다.
+	namespace string
 
 	allowlist octovaultv1alpha1.ExternalSecretsAllowlist
 
@@ -31,15 +33,20 @@ type externalSecretPolicy struct {
 
 type externalSecretPolicyKey struct{}
 
-// withExternalSecretPolicy ctx 로 하는 외부 시크릿 조회에 orepo 의 허용 목록을 적용한다.
-func withExternalSecretPolicy(ctx context.Context, orepo *octovaultv1alpha1.OctoRepository, requireList bool) context.Context {
+// newExternalSecretPolicy namespace 의 OctoVault 가 orepo 로 하는 외부 시크릿 조회에 적용할 정책.
+func newExternalSecretPolicy(orepo *octovaultv1alpha1.OctoRepository, namespace string, requireList bool) externalSecretPolicy {
 
-	p := externalSecretPolicy{repo: orepo.Name, requireList: requireList}
+	p := externalSecretPolicy{repo: orepo.Name, namespace: namespace, requireList: requireList}
 	if orepo.Spec.ExternalSecrets != nil {
 
 		p.allowlist = *orepo.Spec.ExternalSecrets
 	}
 
+	return p
+}
+
+// withExternalSecretPolicy ctx 로 하는 외부 시크릿 조회에 p 를 적용한다.
+func withExternalSecretPolicy(ctx context.Context, p externalSecretPolicy) context.Context {
 	return context.WithValue(ctx, externalSecretPolicyKey{}, p)
 }
 
@@ -66,14 +73,17 @@ func externalSecretAllowlist(spec extsrc.Spec, next extsrc.Source) extsrc.Source
 }
 
 // check ref.Name 이 provider 의 허용 목록에 맞는지. 맞지 않으면 *extsrc.DeniedError.
-// 메시지에는 data 키, provider, OctoRepository 와 필드 이름만 넣는다. 허용 패턴은 넣지 않는다.
+// 메시지에는 data 키, provider, 네임스페이스, OctoRepository 와 필드 이름만 넣는다. 허용 패턴은 넣지 않는다.
 //
 // 항목이 실제로 읽는 시크릿의 provider 와 이름으로 본다(policyTarget). Parameter Store 의 Secrets Manager 참조는
 // Secrets Manager 시크릿이므로 awsSecretsManager 목록으로 본다.
+//
+// 목록이 비어 있지 않으면 OctoVault 의 네임스페이스에 적용되는 항목 가운데 패턴이 맞는 것이 있어야 한다.
+// OctoRepository 를 함께 쓰는 다른 네임스페이스의 항목으로는 허용되지 않는다.
 func (p externalSecretPolicy) check(provider string, ref extsrc.Ref) error {
 
 	provider, name := policyTarget(provider, ref.Name)
-	patterns, field, known := p.patterns(provider)
+	rules, field, known := p.rules(provider)
 	if !known {
 
 		// 허용 목록 필드가 없는 provider 는 허용 여부를 판단할 수 없으므로 막는다.
@@ -81,7 +91,7 @@ func (p externalSecretPolicy) check(provider string, ref extsrc.Ref) error {
 			Message: fmt.Sprintf("data item %q: OctoRepository %q has no allowlist for %s", ref.Key, p.repo, provider)}
 	}
 
-	if len(patterns) == 0 {
+	if len(rules) == 0 {
 		if !p.requireList {
 
 			return nil
@@ -92,18 +102,34 @@ func (p externalSecretPolicy) check(provider string, ref extsrc.Ref) error {
 				"requires one (--require-external-secret-allowlist)", ref.Key, p.repo, field)}
 	}
 
-	if slices.ContainsFunc(patterns, func(pattern string) bool { return allowedBy(provider, pattern, name) }) {
+	applies := false
+	for _, rule := range rules {
+		if !ruleAppliesTo(rule, p.namespace) {
 
-		return nil
+			continue
+		}
+
+		applies = true
+		if allowedBy(provider, rule.Pattern, name) {
+
+			return nil
+		}
+	}
+
+	if !applies {
+
+		return &extsrc.DeniedError{Reason: ReasonExternalSecretNotAllowed,
+			Message: fmt.Sprintf("data item %q: OctoRepository %q has no spec.externalSecrets.%s entry for namespace %q",
+				ref.Key, p.repo, field, p.namespace)}
 	}
 
 	return &extsrc.DeniedError{Reason: ReasonExternalSecretNotAllowed,
-		Message: fmt.Sprintf("data item %q: the %s reference is not allowed by OctoRepository %q (spec.externalSecrets.%s)",
-			ref.Key, provider, p.repo, field)}
+		Message: fmt.Sprintf("data item %q: the %s reference is not allowed for namespace %q by OctoRepository %q (spec.externalSecrets.%s)",
+			ref.Key, provider, p.namespace, p.repo, field)}
 }
 
-// patterns provider 의 허용 패턴과 그 필드 이름(json). 이 컨트롤러가 모르는 provider 면 known 이 false 다.
-func (p externalSecretPolicy) patterns(provider string) (patterns []string, field string, known bool) {
+// rules provider 의 허용 항목과 그 필드 이름(json). 이 컨트롤러가 모르는 provider 면 known 이 false 다.
+func (p externalSecretPolicy) rules(provider string) (rules []octovaultv1alpha1.ExternalSecretRule, field string, known bool) {
 	switch provider {
 	case extsrc.ProviderAwsSecretsManager:
 		return p.allowlist.AwsSecretsManager, "awsSecretsManager", true
@@ -114,6 +140,13 @@ func (p externalSecretPolicy) patterns(provider string) (patterns []string, fiel
 	}
 
 	return nil, "", false
+}
+
+// ruleAppliesTo rule 이 ns 의 OctoVault 에 적용되는지(namespaces 에 ns 나 "*" 가 있는지).
+//
+// CRD 가 빈 namespaces 를 거부하지만, 거부를 우회해 들어온 빈 목록은 어느 네임스페이스에도 적용하지 않는다.
+func ruleAppliesTo(rule octovaultv1alpha1.ExternalSecretRule, ns string) bool {
+	return namespaceAllowed(rule.Namespaces, ns, true)
 }
 
 // smReferencePrefix Parameter Store 로 Secrets Manager 시크릿을 읽는 예약 경로. 뒤에 secret-id 가 온다.

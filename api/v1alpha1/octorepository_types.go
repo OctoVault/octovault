@@ -61,17 +61,22 @@ type OctoRepositorySpec struct {
 	AllowedNamespaces []string `json:"allowedNamespaces,omitempty"`
 
 	// ExternalSecrets limits which external secrets the values.yaml files fetched with this
-	// OctoRepository may reference, per provider. Without it, anyone who can edit such a
-	// values.yaml can read any secret the controller's cloud identity can read.
+	// OctoRepository may reference, per provider and per namespace. Without it, anyone who can
+	// edit such a values.yaml can read any secret the controller's cloud identity can read.
 	// An absent or empty list allows every name for that provider, unless the controller runs
 	// with --require-external-secret-allowlist, in which case it allows none.
-	// The lists apply to every namespace in allowedNamespaces and every repository fetched with
-	// this OctoRepository alike: they do not separate tenants that share one OctoRepository.
+	// Every entry names the namespaces it applies to, so tenants that share one OctoRepository
+	// can be given different secrets. The lists do not tell apart the repositories an
+	// OctoVault in the same namespace fetches from.
 	// +optional
 	ExternalSecrets *ExternalSecretsAllowlist `json:"externalSecrets,omitempty"`
 }
 
-// ExternalSecretsAllowlist name patterns allowed per external secret provider.
+// ExternalSecretsAllowlist entries allowed per external secret provider.
+//
+// An item is allowed if at least one entry of its provider's list applies to the OctoVault's
+// namespace (namespaces holds that namespace or "*") and its pattern matches the item's name.
+// When a list is not empty, a namespace that no entry applies to is allowed nothing from it.
 //
 // Each pattern is matched against the item's `name` exactly as written in values.yaml
 // (leading and trailing spaces removed), case-sensitively:
@@ -90,31 +95,49 @@ type OctoRepositorySpec struct {
 // An NcpSecretManager item that references a secret by ID is allowed only by an entry equal to
 // that ID: name globs never match an ID.
 type ExternalSecretsAllowlist struct {
-	// AwsSecretsManager patterns for AwsSecretManager items (a secret name or ARN, as written).
+	// AwsSecretsManager entries for AwsSecretManager items (a secret name or ARN, as written).
 	// +optional
-	// +listType=set
-	// +kubebuilder:validation:items:MinLength=1
-	// +kubebuilder:validation:items:MaxLength=2048
-	// +kubebuilder:validation:items:Pattern=`^([^*?\[\\]*\*\*|(\*?[^*])*\*?)$`
-	AwsSecretsManager []string `json:"awsSecretsManager,omitempty"`
+	// +listType=map
+	// +listMapKey=pattern
+	AwsSecretsManager []ExternalSecretRule `json:"awsSecretsManager,omitempty"`
 
-	// AwsParameterStore patterns for AwsParameterStore items (a parameter name or ARN, as written).
+	// AwsParameterStore entries for AwsParameterStore items (a parameter name or ARN, as written).
 	// +optional
-	// +listType=set
-	// +kubebuilder:validation:items:MinLength=1
-	// +kubebuilder:validation:items:MaxLength=2048
-	// +kubebuilder:validation:items:Pattern=`^([^*?\[\\]*\*\*|(\*?[^*])*\*?)$`
-	AwsParameterStore []string `json:"awsParameterStore,omitempty"`
+	// +listType=map
+	// +listMapKey=pattern
+	AwsParameterStore []ExternalSecretRule `json:"awsParameterStore,omitempty"`
 
-	// NcpSecretManager patterns for NcpSecretManager items. They match the value written in
+	// NcpSecretManager entries for NcpSecretManager items. Patterns match the value written in
 	// `name`, which is either a secret name or a secret ID: an item that references a secret by
 	// ID is allowed only by an entry equal to that ID.
 	// +optional
+	// +listType=map
+	// +listMapKey=pattern
+	NcpSecretManager []ExternalSecretRule `json:"ncpSecretManager,omitempty"`
+}
+
+// ExternalSecretRule allows the external secrets whose name matches Pattern to the OctoVaults
+// in Namespaces.
+type ExternalSecretRule struct {
+	// Pattern the item's `name` must match, as written in values.yaml and case-sensitively.
+	// A trailing "**" matches every name that starts with the text before it (compared literally;
+	// "**" is allowed nowhere else, and no glob character may come before it). Any other pattern
+	// is matched segment by segment, split at "/", with path.Match globs, so nothing in it
+	// matches "/". A malformed glob matches nothing.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:Pattern=`^([^*?\[\\]*\*\*|(\*?[^*])*\*?)$`
+	Pattern string `json:"pattern"`
+
+	// Namespaces the entry applies to: exact namespace names, or "*" for every namespace the
+	// OctoRepository's allowedNamespaces lets in. Required, so that an entry written for one
+	// tenant is not opened to the other namespaces sharing the OctoRepository by accident.
 	// +listType=set
+	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:items:MinLength=1
-	// +kubebuilder:validation:items:MaxLength=2048
-	// +kubebuilder:validation:items:Pattern=`^([^*?\[\\]*\*\*|(\*?[^*])*\*?)$`
-	NcpSecretManager []string `json:"ncpSecretManager,omitempty"`
+	// +kubebuilder:validation:items:MaxLength=63
+	// +kubebuilder:validation:items:Pattern=`^(\*|[a-z0-9]([-a-z0-9]*[a-z0-9])?)$`
+	Namespaces []string `json:"namespaces"`
 }
 
 // OctoRepositoryStatus defines the observed state of OctoRepository.

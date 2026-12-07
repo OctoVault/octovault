@@ -114,11 +114,19 @@ spec:
     - team-a
     - team-b
   externalSecrets:                   # optional; see "External secret allowlist" below
-    awsSecretsManager: ["team-a/*", "shared/**"]
-    awsParameterStore: ["/team-a/**"]
-    ncpSecretManager: ["team-a-*"]
+    awsSecretsManager:
+      - pattern: "team-a/*"
+        namespaces: [team-a]
+      - pattern: "shared/**"
+        namespaces: ["*"]
+    awsParameterStore:
+      - pattern: "/team-a/**"
+        namespaces: [team-a]
+    ncpSecretManager:
+      - pattern: "team-b-*"
+        namespaces: [team-b]
 ```
-`externalSecrets` limits which external secrets the `values.yaml` files read through this `OctoRepository` may reference; see [External secret allowlist](#external-secret-allowlist).
+`externalSecrets` limits which external secrets the `values.yaml` files read through this `OctoRepository` may reference, and from which namespaces; see [External secret allowlist](#external-secret-allowlist).
 
 `allowedNamespaces` limits which namespaces' `OctoVault`s may use this `OctoRepository`. Leaving it empty (or unset) allows every namespace, unless the controller runs with `--require-allowed-namespaces` (see [Permissions & security](#permissions--security)): then an empty list allows no namespace. Entries are exact namespace names, plus `"*"`, which allows every namespace in either mode; there are no other wildcards, prefixes or label selectors. Once the CRDs from this release are applied, the API server rejects any entry that is not a namespace name or `"*"`, such as `team-*`. With an older CRD (for example after a `helm upgrade`, which does not update `crds/`) such an entry is accepted and treated as a literal namespace name that matches nothing, so the namespaces it was meant to cover fail with `NamespaceNotAllowed`. The token can read every repository it has access to, so set this in multi-tenant clusters. An `OctoVault` in an unlisted namespace fails with reason `NamespaceNotAllowed`. Because an older
 `OctoRepository` CRD would silently drop the field (and so allow every namespace), the controller checks the
@@ -466,7 +474,7 @@ kubectl apply -f config/crd/bases/      # CRDs
 | `NCLOUD_ACCESS_KEY_ID` / `NCLOUD_SECRET_KEY` | NCP static keys from environment variables. | *(none)* |
 | `NCLOUD_ACCESS_KEY_ID_FILE` / `NCLOUD_SECRET_KEY_FILE` | NCP static keys from files (a mounted `Secret`); re-read when the files change. Setting both these and the variables above is an error. | *(none)* |
 | `NCP_USE_SERVER_ROLE`    | Use the VPC server's Server Role when no other NCP credential source is set. | `false` |
-| `REQUIRE_EXTERNAL_SECRET_ALLOWLIST` | Same as the `--require-external-secret-allowlist` flag: an external secret is fetched only if the `OctoRepository`'s `spec.externalSecrets` has a matching pattern for its provider. Either the flag or this variable turns it on; a value that is not a boolean stops the controller at startup. | `false` |
+| `REQUIRE_EXTERNAL_SECRET_ALLOWLIST` | Same as the `--require-external-secret-allowlist` flag: an external secret is fetched only if the `OctoRepository`'s `spec.externalSecrets` has an entry for its provider that matches the name and applies to the `OctoVault`'s namespace. Either the flag or this variable turns it on; a value that is not a boolean stops the controller at startup. | `false` |
 | `REQUIRE_ALLOWED_NAMESPACES` | Same as the `--require-allowed-namespaces` flag: an `OctoRepository` with an empty `allowedNamespaces` may not be used from any namespace. Either the flag or this variable turns it on; neither can turn off what the other turned on. A value that is not a boolean stops the controller at startup. | `false` |
 
 ---
@@ -544,7 +552,7 @@ If the old key is deleted before the controller picks up the new one, NCP items 
 | `NcpSecretFetchFailed` | NCP returned an error, or the name was not found. The message carries the NCP error code and a hint (permission, authentication, a secret scheduled for deletion, a possible global-key secret). |
 | `NcpSecretJSONKeyError` | `jsonKey` was not found in the value. |
 | `InvalidData` | Missing `name`, an unknown `stage`, or an NCP-only field on another type. |
-| `ExternalSecretNotAllowed` | The `OctoRepository`'s `spec.externalSecrets.ncpSecretManager` does not allow the `name` (see [External secret allowlist](#external-secret-allowlist)). |
+| `ExternalSecretNotAllowed` | The `OctoRepository`'s `spec.externalSecrets.ncpSecretManager` does not allow the `name` for the `OctoVault`'s namespace (see [External secret allowlist](#external-secret-allowlist)). |
 
 ---
 
@@ -606,10 +614,11 @@ reset instead of continuing to poll. Status moves to `Failed` with reason `RateL
       `OctoVault`s are meant to use (for AWS, scope `secretsmanager:GetSecretValue` and `ssm:GetParameter` to
       resource ARNs or prefixes rather than `*`). This bounds what any `values.yaml` can reach.
     - **A per-`OctoRepository` allowlist** ([External secret allowlist](#external-secret-allowlist)), which
-      narrows what the `values.yaml` files fetched with that `OctoRepository` can reach. The list is shared by
-      every namespace in its `allowedNamespaces` and every repository it fetches, so it separates tenants only
-      if each tenant has its own `OctoRepository`: tenants that share one can read each other's allowed
-      secrets.
+      narrows what the `values.yaml` files fetched with that `OctoRepository` can reach. Each entry names the
+      namespaces it applies to, so namespaces that share an `OctoRepository` can be limited to their own
+      secrets. It does not tell apart the repositories that `OctoVault`s in the same namespace fetch from:
+      anyone who can edit a `values.yaml` read by an `OctoVault` in a namespace can reach every secret allowed
+      for that namespace.
 - Operator writes into the target namespace. Targets are marked with the owning `OctoVault`'s UID
   (`octovault.it/owner-uid`) plus owner labels, **not** with `ownerReferences`, so Kubernetes garbage
   collection never deletes them: deleting an `OctoVault` keeps its targets with any deletion mode, including
@@ -636,18 +645,38 @@ reset instead of continuing to poll. Status moves to `Failed` with reason `RateL
 ### External secret allowlist
 
 `OctoRepository.spec.externalSecrets` lists, per provider, the names that `values.yaml` items fetched with that
-`OctoRepository` may reference:
+`OctoRepository` may reference, and the namespaces of the `OctoVault`s that may reference them:
 
 ```yaml
 spec:
+  allowedNamespaces: [team-a, team-b]
   externalSecrets:
-    awsSecretsManager: ["team-a/*", "shared/**"]
-    awsParameterStore: ["/team-a/**"]
-    ncpSecretManager: ["team-a-*"]
+    awsSecretsManager:
+      - pattern: "team-a/*"
+        namespaces: [team-a]
+      - pattern: "team-b/*"
+        namespaces: [team-b]
+      - pattern: "shared/**"
+        namespaces: ["*"]        # every namespace in allowedNamespaces
+    awsParameterStore:
+      - pattern: "/team-a/**"
+        namespaces: [team-a]
+    ncpSecretManager:
+      - pattern: "team-b-*"
+        namespaces: [team-b]
 ```
 
+- An item is allowed if an entry in its provider's list applies to the `OctoVault`'s namespace (`namespaces`
+  holds that namespace or `"*"`) and its `pattern` matches the item's `name`. Above, an `OctoVault` in
+  `team-b` cannot read `team-a/db`: the `team-a/*` entry does not apply to it. A namespace that no entry
+  of a non-empty list applies to gets nothing from that provider (in the example, `team-b` can read no
+  Parameter Store parameter and `team-a` no NCP secret).
+- `namespaces` is required and must not be empty, so an entry is never opened to every namespace by
+  omission. Its items are exact namespace names or `"*"`, which means every namespace the
+  `OctoRepository`'s `allowedNamespaces` lets in; the CRD rejects anything else, such as `team-*`. Each
+  `pattern` may appear only once per list: list all its namespaces in one entry.
 - The check runs before anything is fetched: a denied item never reaches AWS or NCP. The `OctoVault` fails
-  with reason `ExternalSecretNotAllowed`; the message names the data key, the provider and the
+  with reason `ExternalSecretNotAllowed`; the message names the data key, the provider, the namespace and the
   `OctoRepository` field, but not the patterns.
 - Patterns are matched against the item's `name` exactly as written (leading and trailing spaces removed),
   case-sensitively:
@@ -669,12 +698,13 @@ spec:
 - An `AwsParameterStore` item that reads a Secrets Manager secret through
   `/aws/reference/secretsmanager/<secret-id>` (also written as a parameter ARN) is checked against
   `awsSecretsManager`, with `<secret-id>` as the name, not against `awsParameterStore`.
-- The lists belong to the `OctoRepository`, not to a namespace or a repository: every namespace in its
-  `allowedNamespaces` and every repository fetched with it get the same lists. Give each tenant its own
-  `OctoRepository` if tenants must not reach each other's secrets.
+- Entries are per namespace, not per repository: `OctoVault`s in the same namespace get the same entries
+  whichever repository they fetch from. Use separate namespaces (or separate `OctoRepository`s) for tenants
+  that must not reach each other's secrets.
 - An absent or empty list allows every name for that provider, so existing `OctoRepository`s keep working.
   Run the controller with `--require-external-secret-allowlist` (or `REQUIRE_EXTERNAL_SECRET_ALLOWLIST=true`)
-  to fail closed: a provider without a list then allows nothing, and `["**"]` allows everything on purpose.
+  to fail closed: a provider without a list then allows nothing, and an entry with `pattern: "**"` and
+  `namespaces: ["*"]` allows everything on purpose.
   Add the lists before turning it on. With the Helm chart, pass the flag through `controller.extraArgs`.
 - Removing a pattern stops further syncs of the items it allowed, but values already written to targets stay
   until those items are removed or the targets deleted.
