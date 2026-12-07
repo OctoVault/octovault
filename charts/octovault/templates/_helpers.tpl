@@ -309,6 +309,12 @@ default for integer settings and "" for the others, as before.
 {{- /* Tenant boundaries: rendered only when on, so the default env is unchanged and a missing block
        (helm upgrade --reuse-values from an older release) keeps the controller default (off). */ -}}
 {{- with .Values.controller.tenancy -}}
+{{- /* 오타 난 키(requireAllowedNamespace 등)는 아무것도 렌더링하지 않아 경계가 조용히 꺼진 채로 남으므로 거부한다. */ -}}
+{{- range $key, $_ := . -}}
+{{- if not (has $key (list "requireAllowedNamespaces" "requireExternalSecretAllowlist")) -}}
+{{- fail (printf "controller.tenancy has the unknown key %q; use requireAllowedNamespaces or requireExternalSecretAllowlist" $key) -}}
+{{- end -}}
+{{- end -}}
 {{- if include "octovault.bool" (list .requireAllowedNamespaces "controller.tenancy.requireAllowedNamespaces") -}}
 {{- $vars = append $vars (dict "name" "REQUIRE_ALLOWED_NAMESPACES" "value" "true") -}}
 {{- end -}}

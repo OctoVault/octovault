@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 // controller.tenancy 는 켰을 때만 REQUIRE_* 환경 변수를 렌더링한다. 끄거나 블록이 없으면(--reuse-values) 렌더링하지
@@ -64,10 +63,23 @@ func TestTenancy_FalseStringStaysOff(t *testing.T) {
 	assert.NotContains(t, env, "REQUIRE_EXTERNAL_SECRET_ALLOWLIST")
 }
 
-func TestTenancy_SchemaRejectsNonBoolean(t *testing.T) {
+func TestTenancy_RejectsNonBoolean(t *testing.T) {
 
-	out, err := render(t, tenancy(map[string]any{"requireAllowedNamespaces": "yes"}))
+	for _, key := range []string{"requireAllowedNamespaces", "requireExternalSecretAllowlist"} {
+		for _, value := range []any{"yes", 1} {
 
-	require.Error(t, err)
-	assert.Contains(t, out, "controller.tenancy.requireAllowedNamespaces")
+			assertRejected(t, tenancy(map[string]any{key: value}), "controller.tenancy."+key,
+				"controller.tenancy."+key+" must be true or false")
+		}
+	}
+}
+
+// 오타 난 키는 아무것도 렌더링하지 않아 경계가 꺼진 채로 남으므로 렌더링을 실패시킨다.
+func TestTenancy_RejectsUnknownKey(t *testing.T) {
+
+	for _, key := range []string{"requireAllowedNamespace", "requireExternalSecretsAllowlist"} {
+
+		assertRejected(t, tenancy(map[string]any{key: true}), "controller.tenancy",
+			"controller.tenancy has the unknown key \""+key+"\"")
+	}
 }

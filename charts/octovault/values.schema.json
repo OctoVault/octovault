@@ -341,7 +341,8 @@
                 }
               ]
             }
-          }
+          },
+          "additionalProperties": false
         },
         "extraEnv": {
           "type": "array",
