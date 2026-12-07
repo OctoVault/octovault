@@ -11,7 +11,11 @@
           "type": "string"
         },
         "tag": {
-          "type": "string"
+          "description": "A number (e.g. a numeric build tag from --set image.tag=20241207) is rendered as written.",
+          "type": [
+            "string",
+            "number"
+          ]
         },
         "pullPolicy": {
           "type": "string",
@@ -89,18 +93,28 @@
       "type": "object"
     },
     "podSecurityContext": {
-      "description": "null removes the block (see octovault.podSecurityContext).",
+      "description": "Missing or null falls back to the restricted defaults; enabled: false renders no securityContext (see octovault.securityContext).",
       "type": [
         "object",
         "null"
-      ]
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
     },
     "securityContext": {
-      "description": "null removes the block (see octovault.securityContext).",
+      "description": "Missing or null falls back to the restricted defaults; enabled: false renders no securityContext (see octovault.securityContext).",
       "type": [
         "object",
         "null"
-      ]
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
     },
     "controller": {
       "type": "object",
@@ -155,31 +169,58 @@
               ]
             },
             "GIT_CRED_TTL": {
-              "type": "string"
-            },
-            "GIT_API_URL": {
-              "type": "string"
-            },
-            "GIT_REF": {
-              "type": "string"
-            },
-            "GIT_REVISION_FROM_COMMIT": {
               "type": [
                 "string",
-                "boolean"
+                "number"
+              ]
+            },
+            "GIT_API_URL": {
+              "type": [
+                "string",
+                "number"
+              ]
+            },
+            "GIT_REF": {
+              "type": [
+                "string",
+                "number"
+              ]
+            },
+            "GIT_REVISION_FROM_COMMIT": {
+              "description": "true or false; a string \"true\"/\"false\" (any case, e.g. from --set-string) is accepted too.",
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\s*([Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee])?\\s*$"
+                }
               ]
             },
             "GIT_SCHEMA_FILE": {
-              "type": "string"
+              "type": [
+                "string",
+                "number"
+              ]
             },
             "AWS_REGION": {
-              "type": "string"
+              "type": [
+                "string",
+                "number"
+              ]
             },
             "AWS_SM_TTL": {
-              "type": "string"
+              "type": [
+                "string",
+                "number"
+              ]
             },
             "AWS_PS_TTL": {
-              "type": "string"
+              "type": [
+                "string",
+                "number"
+              ]
             },
             "AWS_CACHE_MAX_ENTRIES": {
               "description": "Entries per AWS lookup cache. \"\" uses the controller default.",
@@ -212,7 +253,10 @@
               ]
             },
             "ttl": {
-              "type": "string"
+              "type": [
+                "string",
+                "number"
+              ]
             },
             "cacheMaxEntries": {
               "description": "Entries in the NCP value cache. \"\" uses the controller default.",
@@ -315,13 +359,19 @@
                 "type": [
                   "string",
                   "number",
-                  "boolean"
-                ]
+                  "boolean",
+                  "null"
+                ],
+                "description": "null (value: left empty) renders an empty value."
               },
               "valueFrom": {
-                "type": "object"
+                "type": [
+                  "object",
+                  "null"
+                ]
               }
-            }
+            },
+            "additionalProperties": false
           }
         },
         "extraVolumeMounts": {
@@ -357,10 +407,12 @@
               "type": "string"
             },
             "scheme": {
+              "description": "\"\" leaves the field out (prometheus-operator default).",
               "type": "string",
               "enum": [
                 "http",
-                "https"
+                "https",
+                ""
               ]
             },
             "tlsConfig": {
