@@ -6,8 +6,6 @@ import (
 	"strconv"
 	"strings"
 
-	"k8s.io/apimachinery/pkg/util/validation"
-
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 	"github.com/octovault/octovault/internal/extsrc"
 	ncpsm "github.com/octovault/octovault/internal/ncp/secretmanager"
@@ -36,34 +34,6 @@ func ncpOnlyField(it valuesItem) string {
 
 func ncpFieldNotSupported(key, field string) *itemFailure {
 	return invalidData("data item %q: %s is only supported for NcpSecretManager", key, field)
-}
-
-// validateDataKeys data 항목의 키가 비지 않았고, ConfigMap/Secret 키로 쓸 수 있으며, 서로 겹치지 않는지 본다.
-// API 서버가 거부할 키를 미리 걸러, 재시도해도 실패할 Create/Update 를 보내지 않는다. 키는 앞뒤 공백을 뗀 값으로
-// 비교한다(대상에 쓰는 키와 같은 기준). 겹치는 키를 받으면 뒤 항목이 앞 항목을 조용히 덮어쓰는데,
-// status.externalRefs 에는 둘 다 남아 실제 값과 어긋난다.
-func validateDataKeys(items []valuesItem) *itemFailure {
-
-	seen := make(map[string]struct{}, len(items))
-	for _, it := range items {
-
-		k := strings.TrimSpace(it.Key)
-		if k == "" {
-
-			return invalidData("data.key must be non-empty")
-		}
-		if errs := validation.IsConfigMapKey(k); len(errs) > 0 {
-
-			return invalidData("invalid data.key %q: %s", k, strings.Join(errs, "; "))
-		}
-		if _, dup := seen[k]; dup {
-
-			return invalidData("duplicate data.key %q", k)
-		}
-		seen[k] = struct{}{}
-	}
-
-	return nil
 }
 
 // isTextType type 을 비우거나 Text 면 values.yaml 의 value 를 그대로 쓴다.
