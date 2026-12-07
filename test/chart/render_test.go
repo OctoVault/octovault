@@ -13,7 +13,8 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// 차트를 helm template 으로 렌더링해 결과를 확인한다. helm 이 없으면 건너뛴다.
+// 차트를 helm template 으로 렌더링해 결과를 확인한다. helm 이 없으면 건너뛰지만, CI(CI 환경 변수가 있을 때)에서는
+// 실패한다. helm 이 빠진 CI 가 테스트를 하나도 돌리지 않고 통과하지 않도록.
 
 const (
 	chartDir    = "../../charts/octovault"
@@ -25,13 +26,34 @@ const (
 func render(t *testing.T, values map[string]any) (string, error) {
 
 	t.Helper()
+
+	return renderDir(t, chartDir, values)
+}
+
+// renderChart dir 의 차트를 기본 values 로 렌더링하고, 실패하면 테스트를 멈춘다.
+func renderChart(t *testing.T, dir string) string {
+
+	t.Helper()
+	out, err := renderDir(t, dir, nil)
+	require.NoError(t, err, out)
+
+	return out
+}
+
+// renderDir dir 의 차트를 helm template 으로 렌더링한다.
+func renderDir(t *testing.T, dir string, values map[string]any) (string, error) {
+
+	t.Helper()
 	helm, err := exec.LookPath("helm")
 	if err != nil {
+		if os.Getenv("CI") != "" {
 
+			t.Fatal("helm not found in PATH; the chart tests must run in CI")
+		}
 		t.Skip("helm not found in PATH")
 	}
 
-	cmdArgs := []string{"template", releaseName, chartDir, "--namespace", namespace}
+	cmdArgs := []string{"template", releaseName, dir, "--namespace", namespace}
 	if values != nil {
 
 		b, err := yaml.Marshal(values)

@@ -36,8 +36,7 @@ func TestEnv_Defaults(t *testing.T) {
 	assert.Equal(t, "main", env["GIT_REF"].Value)
 	assert.Equal(t, "false", env["GIT_REVISION_FROM_COMMIT"].Value)
 	assert.Equal(t, "1024", env["AWS_CACHE_MAX_ENTRIES"].Value)
-	assert.Contains(t, env, "GIT_SCHEMA_FILE")
-	assert.Empty(t, env["GIT_SCHEMA_FILE"].Value)
+	assert.NotContains(t, env, "GIT_SCHEMA_FILE", "rendered only when set")
 	for name := range env {
 
 		assert.NotRegexp(t, "^(NCP|NCLOUD)_", name, "NCP is off by default")
@@ -80,22 +79,82 @@ func TestEnv_ExtraEnvValueFrom(t *testing.T) {
 	assert.Equal(t, "url", got.ValueFrom.ConfigMapKeyRef.Key)
 }
 
+// position 이름의 env 위치.
+func position(t *testing.T, c corev1.Container, name string) int {
+
+	t.Helper()
+	for i, e := range c.Env {
+
+		if e.Name == name {
+
+			return i
+		}
+	}
+	t.Fatalf("no env %s", name)
+
+	return -1
+}
+
 func TestEnv_ExtraEnvOrder(t *testing.T) {
 
-	// extraEnv 는 차트 변수 뒤에 쓴 순서대로 온다. 그래야 $(VAR) 참조가 앞의 값을 본다.
+	// extraEnv 만 쓰는 이름은 차트 변수 뒤에 쓴 순서대로 오고, 같은 이름은 처음 자리에서 마지막 값으로 바뀐다.
 	c := manager(t, deployment(t, map[string]any{"controller": map[string]any{
 		"extraEnv": []any{
 			map[string]any{"name": "B", "value": "b"},
-			map[string]any{"name": "GIT_REF", "value": "$(B)"},
 			map[string]any{"name": "A", "value": "a"},
 			map[string]any{"name": "B", "value": "b2"},
 		},
 	}}))
 
 	got := names(c)
-	require.GreaterOrEqual(t, len(got), 3)
-	assert.Equal(t, []string{"GIT_REF", "A", "B"}, got[len(got)-3:])
+	require.GreaterOrEqual(t, len(got), 2)
+	assert.Equal(t, []string{"B", "A"}, got[len(got)-2:])
 	assert.Equal(t, "b2", envOf(t, c)["B"].Value, "the last entry with a name wins")
+}
+
+func TestEnv_OverrideStaysInPlace(t *testing.T) {
+
+	// 차트 변수를 덮어쓴 항목은 차트 자리에 남는다. 그 앞에 쓴 extraEnv 항목의 참조도 덮어쓴 값을 본다.
+	c := manager(t, deployment(t, map[string]any{"controller": map[string]any{
+		"extraEnv": []any{
+			map[string]any{"name": "SCHEMA_URL", "value": "$(GIT_API_URL)/schema"},
+			map[string]any{"name": "GIT_API_URL", "value": "https://ghe/api"},
+		},
+	}}))
+
+	assert.Equal(t, position(t, c, "GIT_CRED_TTL")+1, position(t, c, "GIT_API_URL"), "stays at the chart's position")
+	assert.Less(t, position(t, c, "GIT_API_URL"), position(t, c, "SCHEMA_URL"))
+	assert.Equal(t, "https://ghe/api", envOf(t, c)["GIT_API_URL"].Value)
+}
+
+func TestEnv_ReferencesComeAfterTheirVariable(t *testing.T) {
+
+	// 차트 변수를 덮어쓴 값이 extraEnv 에만 있는 변수를 참조하면, 그 변수 뒤로 옮겨진다.
+	c := manager(t, deployment(t, map[string]any{"controller": map[string]any{
+		"extraEnv": []any{
+			map[string]any{"name": "BRANCH", "value": "release"},
+			map[string]any{"name": "GIT_REF", "value": "$(BRANCH)"},
+			map[string]any{"name": "LITERAL", "value": "$$(MAX_WORKERS) $(UNDEFINED)"},
+			map[string]any{"name": "MAX_WORKERS", "value": "$$(LITERAL)"},
+		},
+	}}))
+
+	assert.Less(t, position(t, c, "BRANCH"), position(t, c, "GIT_REF"))
+	// 참조가 없으면 순서를 바꾸지 않는다. $$(VAR) 는 이스케이프라 참조가 아니다.
+	assert.Equal(t, 0, position(t, c, "MAX_WORKERS"))
+	assert.Less(t, position(t, c, "BRANCH"), position(t, c, "LITERAL"))
+}
+
+func TestEnv_ReferenceCycleFails(t *testing.T) {
+
+	out, err := render(t, map[string]any{"controller": map[string]any{
+		"extraEnv": []any{
+			map[string]any{"name": "A", "value": "$(B)"},
+			map[string]any{"name": "B", "value": "x$$$(A)"},
+		},
+	}})
+	require.Error(t, err, out)
+	assert.Contains(t, out, "form a cycle")
 }
 
 func TestEnv_ExtraEnvOverridesNCPSettings(t *testing.T) {
@@ -113,7 +172,7 @@ func TestEnv_ExtraEnvOverridesNCPSettings(t *testing.T) {
 
 func TestEnv_ExtraEnvCannotChangeNCPCredentialSource(t *testing.T) {
 
-	for _, name := range []string{"NCLOUD_ACCESS_KEY_ID", "NCLOUD_SECRET_KEY_FILE", "NCP_USE_SERVER_ROLE"} {
+	for _, name := range []string{"NCLOUD_ACCESS_KEY_ID", "NCLOUD_SECRET_KEY_FILE", "NCP_USE_SERVER_ROLE", "NCP_SM_ENABLED"} {
 
 		out, err := render(t, map[string]any{"controller": map[string]any{
 			"ncp":      ncpWithSecret(),
@@ -132,11 +191,71 @@ func TestEnv_ExtraEnvCannotChangeNCPCredentialSource(t *testing.T) {
 
 func TestEnv_ExtraEnvNeedsName(t *testing.T) {
 
-	out, err := render(t, map[string]any{"controller": map[string]any{
-		"extraEnv": []any{map[string]any{"value": "x"}},
-	}})
-	require.Error(t, err)
-	assert.Contains(t, out, "name is required", "values.schema.json requires a name")
+	// NCP 가 켜져 있으면 octovault.ncp 가 extraEnv 를 먼저 읽는다. 그래도 같은 메시지가 나와야 한다.
+	for _, ncp := range []any{nil, ncpWithSecret()} {
+		for _, entry := range []any{
+			map[string]any{"value": "x"},
+			"FOO=bar",
+			map[string]any{"name": 123, "value": "x"},
+			map[string]any{"name": true, "value": "x"},
+			map[string]any{"name": "", "value": "x"},
+		} {
+
+			controller := map[string]any{"extraEnv": []any{entry}}
+			if ncp != nil {
+
+				controller["ncp"] = ncp
+			}
+			out, err := render(t, map[string]any{"controller": controller})
+			require.Error(t, err, "%v", entry)
+			assert.Contains(t, out, "controller.extraEnv entries need a name", "%v", entry)
+		}
+	}
+}
+
+func TestEnv_ExtraEnvRejectsUnknownKeys(t *testing.T) {
+
+	for _, tc := range []struct {
+		entry map[string]any
+		want  string
+	}{
+		{map[string]any{"name": "GIT_REF", "valuefrom": map[string]any{}}, "unknown key \"valuefrom\""},
+		{map[string]any{"name": "A", "value": "x", "valueFrom": map[string]any{
+			"configMapKeyRef": map[string]any{"name": "c", "key": "k"},
+		}}, "sets both value and valueFrom"},
+	} {
+
+		out, err := render(t, map[string]any{"controller": map[string]any{"extraEnv": []any{tc.entry}}})
+		require.Error(t, err, "%v", tc.entry)
+		assert.Contains(t, out, tc.want)
+	}
+}
+
+func TestEnv_NullValue(t *testing.T) {
+
+	// value: (빈 값) 은 null 이다. 빈 값으로 렌더링된다.
+	env := envOf(t, manager(t, deployment(t, map[string]any{"controller": map[string]any{
+		"extraEnv": []any{map[string]any{"name": "FOO", "value": nil}},
+	}})))
+
+	require.Contains(t, env, "FOO")
+	assert.Empty(t, env["FOO"].Value)
+	assert.Nil(t, env["FOO"].ValueFrom)
+}
+
+func TestEnv_LargeNumbersAreNotScientific(t *testing.T) {
+
+	env := envOf(t, manager(t, deployment(t, map[string]any{"controller": map[string]any{
+		"env": map[string]any{"AWS_SM_TTL": 1000000},
+		"extraEnv": []any{
+			map[string]any{"name": "SOME_LIMIT", "value": 2000000},
+			map[string]any{"name": "RATIO", "value": 1.5},
+		},
+	}})))
+
+	assert.Equal(t, "1000000", env["AWS_SM_TTL"].Value)
+	assert.Equal(t, "2000000", env["SOME_LIMIT"].Value)
+	assert.Equal(t, "1.5", env["RATIO"].Value)
 }
 
 func TestEnv_ValuesAreStrings(t *testing.T) {

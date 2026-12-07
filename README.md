@@ -459,9 +459,10 @@ kubectl apply -f config/crd/bases/      # CRDs
 | `NCP_USE_SERVER_ROLE`    | Use the VPC server's Server Role when no other NCP credential source is set. | `false` |
 
 With the chart, these come from `controller.env` (and `controller.ncp`). `controller.extraEnv` entries
-(`name`/`value` or `name`/`valueFrom`) are added after them in their order; an entry with a name the chart
-already sets replaces it, so every variable is rendered once (e.g. read `GIT_REF` from a ConfigMap with
-`valueFrom`).
+(`name` with `value` or `valueFrom`) are added after them in their order; an entry with a name that is already
+set replaces it in place, so every variable is rendered once (e.g. read `GIT_REF` from a ConfigMap with
+`valueFrom`). The chart orders the list so that every `$(VAR)` reference comes after the variable it names, as
+Kubernetes requires; a reference cycle fails rendering.
 
 ---
 
@@ -486,8 +487,8 @@ kubectl -n octovault-system create secret generic octovault-ncp-keys \
 ```
 
 The chart checks what the controller would reject at startup and fails to render instead: the flags must be
-`true` or `false`, `controller.extraEnv` must not set `NCLOUD_*` or `NCP_USE_SERVER_ROLE` (they would change
-the credential source chosen here), the volume name `ncp-keys` must not be reused, and there must be
+`true` or `false`, `controller.extraEnv` must not set `NCP_SM_ENABLED`, `NCLOUD_*` or `NCP_USE_SERVER_ROLE` (they would
+turn NCP off or change the credential source chosen here), the volume name `ncp-keys` must not be reused, and there must be
 **exactly one** credential source. Other `NCP_*` keys in `controller.extraEnv` override the chart's value.
 
 | Source | Chart value | Notes |
@@ -592,8 +593,13 @@ reset instead of continuing to poll. Status moves to `Failed` with reason `RateL
 - **AWS PS** via IRSA/web-identity. Grant `ssm:GetParameter` for referenced parameters, plus `kms:Decrypt` on the key for `SecureString` parameters encrypted with a customer-managed KMS key and read with `withDecryption: true` (the default `aws/ssm` key needs no extra grant).
 - The Helm chart runs the controller under the "restricted" Pod Security Standard by default: non-root,
   `RuntimeDefault` seccomp, read-only root filesystem, no privilege escalation and all capabilities dropped
-  (`podSecurityContext` / `securityContext` in the chart values). Override single fields there, or remove
-  one with `null` (e.g. `--set securityContext.readOnlyRootFilesystem=null`).
+  (`podSecurityContext` / `securityContext` in the chart values). Override single fields there, remove
+  one with `null` (e.g. `--set securityContext.readOnlyRootFilesystem=null`), or render no securityContext at
+  all with `enabled: false` (for platforms that assign their own, such as an OpenShift SCC). A missing or `null`
+  block falls back to the restricted defaults. When upgrading with a custom image (`image.repository`/`tag`),
+  the image must run as a numeric non-root UID and write only to mounted volumes; otherwise relax the matching
+  field (`--set podSecurityContext.runAsNonRoot=null` for a root image,
+  `--set securityContext.readOnlyRootFilesystem=null` for one that writes to its filesystem).
 - Operator writes into the target namespace. Targets are marked with the owning `OctoVault`'s UID
   (`octovault.it/owner-uid`) plus owner labels, **not** with `ownerReferences`, so Kubernetes garbage
   collection never deletes them: deleting an `OctoVault` keeps its targets with any deletion mode, including
