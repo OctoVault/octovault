@@ -21,9 +21,7 @@ func (r *OctoVaultReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 	// 핫루프 방지
 	b := ctrl.NewControllerManagedBy(mgr).
-		WithOptions(controller.Options{
-			MaxConcurrentReconciles: r.maxWorkers(),
-		}).
+		WithOptions(r.controllerOptions()).
 		For(&octovaultv1alpha1.OctoVault{}, builder.WithPredicates(predicate.GenerationChangedPredicate{}))
 
 	// OctoRepository -> OctoVault Requeue ( 인덱서: octoRepositoryRef.name )
@@ -75,6 +73,16 @@ func (r *OctoVaultReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 
 	return b.Complete(r)
+}
+
+// controllerOptions 에러로 끝난 reconcile 은 5s 부터 두 배씩, 기본 poll 주기를 넘지 않게 다시 시도한다
+// (newRateLimiter). 재시도해도 결과가 같은 실패는 에러로 돌려주지 않고 poll 주기에 다시 본다(settle).
+func (r *OctoVaultReconciler) controllerOptions() controller.Options {
+
+	return controller.Options{
+		MaxConcurrentReconciles: r.maxWorkers(),
+		RateLimiter:             newRateLimiter(DefaultPollInterval),
+	}
 }
 
 func (r *OctoVaultReconciler) maxWorkers() int {

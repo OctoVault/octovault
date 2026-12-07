@@ -143,7 +143,7 @@ func TestParseValues_HugeErrorFitsInStatus(t *testing.T) {
 	require.NotNil(t, f)
 	require.Greater(t, utf8.RuneCountInString(f.msg), MaxStatusMessageLen)
 
-	st := fail(octovaultv1alpha1.OctoVaultStatus{}, f.reason, f.msg)
+	st := fail(octovaultv1alpha1.OctoVaultStatus{}, 1, f.reason, f.msg)
 	assert.LessOrEqual(t, utf8.RuneCountInString(st.Message), MaxStatusMessageLen)
 	assert.Equal(t, st.Message, st.Conditions[0].Message)
 	assert.True(t, strings.HasSuffix(st.Message, "(truncated)"))

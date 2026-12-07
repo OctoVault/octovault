@@ -59,6 +59,11 @@ type OctoRepositoryStatus struct {
 	// INSERT ADDITIONAL STATUS FIELD - define observed state of cluster
 	// Important: Run "make" to regenerate code after modifying this file
 
+	// ObservedGeneration 이 status 를 계산한 OctoRepository 의 metadata.generation.
+	// metadata.generation 과 다르면 status 가 아직 최신 spec 을 반영하지 않은 것이다.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
 	Phase            string             `json:"phase,omitempty"` // Pending | Synced | Failed
 	Message          string             `json:"message,omitempty"`
 	Conditions       []metav1.Condition `json:"conditions,omitempty"`

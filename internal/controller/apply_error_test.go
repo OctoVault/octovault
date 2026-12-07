@@ -20,8 +20,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
-// 재시도해도 같은 이유로 거부되는 적용 실패에 err 를 반환하면 RequeueAfter 가 무시되고 5ms 백오프로
-// 재시도하면서 매번 GitHub 과 외부 소스를 다시 조회한다. 그런 실패는 상태에 남기고 poll 주기로 물러나야 한다.
+// 재시도해도 같은 이유로 거부되는 적용 실패를 백오프로 재시도하면 매번 GitHub 과 외부 소스를 다시 조회한다.
+// 그런 실패는 상태에 남기고 poll 주기로 물러나야 한다.
 
 func TestValidateDataKeys_RejectsInvalidConfigMapKey(t *testing.T) {
 

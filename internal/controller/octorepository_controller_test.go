@@ -211,8 +211,7 @@ func TestOctoRepository_SecretMissingPassword(t *testing.T) {
 	}
 
 	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}})
-	// 설정 오류는 err 없이 RequeueAfter 만 반환한다. 둘을 함께 반환하면
-	// controller-runtime 이 RequeueAfter 를 버리고 5ms 지수 백오프로 재시도한다.
+	// 설정 오류는 재시도해도 결과가 같으므로 백오프로 재시도하지 않고 poll 주기에 다시 본다.
 	require.NoError(t, err)
 	require.Greater(t, int64(res.RequeueAfter), int64(0))
 

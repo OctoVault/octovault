@@ -152,6 +152,12 @@ spec:
                 type: string
               message:
                 type: string
+              observedGeneration:
+                description: |-
+                  ObservedGeneration 이 status 를 계산한 OctoRepository 의 metadata.generation.
+                  metadata.generation 과 다르면 status 가 아직 최신 spec 을 반영하지 않은 것이다.
+                format: int64
+                type: integer
               phase:
                 type: string
               syncedSecretName:

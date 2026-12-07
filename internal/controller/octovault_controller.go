@@ -40,6 +40,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 type GitFetcher interface {
@@ -80,9 +81,6 @@ type OctoVaultReconciler struct {
 	AwsPS AwsParamProvider
 	NcpSM NcpSecretsProvider
 
-	// statusBackoff conflict 가 아닌 status 기록 실패가 이어질 때 재시도 간격을 늘린다.
-	statusBackoff statusBackoff
-
 	// reservedWarned UID → 이미 알린, values.yaml 에서 무시한 octovault.it 키 목록.
 	reservedWarned sync.Map
 
@@ -114,15 +112,7 @@ type OctoVaultReconciler struct {
 // +kubebuilder:rbac:groups="",resources=secrets;configmaps,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 
-func (r *OctoVaultReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-
-	// status 기록이 실패하면 poll 주기(기본 5분)까지 기다리지 않고 곧 다시 본다(statusWrites).
-	ctx, writes := trackStatusWrites(ctx, &r.statusBackoff, req.String())
-
-	return writes.apply(r.reconcile(ctx, req))
-}
-
-func (r *OctoVaultReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *OctoVaultReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.Result, retErr error) {
 
 	logger := logf.FromContext(ctx)
 
@@ -178,37 +168,55 @@ func (r *OctoVaultReconciler) reconcile(ctx context.Context, req ctrl.Request) (
 		}
 	}
 
-	r.ensurePendingInit(ctx, &ov)
+	// status 는 reconcile 동안 메모리에서만 고치고, 끝날 때 바뀐 것이 있으면 한 번 쓴다(writeStatus).
+	before := ov.DeepCopy()
+	defer func() {
+		if err := r.writeStatus(ctx, before, &ov); err != nil {
+
+			res, retErr = ctrl.Result{}, errors.Join(retErr, err)
+		}
+	}()
+
+	if ov.Status.Phase == "" {
+
+		ov.Status.Phase = octovaultv1alpha1.OVPhasePending
+		ov.Status.Message = "initializing"
+	}
 
 	poll := pollIntervalOf(&ov)
 	r.warnUnparsablePollInterval(ctx, &ov)
 
+	res, err := r.sync(ctx, &ov, poll)
+
+	return settle(res, err, poll, func(reason, msg string) {
+		ov.Status = fail(ov.Status, ov.Generation, reason, msg)
+	})
+}
+
+// sync values.yaml 을 받아 대상에 적용하고 ov.Status 를 고친다(기록은 Reconcile 이 한다).
+//
+// 에러로 실패를 알린다. syncFailure 는 상태에 남고, reconcile.TerminalError 로 감싼 실패는 poll 주기에,
+// 그 밖의 에러는 rate limiter 간격으로 다시 시도한다(settle).
+func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.OctoVault, poll time.Duration) (ctrl.Result, error) {
+
+	logger := logf.FromContext(ctx)
+
 	// 동기화(GitHub 조회, apply)보다 먼저 한다. 동기화가 실패하는 OctoVault 나 이전 targetName 으로 남은
 	// 대상도 ownerReference 가 남아 있으면 foreground 삭제 때 GC 가 지운다.
-	r.migrateLegacyOwnerRefs(ctx, &ov)
+	r.migrateLegacyOwnerRefs(ctx, ov)
 
-	// 아래 헬퍼들은 res 와 err 중 하나만 채워 반환한다.
-	// 둘을 함께 반환하면 controller-runtime 이 res 를 버리고 5ms 부터 시작하는
-	// 지수 백오프로 재시도하는데, 그 재시도마다 GitHub 를 다시 호출하게 된다.
-	//
 	// 1) OctoRepository & PAT Secret
-	orepo, token, res, err := r.loadRepoAndToken(ctx, &ov)
+	orepo, token, err := r.loadRepoAndToken(ctx, ov)
 	if err != nil {
 
-		logger.Error(err, "failed to load repo and token")
 		return ctrl.Result{}, err
 	}
 
-	if res.RequeueAfter > 0 {
-
-		return res, nil
-	}
-
 	// 2) Fetch values.yaml
-	valuesYAML, schemaJSON, rev, res := r.tryFetch(ctx, &ov, orepo, token, poll)
-	if res.RequeueAfter > 0 {
+	valuesYAML, schemaJSON, rev, err := r.tryFetch(ctx, ov, orepo, token)
+	if err != nil {
 
-		return res, nil
+		return ctrl.Result{}, err
 	}
 
 	// revision 은 라벨 값으로도 쓰이므로 라벨에 허용되지 않는 ':' 를 쓰지 않는다.
@@ -218,19 +226,17 @@ func (r *OctoVaultReconciler) reconcile(ctx context.Context, req ctrl.Request) (
 
 	if f := r.validate(valuesYAML, schemaJSON); f != nil {
 
-		r.updateStatusIfChanged(ctx, &ov, fail(ov.Status, f.reason, f.msg))
-		return ctrl.Result{RequeueAfter: poll}, nil
+		return ctrl.Result{}, reconcile.TerminalError(f)
 	}
 
 	// 3) parse values.yaml
 	doc, resolvedType, f := parseValues(valuesYAML)
 	if f != nil {
 
-		r.updateStatusIfChanged(ctx, &ov, fail(ov.Status, f.reason, f.msg))
-		return ctrl.Result{RequeueAfter: poll}, nil
+		return ctrl.Result{}, reconcile.TerminalError(f)
 	}
 
-	r.warnReservedKeys(ctx, &ov, doc)
+	r.warnReservedKeys(ctx, ov, doc)
 
 	targetNS := ov.Spec.TargetNamespace
 	if targetNS == "" {
@@ -238,22 +244,21 @@ func (r *OctoVaultReconciler) reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	if targetNS != ov.Namespace {
-		r.updateStatusIfChanged(ctx, &ov, fail(ov.Status, "InvalidTargetNamespace",
-			fmt.Sprintf("targetNamespace %q must match OctoVault namespace %q: cross-namespace targets are not supported", targetNS, ov.Namespace)))
-		return ctrl.Result{RequeueAfter: poll}, nil
+
+		return ctrl.Result{}, permanentFailure("InvalidTargetNamespace",
+			fmt.Sprintf("targetNamespace %q must match OctoVault namespace %q: cross-namespace targets are not supported", targetNS, ov.Namespace))
 	}
 
 	// 4) apply
-	applied, res, err := r.applyOutput(ctx, &ov, doc, poll, resolvedType, rev, targetNS)
+	applied, err := r.applyOutput(ctx, ov, doc, resolvedType, rev, targetNS)
 	if err != nil {
 
-		logger.Error(err, "failed to apply output")
+		if !errors.Is(err, reconcile.TerminalError(nil)) {
+
+			logger.Error(err, "failed to apply output")
+		}
+
 		return ctrl.Result{}, err
-	}
-
-	if res.RequeueAfter > 0 {
-
-		return res, nil
 	}
 
 	r.targetConflicts.Delete(string(ov.UID))
@@ -264,53 +269,46 @@ func (r *OctoVaultReconciler) reconcile(ctx context.Context, req ctrl.Request) (
 	// 사이에 끼는 다른 실패(FetchFailed 등)에 덮어써져 재시도가 사라질 수 있다. 확인은 캐시에서
 	// 하므로(ConfigMap 은 기본 캐시, Secret 은 메타데이터 캐시) 남은 대상이 없으면 API 호출이 없다.
 	// 실패해도 ResolvedType 은 실제로 적용한 종류로 기록해 상태가 사실과 어긋나지 않게 한다.
-	if err := r.deleteStaleTarget(ctx, &ov, otherOutputKind(resolvedType)); err != nil {
+	// 정리는 이전 상태(ResolvedType 등)를 보므로 상태를 바꾸기 전에 한다(staleSecretExpected).
+	staleErr := r.deleteStaleTarget(ctx, ov, otherOutputKind(resolvedType))
+	ov.Status = r.syncedStatus(ov, applied)
+	if staleErr != nil {
 
-		r.updateStatusIfChanged(ctx, &ov, fail(r.syncedStatus(&ov, applied), ReasonStaleTargetCleanupFailed,
+		return ctrl.Result{}, permanentFailure(ReasonStaleTargetCleanupFailed,
 			fmt.Sprintf("applied %s but failed to delete the previous %s %s/%s: %v",
-				resolvedType, otherOutputKind(resolvedType), targetNS, ov.Spec.TargetName, err)))
-		return ctrl.Result{RequeueAfter: poll}, nil
+				resolvedType, otherOutputKind(resolvedType), targetNS, ov.Spec.TargetName, staleErr))
 	}
-
-	// 6) status
-	r.setSyncedStatus(ctx, &ov, applied)
 
 	return ctrl.Result{RequeueAfter: poll}, nil
 }
 
-func (r *OctoVaultReconciler) loadRepoAndToken(ctx context.Context, ov *octovaultv1alpha1.OctoVault) (*octovaultv1alpha1.OctoRepository, string, ctrl.Result, error) {
+func (r *OctoVaultReconciler) loadRepoAndToken(ctx context.Context, ov *octovaultv1alpha1.OctoVault) (*octovaultv1alpha1.OctoRepository, string, error) {
 
-	poll := pollIntervalOf(ov)
 	var orepo octovaultv1alpha1.OctoRepository
 
 	if err := r.Get(ctx, types.NamespacedName{Name: ov.Spec.OctoRepositoryRef.Name}, &orepo); err != nil {
 		if apierrors.IsNotFound(err) {
 
-			r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "OctoRepositoryNotFound", fmt.Sprintf("no OctoRepository %q", ov.Spec.OctoRepositoryRef.Name)))
-
-			return nil, "", ctrl.Result{RequeueAfter: poll}, nil
+			return nil, "", permanentFailure("OctoRepositoryNotFound", fmt.Sprintf("no OctoRepository %q", ov.Spec.OctoRepositoryRef.Name))
 		}
 
-		return nil, "", ctrl.Result{}, err
+		logf.FromContext(ctx).Error(err, "failed to load repo and token")
+		return nil, "", err
 	}
 
 	// 자격증명 Secret 을 읽기 전에 막아야 한다. 허용되지 않은 네임스페이스가
 	// 다른 팀의 토큰으로 private repo 를 읽는 경로가 된다.
 	if !namespaceAllowed(&orepo, ov.Namespace) {
 
-		r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "NamespaceNotAllowed", fmt.Sprintf("OctoRepository %q does not allow namespace %q", orepo.Name, ov.Namespace)))
-
-		return nil, "", ctrl.Result{RequeueAfter: poll}, nil
+		return nil, "", permanentFailure("NamespaceNotAllowed", fmt.Sprintf("OctoRepository %q does not allow namespace %q", orepo.Name, ov.Namespace))
 	}
 
 	// "owner/repo" 의 owner 가 OctoRepository 의 조직과 다르면 조용히 다른 조직에서 받아오게 된다.
 	// 사용자가 적은 저장소와 실제로 읽는 저장소가 같아야 한다. 자격증명을 읽기 전에 거른다.
 	if owner, ok := repositoryOwner(ov.Spec.Repository); ok && !strings.EqualFold(owner, strings.TrimPrefix(strings.TrimSpace(orepo.Spec.Organization), "github.com/")) {
 
-		r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "RepositoryOwnerMismatch",
-			fmt.Sprintf("repository owner %q does not match OctoRepository organization %q", owner, orepo.Spec.Organization)))
-
-		return nil, "", ctrl.Result{RequeueAfter: poll}, nil
+		return nil, "", permanentFailure("RepositoryOwnerMismatch",
+			fmt.Sprintf("repository owner %q does not match OctoRepository organization %q", owner, orepo.Spec.Organization))
 	}
 
 	var cred corev1.Secret
@@ -319,12 +317,11 @@ func (r *OctoVaultReconciler) loadRepoAndToken(ctx context.Context, ov *octovaul
 	if err := getCredentialSecret(ctx, r.SecretCache, r.Client, secKey, &cred); err != nil {
 		if apierrors.IsNotFound(err) {
 
-			r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "CredentialsNotFound", fmt.Sprintf("no Secret %q for OctoRepository %q", orepo.Spec.CredentialsRef.Name, orepo.Name)))
-
-			return nil, "", ctrl.Result{RequeueAfter: poll}, nil
+			return nil, "", permanentFailure("CredentialsNotFound", fmt.Sprintf("no Secret %q for OctoRepository %q", orepo.Spec.CredentialsRef.Name, orepo.Name))
 		}
 
-		return nil, "", ctrl.Result{}, err
+		logf.FromContext(ctx).Error(err, "failed to load repo and token")
+		return nil, "", err
 	}
 
 	token, err := tokenFromSecret(&cred)
@@ -340,15 +337,15 @@ func (r *OctoVaultReconciler) loadRepoAndToken(ctx context.Context, ov *octovaul
 			msg = fmt.Sprintf("invalid base64 in 'password' key in Secret %q for OctoRepository %q", orepo.Spec.CredentialsRef.Name, orepo.Name)
 		}
 
-		r.updateStatusIfChanged(ctx, ov, fail(ov.Status, tokenFailureReason(err), msg))
-
-		return nil, "", ctrl.Result{RequeueAfter: poll}, nil
+		return nil, "", permanentFailure(tokenFailureReason(err), msg)
 	}
 
-	return &orepo, token, ctrl.Result{}, nil
+	return &orepo, token, nil
 }
 
-func (r *OctoVaultReconciler) tryFetch(ctx context.Context, ov *octovaultv1alpha1.OctoVault, orepo *octovaultv1alpha1.OctoRepository, token string, poll time.Duration) ([]byte, []byte, string, ctrl.Result) {
+// tryFetch values.yaml 을 받는다. 실패는 poll 주기에(rate limit 이면 GitHub 이 알려준 리셋 시각에) 다시 본다.
+// 에러를 돌려 백오프로 재시도하면 실패할 때마다 GitHub 을 다시 부른다.
+func (r *OctoVaultReconciler) tryFetch(ctx context.Context, ov *octovaultv1alpha1.OctoVault, orepo *octovaultv1alpha1.OctoRepository, token string) ([]byte, []byte, string, error) {
 
 	logger := logf.FromContext(ctx)
 
@@ -368,18 +365,15 @@ func (r *OctoVaultReconciler) tryFetch(ctx context.Context, ov *octovaultv1alpha
 			logger.Info("github rate limit hit while fetching values; backing off until reset",
 				"repository", repo, "path", ov.Spec.Path, "retryAfter", retryAfter)
 
-			r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "RateLimited", fmt.Sprintf("github rate limit: %v", err)))
-
-			return nil, nil, "", ctrl.Result{RequeueAfter: retryAfter}
+			return nil, nil, "", reconcile.TerminalError(&syncFailure{reason: "RateLimited", msg: fmt.Sprintf("github rate limit: %v", err), retryAfter: retryAfter})
 		}
 
 		logger.Error(err, "failed to fetch values", "repository", repo, "path", ov.Spec.Path)
-		r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "FetchFailed", fmt.Sprintf("failed to fetch values: %v", err)))
 
-		return nil, nil, "", ctrl.Result{RequeueAfter: poll}
+		return nil, nil, "", permanentFailure("FetchFailed", fmt.Sprintf("failed to fetch values: %v", err))
 	}
 
-	return valuesYAML, schemaJSON, rev, ctrl.Result{}
+	return valuesYAML, schemaJSON, rev, nil
 }
 
 // effectiveRef 동기화에 쓴 ref. 둘 다 비어 있으면 저장소의 기본 브랜치를 뜻하는 빈 문자열이다.

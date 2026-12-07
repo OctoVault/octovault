@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
@@ -13,15 +12,15 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 // errTargetNotOwned 같은 이름의 ConfigMap/Secret 이 이미 있지만 이 OctoVault 가 소유하지 않은 경우.
 // 덮어쓰면 OctoVault 생성 권한만으로 컨트롤러 권한을 빌려 남의 리소스를 바꿀 수 있게 된다.
 var errTargetNotOwned = errors.New("target exists and is not controlled by this OctoVault")
 
-// appliedOutput 대상에 적용한 결과. 상태에는 setSyncedStatus 가 한 번에 기록한다.
+// appliedOutput 대상에 적용한 결과. 상태에는 syncedStatus 가 한 번에 반영한다.
 type appliedOutput struct {
 	resolvedType string
 	targetUID    types.UID
@@ -30,13 +29,14 @@ type appliedOutput struct {
 	extRefs      []octovaultv1alpha1.ExternalRefStatus
 }
 
-func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1alpha1.OctoVault, doc valuesDoc, poll time.Duration, resolvedType, rev, targetNS string) (appliedOutput, ctrl.Result, error) {
+// applyOutput values.yaml 의 값을 풀어 대상에 적용한다. 값을 풀지 못한 것(키 오류, 외부 소스 조회 실패)은
+// poll 주기에 다시 본다. 백오프로 재시도하면 외부 서비스의 throttling 을 유발한다.
+func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1alpha1.OctoVault, doc valuesDoc, resolvedType, rev, targetNS string) (appliedOutput, error) {
 
 	// 키 검증은 값을 풀기 전에 한다. 외부 소스를 조회한 뒤에 실패하면 조회가 헛일이 된다.
 	if f := validateDataKeys(doc.Spec.Data); f != nil {
 
-		r.updateStatusIfChanged(ctx, ov, fail(ov.Status, f.reason, f.message))
-		return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
+		return appliedOutput{}, permanentFailure(f.reason, f.message)
 	}
 
 	var appliedHash string
@@ -52,8 +52,7 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 			v, f := resolveConfigMapItem(k, it)
 			if f != nil {
 
-				r.updateStatusIfChanged(ctx, ov, fail(ov.Status, f.reason, f.message))
-				return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
+				return appliedOutput{}, permanentFailure(f.reason, f.message)
 			}
 			data[k] = v
 		}
@@ -62,8 +61,7 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 		uid, err := r.applyConfigMap(ctx, ov, targetNS, ov.Spec.TargetName, rev, appliedHash, data, doc.Metadata.Labels, doc.Metadata.Annotations)
 		if err != nil {
 
-			res, err := r.handleApplyError(ctx, ov, "configmap", err, poll)
-			return appliedOutput{}, res, err
+			return appliedOutput{}, r.applyError(ov, "configmap", err)
 		}
 
 		targetUID = uid
@@ -78,10 +76,7 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 			val, ref, f := r.resolveSecretItem(ctx, k, it)
 			if f != nil {
 
-				// 외부 소스 조회 실패는 poll 주기로 물러난다. err 를 반환하면 5ms 백오프로
-				// 재시도하면서 외부 서비스의 throttling 을 유발한다.
-				r.updateStatusIfChanged(ctx, ov, fail(ov.Status, f.reason, f.message))
-				return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
+				return appliedOutput{}, permanentFailure(f.reason, f.message)
 			}
 
 			secretData[k] = val
@@ -95,40 +90,44 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 		uid, err := r.applySecret(ctx, ov, targetNS, ov.Spec.TargetName, rev, appliedHash, secretData, doc.Metadata.Labels, doc.Metadata.Annotations)
 		if err != nil {
 
-			res, err := r.handleApplyError(ctx, ov, "secret", err, poll)
-			return appliedOutput{}, res, err
+			return appliedOutput{}, r.applyError(ov, "secret", err)
 		}
 
 		targetUID = uid
 	}
 
-	return appliedOutput{resolvedType: resolvedType, targetUID: targetUID, rev: rev, hash: appliedHash, extRefs: extRefs}, ctrl.Result{}, nil
+	return appliedOutput{resolvedType: resolvedType, targetUID: targetUID, rev: rev, hash: appliedHash, extRefs: extRefs}, nil
 }
 
-// handleApplyError 대상 적용 실패를 상태에 남기고 다음 시도 시점을 정한다.
-// 재시도해도 결과가 같은 실패는 err 없이 poll 주기로 물러난다. err 를 반환하면 RequeueAfter 가 무시되고
-// 5ms 부터 시작하는 백오프로 재시도하면서, 매번 GitHub 과 외부 소스를 다시 조회한다.
-func (r *OctoVaultReconciler) handleApplyError(ctx context.Context, ov *octovaultv1alpha1.OctoVault, kind string, err error, poll time.Duration) (ctrl.Result, error) {
+// applyError 대상 적용 실패를 상태에 남길 실패로 바꾼다. 재시도해도 결과가 같은 실패는 poll 주기에 다시 보고,
+// 일시적 실패는 rate limiter 간격으로 다시 시도한다.
+func (r *OctoVaultReconciler) applyError(ov *octovaultv1alpha1.OctoVault, kind string, err error) error {
 	// 소유하지 않은 리소스는 재시도해도 결과가 같다. 사용자가 이름을 바꾸거나
 	// 기존 리소스를 정리할 때까지 poll 주기로 물러난다.
+	//
+	// 대상이 더는 이 OctoVault 의 것이 아니므로(예: 다른 OctoVault 가 adopt 로 가져감) status.targetUID 도
+	// 비운다. 남겨 두면 나중에 owner-uid 가 지워졌을 때 그 대상을 다시 자기 것으로 볼 수 있다.
 	if errors.Is(err, errTargetNotOwned) {
 
-		r.updateStatusIfChanged(ctx, ov, targetNotOwned(ov.Status, err))
-		return ctrl.Result{RequeueAfter: poll}, nil
+		ov.Status.TargetUID = ""
+		return permanentFailure("TargetNotOwned", err.Error())
 	}
 
+	// 상태를 바꾸지 않고 다시 시도한다(tolerateTargetConflict).
 	if apierrors.IsConflict(err) && r.tolerateTargetConflict(ov) {
 
-		return ctrl.Result{RequeueAfter: StatusRetryInterval}, nil
+		return err
 	}
 
-	r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "ApplyFailed", fmt.Sprintf("failed to apply %s: %v", kind, err)))
+	f := &syncFailure{reason: "ApplyFailed", msg: fmt.Sprintf("failed to apply %s: %v", kind, err)}
 	if isPermanentAPIError(err) {
 
-		return ctrl.Result{RequeueAfter: poll}, nil
+		return reconcile.TerminalError(f)
 	}
 
-	return ctrl.Result{}, err
+	f.err = err
+
+	return f
 }
 
 // isPermanentAPIError 같은 요청을 다시 보내도 API 서버가 같은 이유로 거부하는 에러인지.
