@@ -17,7 +17,8 @@ type Ref struct {
 	// Name 외부 소스의 시크릿/파라미터 식별자. 앞뒤 공백을 뗀 값이며 비어 있지 않다.
 	Name string
 
-	// Stage NcpSecretManager 의 스테이지. Spec.StageSupported 인 소스만 받는다.
+	// Stage NcpSecretManager 의 스테이지. Spec.StageSupported 인 소스만 받으며, Spec.NormalizeStage 로 검사하고
+	// 정규화한 값이다. middleware 도 이 값을 본다.
 	Stage string
 
 	// WithDecryption AwsParameterStore 의 복호화 여부.
@@ -44,15 +45,17 @@ func (f SourceFunc) Fetch(ctx context.Context, ref Ref) (Value, error) {
 	return f(ctx, ref)
 }
 
-// InvalidRefError Source 가 요청을 보내기 전에 ref 를 거부했다. 재시도해도 결과가 같으므로 조회 실패가 아니라
-// 잘못된 입력(InvalidData)으로 알린다.
-type InvalidRefError struct {
-	Err error
+// DeniedError middleware 가 정책으로 ref 를 거부했다(예: OctoRepository 별 허용 목록). provider 를 부르지
+// 않았으므로 조회 실패가 아니다. 파이프라인은 Reason 과 Message 를 그대로 status 로 낸다. Message 에는
+// 정책 내용(허용 패턴 등)을 넣지 않는다. status 는 values.yaml 작성자보다 넓게 읽힐 수 있다.
+//
+// middleware 가 다른 에러를 돌려주면 그 provider 의 조회 실패(Reasons.FetchFailed)로 나간다.
+type DeniedError struct {
+	Reason  string
+	Message string
 }
 
-func (e *InvalidRefError) Error() string { return e.Err.Error() }
-
-func (e *InvalidRefError) Unwrap() error { return e.Err }
+func (e *DeniedError) Error() string { return e.Message }
 
 // Reasons 실패 단계별 status Ready 조건 reason. 공개 API 이므로 provider 마다 이전 값을 그대로 쓴다.
 type Reasons struct {
@@ -77,6 +80,10 @@ type Spec struct {
 	// StageSupported stage 필드를 받는지.
 	StageSupported bool
 
+	// NormalizeStage stage 를 검사하고 정규화한다. StageSupported 이면 필요하다. 파이프라인이 조회와
+	// middleware 보다 먼저 부르고, 에러는 잘못된 입력(InvalidData)으로 알린다.
+	NormalizeStage func(stage string) (string, error)
+
 	// Extract jsonKey 로 값을 꺼낸다. nil 이면 jsonkey.Extract.
 	Extract func(value []byte, jsonKey string) ([]byte, error)
 
@@ -85,8 +92,8 @@ type Spec struct {
 	// NotConfiguredMessage provider 가 설정되지 않았을 때의 메시지. key 는 data 키다.
 	NotConfiguredMessage func(key string) string
 
-	// MissingNameFormat name 이 비었을 때의 메시지. %q 하나에 data 키가 들어간다.
-	MissingNameFormat string
+	// MissingNameMessage name 이 비었을 때의 메시지. key 는 data 키다.
+	MissingNameMessage func(key string) string
 
 	// FetchSubject 조회 실패 메시지 "failed to fetch from <FetchSubject> %q: %v" 의 대상 이름.
 	FetchSubject string
@@ -113,8 +120,10 @@ func (s *Spec) validate() error {
 		return fmt.Errorf("extsrc: %s: no Types", s.Provider)
 	case s.Reasons.NotConfigured == "" || s.Reasons.FetchFailed == "" || s.Reasons.JSONKeyFailed == "":
 		return fmt.Errorf("extsrc: %s: every reason is required", s.Provider)
-	case s.NotConfiguredMessage == nil || s.MissingNameFormat == "" || s.FetchSubject == "" || s.JSONKeySubject == "":
+	case s.NotConfiguredMessage == nil || s.MissingNameMessage == nil || s.FetchSubject == "" || s.JSONKeySubject == "":
 		return fmt.Errorf("extsrc: %s: every message is required", s.Provider)
+	case s.StageSupported && s.NormalizeStage == nil:
+		return fmt.Errorf("extsrc: %s: StageSupported needs NormalizeStage", s.Provider)
 	}
 
 	for _, t := range s.Types {
