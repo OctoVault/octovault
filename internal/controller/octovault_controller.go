@@ -709,21 +709,9 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 
 		uid, err := r.applyConfigMap(ctx, ov, targetNS, ov.Spec.TargetName, rev, appliedHash, data, doc.Metadata.Labels, doc.Metadata.Annotations)
 		if err != nil {
-			// 소유하지 않은 리소스는 재시도해도 결과가 같다. 사용자가 이름을 바꾸거나
-			// 기존 리소스를 정리할 때까지 poll 주기로 물러난다.
-			if errors.Is(err, errTargetNotOwned) {
 
-				r.updateStatusIfChanged(ctx, ov, targetNotOwned(ov.Status, err))
-				return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
-			}
-
-			if apierrors.IsConflict(err) && r.tolerateTargetConflict(ov) {
-
-				return appliedOutput{}, ctrl.Result{RequeueAfter: StatusRetryInterval}, nil
-			}
-
-			r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "ApplyFailed", fmt.Sprintf("failed to apply configmap: %v", err)))
-			return appliedOutput{}, ctrl.Result{}, err
+			res, err := r.handleApplyError(ctx, ov, "configmap", err, poll)
+			return appliedOutput{}, res, err
 		}
 
 		targetUID = uid
@@ -754,29 +742,53 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 		appliedHash = sha256OfBytesMap(secretData)
 		uid, err := r.applySecret(ctx, ov, targetNS, ov.Spec.TargetName, rev, appliedHash, secretData, doc.Metadata.Labels, doc.Metadata.Annotations)
 		if err != nil {
-			// 소유하지 않은 리소스는 재시도해도 결과가 같다. 사용자가 이름을 바꾸거나
-			// 기존 리소스를 정리할 때까지 poll 주기로 물러난다.
-			if errors.Is(err, errTargetNotOwned) {
 
-				r.updateStatusIfChanged(ctx, ov, targetNotOwned(ov.Status, err))
-				return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
-			}
-
-			if apierrors.IsConflict(err) && r.tolerateTargetConflict(ov) {
-
-				return appliedOutput{}, ctrl.Result{RequeueAfter: StatusRetryInterval}, nil
-			}
-
-			r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "ApplyFailed",
-				fmt.Sprintf("failed to apply secret: %v", err)))
-
-			return appliedOutput{}, ctrl.Result{}, err
+			res, err := r.handleApplyError(ctx, ov, "secret", err, poll)
+			return appliedOutput{}, res, err
 		}
 
 		targetUID = uid
 	}
 
 	return appliedOutput{resolvedType: resolvedType, targetUID: targetUID, rev: rev, hash: appliedHash, extRefs: extRefs}, ctrl.Result{}, nil
+}
+
+// handleApplyError 대상 적용 실패를 상태에 남기고 다음 시도 시점을 정한다.
+// 재시도해도 결과가 같은 실패는 err 없이 poll 주기로 물러난다. err 를 반환하면 RequeueAfter 가 무시되고
+// 5ms 부터 시작하는 백오프로 재시도하면서, 매번 GitHub 과 외부 소스를 다시 조회한다.
+func (r *OctoVaultReconciler) handleApplyError(ctx context.Context, ov *octovaultv1alpha1.OctoVault, kind string, err error, poll time.Duration) (ctrl.Result, error) {
+	// 소유하지 않은 리소스는 재시도해도 결과가 같다. 사용자가 이름을 바꾸거나
+	// 기존 리소스를 정리할 때까지 poll 주기로 물러난다.
+	if errors.Is(err, errTargetNotOwned) {
+
+		r.updateStatusIfChanged(ctx, ov, targetNotOwned(ov.Status, err))
+		return ctrl.Result{RequeueAfter: poll}, nil
+	}
+
+	if apierrors.IsConflict(err) && r.tolerateTargetConflict(ov) {
+
+		return ctrl.Result{RequeueAfter: StatusRetryInterval}, nil
+	}
+
+	r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "ApplyFailed", fmt.Sprintf("failed to apply %s: %v", kind, err)))
+	if isPermanentAPIError(err) {
+
+		return ctrl.Result{RequeueAfter: poll}, nil
+	}
+
+	return ctrl.Result{}, err
+}
+
+// isPermanentAPIError 같은 요청을 다시 보내도 API 서버가 같은 이유로 거부하는 에러인지.
+// 객체가 잘못되었거나(Invalid, BadRequest, 크기 초과) 권한이 없는(Forbidden) 경우로, values.yaml 이나
+// RBAC 을 고쳐야 풀린다. 타임아웃, 서버 에러, 충돌 같은 일시적 에러는 false.
+func isPermanentAPIError(err error) bool {
+
+	return apierrors.IsInvalid(err) ||
+		apierrors.IsBadRequest(err) ||
+		apierrors.IsForbidden(err) ||
+		apierrors.IsRequestEntityTooLargeError(err) ||
+		apierrors.IsMethodNotSupported(err)
 }
 
 // targetNotOwned TargetNotOwned 실패 상태. 대상이 더는 이 OctoVault 의 것이 아니므로(예: 다른 OctoVault 가
