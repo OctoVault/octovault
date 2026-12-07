@@ -20,6 +20,9 @@ const (
 	// AnnoOVOwnerUID 대상을 관리하는 OctoVault 의 UID. 소유 판단에 ownerReference 대신 쓴다(target_ownership.go).
 	AnnoOVOwnerUID = "octovault.it/owner-uid"
 	FinalizerOV    = "octovault.it/finalizer"
+
+	// AnnoDataHash 대상에 쓴 data 의 해시. OctoVault 만 쓴다(upgradeManagedFields 가 이전 버전을 찾는 데에도 쓴다).
+	AnnoDataHash = "reconcile.octovault.it/data-hash"
 )
 
 func labelSafe(v string) string {
@@ -47,8 +50,8 @@ func buildSysLabels(ov *octovaultv1alpha1.OctoVault, rev string) map[string]stri
 func buildSysAnnotations(ov *octovaultv1alpha1.OctoVault, dataHash string) map[string]string {
 
 	return map[string]string{
-		"reconcile.octovault.it/data-hash": dataHash,
-		AnnoOVOwnerFull:                    ov.Namespace + "/" + labelSafe(ov.Name),
-		AnnoOVOwnerUID:                     string(ov.UID),
+		AnnoDataHash:    dataHash,
+		AnnoOVOwnerFull: ov.Namespace + "/" + labelSafe(ov.Name),
+		AnnoOVOwnerUID:  string(ov.UID),
 	}
 }

@@ -60,9 +60,9 @@ func ownedBy(obj metav1.Object, ov *octovaultv1alpha1.OctoVault) bool {
 // claimTarget 기존 대상을 이 OctoVault 가 관리해도 되는지 판단한다.
 //
 // 이미 소유한 대상이면 그대로 쓴다. 그렇지 않으면, ownerReference 로 다른 주체가 관리하지 않고
-// octovault.it/adopt: "true" 가 붙은 대상만 이어받는다(adopted=true, 호출자가 owner-uid 를 새로 써
-// 넣는다). 삭제 후 재설치(Helm/Argo)처럼 남겨진 대상을 다시 관리하려면 이 어노테이션을 한 번 붙이면
-// 된다. 이어받으면서 대상의 어노테이션은 values.yaml 기준으로 다시 쓰이므로 adopt 는 한 번만 쓰인다.
+// octovault.it/adopt: "true" 가 붙은 대상만 이어받는다(호출자가 owner-uid 를 새로 써 넣는다). 삭제 후
+// 재설치(Helm/Argo)처럼 남겨진 대상을 다시 관리하려면 이 어노테이션을 한 번 붙이면 된다. 이어받은 뒤
+// cleanupTarget 이 adopt 를 지우므로 adopt 는 한 번만 쓰인다.
 //
 // retained-from, owner 어노테이션, 옛 owner-uid 같은 흔적만으로는 이어받지 않는다. 그 흔적은 컨트롤러가
 // 직접 남기므로, 그것만 믿으면 OctoVault 생성 권한만 있는 사용자가 지워진 OctoVault 와 같은 이름으로
@@ -73,25 +73,25 @@ func ownedBy(obj metav1.Object, ov *octovaultv1alpha1.OctoVault) bool {
 // controller ownerReference 가 이를 막았다. 막지 않으면 같은 targetName 을 쓰는 두 OctoVault 사이에서
 // (GitOps 가 adopt 를 계속 다시 붙이면) 소유권과 데이터가 번갈아 바뀐다. 그 OctoVault 를 확인할 수 없으면
 // (목록 조회 실패) 안전하게 가져오지 않는다.
-func (r *OctoVaultReconciler) claimTarget(ctx context.Context, obj *metav1.ObjectMeta, ov *octovaultv1alpha1.OctoVault) (adopted, owned bool) {
+func (r *OctoVaultReconciler) claimTarget(ctx context.Context, obj *metav1.ObjectMeta, ov *octovaultv1alpha1.OctoVault) bool {
 	if ownedBy(obj, ov) {
 
-		return false, true
+		return true
 	}
 
 	if metav1.GetControllerOf(obj) != nil || obj.GetAnnotations()[AnnoOVAdopt] != "true" {
 
-		return false, false
+		return false
 	}
 
 	if uid := obj.GetAnnotations()[AnnoOVOwnerUID]; uid != "" {
 		if alive, err := r.octoVaultExists(ctx, obj.GetNamespace(), types.UID(uid)); err != nil || alive {
 
-			return false, false
+			return false
 		}
 	}
 
-	return true, true
+	return true
 }
 
 // octoVaultExists 네임스페이스에 이 UID 의 OctoVault 가 있는지. 대상은 OctoVault 와 같은 네임스페이스에 있다.
@@ -259,7 +259,7 @@ func (r *OctoVaultReconciler) migrateLegacyOwnerRefs(ctx context.Context, ov *oc
 		ann[AnnoOVOwnerUID] = string(ov.UID)
 		obj.SetAnnotations(ann)
 
-		if err := r.Update(ctx, obj); client.IgnoreNotFound(err) != nil {
+		if err := r.Update(ctx, obj, client.FieldOwner(FieldOwner)); client.IgnoreNotFound(err) != nil {
 
 			logger.Error(err, "failed to migrate target ownerReference", "kind", fmt.Sprintf("%T", obj), "name", obj.GetName())
 			failed = true

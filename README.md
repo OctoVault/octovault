@@ -208,7 +208,7 @@ spec:
 - Only `Text` (default) type is supported. An item with any other `type` (an external secret source) fails the
   sync with `UnsupportedDataType`, because a `ConfigMap` is not meant to hold secrets. The NCP-only field
   `stage` fails it with `InvalidData`.
-- **OctoVault owns the labels and annotations of the resource it creates.** System keys are always preserved even if they are not declared in `values.yaml`. For user/third-party `metadata.labels` and `metadata.annotations`, only keys declared in `values.yaml` are retained; any undeclared keys are removed on every reconcile. Keys in the `octovault.it` domain (`octovault.it/...`, `*.octovault.it/...`) are reserved for the controller and are ignored if set in `values.yaml`.
+- **OctoVault writes its targets with Server-Side Apply (field manager `octovault`).** System keys are always set even if they are not declared in `values.yaml`. Labels and annotations declared in `values.yaml` are owned by OctoVault: a key removed from `values.yaml` is removed from the target on the next sync. Labels and annotations added by anyone else (other controllers, mutating webhooks, `kubectl label`) are left alone. `data` always matches `values.yaml` exactly: data keys not declared there (and `binaryData` on a `ConfigMap`) are removed. Targets written by earlier releases, which replaced all labels and annotations with `Update`, are taken over on the first sync after the upgrade. Keys in the `octovault.it` domain (`octovault.it/...`, `*.octovault.it/...`) are reserved for the controller and are ignored if set in `values.yaml`.
 
 #### Secret
 ```yaml

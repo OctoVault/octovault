@@ -93,9 +93,6 @@ type OctoVaultReconciler struct {
 	// migrated 이전 버전의 ownerReference 를 이미 정리한 OctoVault UID. 프로세스마다 한 번만 찾는다.
 	migrated sync.Map
 
-	// targetConflicts UID → 대상 Update 가 연속으로 conflict 난 횟수(tolerateTargetConflict).
-	targetConflicts sync.Map
-
 	// TargetSecrets OctoVault 가 만든 Secret 만 담는 메타데이터 캐시(managed-by 라벨로 제한).
 	// 기본 Secret 캐시는 자격증명 Secret 만 담으므로 대상 Secret 변경은 여기서 받는다.
 	// nil 이면 대상 Secret 을 watch 하지 않고 poll 주기에만 맞춘다.
@@ -152,7 +149,6 @@ func (r *OctoVaultReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 		r.pollWarned.Delete(string(ov.UID))
 		r.migrated.Delete(string(ov.UID))
-		r.targetConflicts.Delete(string(ov.UID))
 
 		return ctrl.Result{}, nil
 	}
@@ -260,8 +256,6 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 
 		return ctrl.Result{}, err
 	}
-
-	r.targetConflicts.Delete(string(ov.UID))
 
 	// 5) 방금 적용한 것과 다른 종류의 대상이 이 OctoVault 소유로 남아 있으면 지운다(metadata.type 전환).
 	//
