@@ -23,6 +23,10 @@ import (
 // EDIT THIS FILE!  THIS IS SCAFFOLDING FOR YOU TO OWN!
 // NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
 
+// AllNamespaces spec.allowedNamespaces 에 넣으면 모든 네임스페이스를 명시적으로 허용한다.
+// 컨트롤러가 --require-allowed-namespaces 로 빈 목록을 거부할 때도 유효하다.
+const AllNamespaces = "*"
+
 const (
 	OctoRepoPhasePending string = "Pending"
 	OctoRepoPhaseSynced  string = "Synced"
@@ -46,10 +50,14 @@ type OctoRepositorySpec struct {
 
 	// AllowedNamespaces lists the namespaces whose OctoVaults may use this OctoRepository.
 	// The credentials can read every repository the token can, so restrict this in
-	// multi-tenant clusters. When empty, OctoVaults in any namespace may use it.
+	// multi-tenant clusters. Entries are exact namespace names; "*" allows every namespace.
+	// When empty, OctoVaults in any namespace may use it, unless the controller runs with
+	// --require-allowed-namespaces, in which case an empty list allows no namespace.
 	// +optional
 	// +listType=set
 	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=63
+	// +kubebuilder:validation:items:Pattern=`^(\*|[a-z0-9]([-a-z0-9]*[a-z0-9])?)$`
 	AllowedNamespaces []string `json:"allowedNamespaces,omitempty"`
 }
 

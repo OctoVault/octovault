@@ -14,6 +14,10 @@ import (
 // ReasonStaleTargetCleanupFailed 타입 전환 후 이전 종류의 대상을 지우지 못했다. 다음 poll 에서 다시 시도한다.
 const ReasonStaleTargetCleanupFailed = "StaleTargetCleanupFailed"
 
+// ReasonNamespaceNotAllowed OctoVault 의 네임스페이스가 OctoRepository 의 allowedNamespaces 에 없다(또는
+// 컨트롤러가 목록을 요구하는데 비어 있다). 자격증명 Secret 은 읽지 않는다.
+const ReasonNamespaceNotAllowed = "NamespaceNotAllowed"
+
 // syncedStatus 적용 결과를 반영한 Synced 상태. 기록은 호출자가 한다.
 func (r *OctoVaultReconciler) syncedStatus(ov *octovaultv1alpha1.OctoVault, out appliedOutput) octovaultv1alpha1.OctoVaultStatus {
 

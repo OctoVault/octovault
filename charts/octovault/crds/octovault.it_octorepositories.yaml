@@ -59,9 +59,13 @@ spec:
                 description: |-
                   AllowedNamespaces lists the namespaces whose OctoVaults may use this OctoRepository.
                   The credentials can read every repository the token can, so restrict this in
-                  multi-tenant clusters. When empty, OctoVaults in any namespace may use it.
+                  multi-tenant clusters. Entries are exact namespace names; "*" allows every namespace.
+                  When empty, OctoVaults in any namespace may use it, unless the controller runs with
+                  --require-allowed-namespaces, in which case an empty list allows no namespace.
                 items:
+                  maxLength: 63
                   minLength: 1
+                  pattern: ^(\*|[a-z0-9]([-a-z0-9]*[a-z0-9])?)$
                   type: string
                 type: array
                 x-kubernetes-list-type: set
