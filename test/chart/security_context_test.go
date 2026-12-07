@@ -74,7 +74,8 @@ func TestSecurityContext_RejectsNonMap(t *testing.T) {
 	}{
 		{"pod string", map[string]any{"podSecurityContext": "foo"}, "podSecurityContext must be a map"},
 		{"container list", map[string]any{"securityContext": []any{1}}, "securityContext must be a map"},
-		{"enabled string", map[string]any{"securityContext": map[string]any{"enabled": "no"}}, "securityContext.enabled must be true or false"},
+		{"enabled string", map[string]any{"securityContext": map[string]any{"enabled": "no"}},
+			"securityContext.enabled must be true or false"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 
