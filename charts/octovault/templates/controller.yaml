@@ -20,9 +20,9 @@ spec:
         {{- end }}
     spec:
       serviceAccountName: {{ include "octovault.serviceaccount" . }}
-      {{- with include "octovault.podSecurityContext" . | fromYaml }}
+      {{- with include "octovault.securityContext" (list "podSecurityContext" .Values.podSecurityContext (include "octovault.podSecurityContextDefaults" .)) }}
       securityContext:
-        {{- toYaml . | nindent 8 }}
+        {{- . | nindent 8 }}
       {{- end }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
@@ -32,9 +32,9 @@ spec:
         - name: manager
           image: {{ printf "%s:%s" .Values.image.repository (include "octovault.imageTag" .) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy | quote }}
-          {{- with include "octovault.securityContext" . | fromYaml }}
+          {{- with include "octovault.securityContext" (list "securityContext" .Values.securityContext (include "octovault.securityContextDefaults" .)) }}
           securityContext:
-            {{- toYaml . | nindent 12 }}
+            {{- . | nindent 12 }}
           {{- end }}
           args:
             {{- /* 사용자 값은 모두 quote 로 렌더링한다. "..." 안에 그대로 넣으면 값에 든 " 나 \ 가 YAML 을 깨거나 구조를 바꾼다. */}}
