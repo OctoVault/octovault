@@ -165,8 +165,8 @@ type targetWrite struct {
 // 확인한 뒤(claimTarget) Server-Side Apply 로 쓰고, apply 로는 지울 수 없는 것을 정리한다(cleanupTarget).
 // 쓴 대상의 UID 와 revision 라벨에 쓴 값을 돌려준다.
 //
-// 새 대상은 Create 로 만든다. ConfigMap 조회는 캐시를 거치므로, 캐시에 아직 없는 남의 객체를 apply 로 덮으면
-// 소유 확인을 건너뛰게 된다. Create 는 그런 객체가 있으면 AlreadyExists 로 실패한다.
+// 새 대상은 Create 로 만든다. 조회(NotFound)와 쓰기 사이에 다른 주체가 같은 이름으로 만들면, apply 는 그 객체를
+// 소유 확인 없이 덮어쓴다. Create 는 그런 객체가 있으면 AlreadyExists 로 실패한다.
 func (r *OctoVaultReconciler) applyTarget(ctx context.Context, ov *octovaultv1alpha1.OctoVault, w targetWrite) (types.UID, string, error) {
 
 	existing := w.kind.newObject()
@@ -212,12 +212,12 @@ func (r *OctoVaultReconciler) applyTarget(ctx context.Context, ov *octovaultv1al
 
 func (w targetWrite) labels(ov *octovaultv1alpha1.OctoVault, rev string) map[string]string {
 
-	return mergeLabels(buildSysLabels(ov, rev), w.userLabels)
+	return mergeMetadata(buildSysLabels(ov, rev), w.userLabels)
 }
 
 func (w targetWrite) annotations(ov *octovaultv1alpha1.OctoVault) map[string]string {
 
-	return mergeAnnotations(buildSysAnnotations(ov, w.dataHash), w.userAnnotations)
+	return mergeMetadata(buildSysAnnotations(ov, w.dataHash), w.userAnnotations)
 }
 
 // FieldOwner 대상(ConfigMap/Secret)을 쓰는 field manager.
@@ -557,46 +557,36 @@ func (r *OctoVaultReconciler) patchTarget(ctx context.Context, obj client.Object
 }
 
 // deleteStaleTarget 이전 종류(kind)의 대상을 지운다. 이 OctoVault 가 소유한 것만 지운다.
+//
+// 평소에는 매 poll 마다 API 를 부르지 않도록 대상 메타데이터 캐시로 존재와 소유를 확인한다. 지우는 데에는 이름과
+// UID 만 있으면 된다. 다만 이 캐시는 managed-by 라벨로 범위가 좁혀져 있어, 라벨이 바뀐 대상은 보이지 않는다.
+// 남은 대상이 있을 법한 때(방금 그 종류에서 바뀌었거나 지난 정리가 실패했을 때)는 API 서버에서 읽는다.
 func (r *OctoVaultReconciler) deleteStaleTarget(ctx context.Context, ov *octovaultv1alpha1.OctoVault, kind targetKind) error {
 
 	key := types.NamespacedName{Namespace: ov.Namespace, Name: ov.Spec.TargetName}
 
-	// 메타데이터 캐시가 있는 종류(Secret)는, 평소에는 매 poll 마다 API 를 부르지 않도록 그 캐시로 먼저
-	// 존재와 소유를 확인한다. 지우는 데에는 이름과 UID 만 있으면 된다.
-	// 다만 이 캐시는 managed-by 라벨로 범위가 좁혀져 있어, 라벨이 바뀐 대상은 보이지 않는다.
-	// 남은 대상이 있을 법한 때(방금 그 종류에서 바뀌었거나 지난 정리가 실패했을 때)는 API 를 본다.
-	if metadata := kind.metadataCache(r); metadata != nil && !staleTargetExpected(ov, kind) {
+	var reader client.Reader = r.Client
+	found := kind.newObject()
+	if metadata := r.targetMetadata(); metadata != nil && !staleTargetExpected(ov, kind) {
 
-		m := newMetadata(kind)
-		if err := metadata.Get(ctx, key, m); err != nil {
-
-			return client.IgnoreNotFound(err)
-		}
-
-		if !ownedBy(m, ov) {
-
-			return nil
-		}
-
-		obj := kind.newObject()
-		obj.SetName(key.Name)
-		obj.SetNamespace(key.Namespace)
-
-		return r.deleteWithUID(ctx, obj, m.UID)
+		reader, found = metadata, newMetadata(kind)
 	}
 
-	obj := kind.newObject()
-	if err := r.Get(ctx, key, obj); err != nil {
+	if err := reader.Get(ctx, key, found); err != nil {
 
 		return client.IgnoreNotFound(err)
 	}
 
-	if !ownedBy(obj, ov) {
+	if !ownedBy(found, ov) {
 
 		return nil
 	}
 
-	return r.deleteWithUID(ctx, obj, obj.GetUID())
+	obj := kind.newObject()
+	obj.SetName(key.Name)
+	obj.SetNamespace(key.Namespace)
+
+	return r.deleteWithUID(ctx, obj, found.GetUID())
 }
 
 // deleteWithUID 조회와 삭제 사이에 같은 이름으로 다시 만들어진 객체를 지우지 않도록 UID 를 고정해 지운다.

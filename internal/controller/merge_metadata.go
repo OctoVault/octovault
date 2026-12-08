@@ -11,7 +11,9 @@ import (
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 )
 
-func mergeMap(system, user map[string]string) map[string]string {
+// mergeMetadata 사용자 라벨(또는 어노테이션)과 컨트롤러의 시스템 값을 합친다. 같은 키는 시스템 값이 이기고,
+// 사용자 값 가운데 octovault.it 도메인 키(isReservedKey)는 버린다. 라벨과 어노테이션에 같은 규칙을 쓴다.
+func mergeMetadata(system, user map[string]string) map[string]string {
 
 	result := make(map[string]string)
 
@@ -45,20 +47,6 @@ func isReservedKey(k string) bool {
 	}
 
 	return prefix == "octovault.it" || strings.HasSuffix(prefix, ".octovault.it")
-}
-
-// mergeLabels merges user-defined labels with system labels.
-// System labels always take precedence over user-defined labels.
-// User keys in the reserved octovault.it domain are dropped.
-func mergeLabels(system, user map[string]string) map[string]string {
-	return mergeMap(system, user)
-}
-
-// mergeAnnotations merges user-defined annotations with system annotations.
-// System annotations always take precedence over user-defined annotations.
-// User keys in the reserved octovault.it domain are dropped.
-func mergeAnnotations(system, user map[string]string) map[string]string {
-	return mergeMap(system, user)
 }
 
 // reservedKeysIn values.yaml 의 라벨/어노테이션 중 무시되는 octovault.it 키를 정렬해 돌려준다.

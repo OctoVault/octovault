@@ -33,7 +33,7 @@ func (c *countingChecker) CheckAccess(context.Context, string, string) (ghclient
 }
 
 // main 과 같은 방식으로 두 컨트롤러를 manager 에 붙여, 컨트롤러끼리 잇는 인덱스와 watch 가 실제로 동작하는지 본다.
-// 인덱스는 각 컨트롤러가 SetupWithManager 에서 등록하므로, 등록이 빠지면 매핑 목록이 실패해 이 테스트가 실패한다.
+// 인덱스는 컨트롤러가 SetupWithManager 에서 등록하므로(ensureIndexes), 등록이 빠지면 매핑 목록이 실패해 이 테스트가 실패한다.
 func TestManagerWiring(t *testing.T) {
 
 	env := &envtest.Environment{
@@ -129,8 +129,17 @@ func TestManagerWiring(t *testing.T) {
 	require.Eventually(t, func() bool { return checker.calls.Load() > checks }, wait, tick,
 		"a credentials Secret change re-checks its OctoRepository")
 
-	// OctoRepository 의 spec 이 바뀌면(IndexOctoRepositoryRef) 그것을 쓰는 OctoVault 를 poll 주기를 기다리지 않고 다시 본다.
+	// 같은 변경은 그 OctoRepository 를 쓰는 OctoVault 도 poll 주기를 기다리지 않고 다시 동기화하게 한다
+	// (IndexCredentialsRef -> IndexOctoRepositoryRef). OctoVault 는 토큰을 Secret 에서 직접 읽는다.
 	fetches := fetcher.calls.Load()
+	require.NoError(t, direct.Get(ctx, client.ObjectKeyFromObject(cred), cred))
+	cred.Data["password"] = []byte("rotated-again")
+	require.NoError(t, direct.Update(ctx, cred))
+	require.Eventually(t, func() bool { return fetcher.calls.Load() > fetches }, wait, tick,
+		"a credentials Secret change reconciles the OctoVaults that use it")
+
+	// OctoRepository 의 spec 이 바뀌면(IndexOctoRepositoryRef) 그것을 쓰는 OctoVault 를 poll 주기를 기다리지 않고 다시 본다.
+	fetches = fetcher.calls.Load()
 	require.NoError(t, direct.Get(ctx, client.ObjectKeyFromObject(orepo), orepo))
 	orepo.Spec.AllowedNamespaces = []string{"default"}
 	require.NoError(t, direct.Update(ctx, orepo))

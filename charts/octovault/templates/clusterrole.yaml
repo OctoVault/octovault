@@ -8,7 +8,7 @@ metadata:
 # Mirrors config/rbac/role.yaml, which controller-gen generates from the
 # +kubebuilder:rbac markers. test/chart checks that the two grant the same permissions.
 rules:
-  # CRDs: the controller reads both kinds, writes their status, and updates an OctoVault only to add or
+  # CRDs: the controller reads both kinds, patches their status, and updates an OctoVault only to add or
   # remove its finalizer. It never creates or deletes them.
   - apiGroups: ["octovault.it"]
     resources: ["octorepositories"]
@@ -18,16 +18,16 @@ rules:
     verbs: ["get", "list", "patch", "update", "watch"]
   - apiGroups: ["octovault.it"]
     resources: ["octorepositories/status", "octovaults/status"]
-    verbs: ["get", "patch", "update"]
+    verbs: ["get", "patch"]
   - apiGroups: ["octovault.it"]
     resources: ["octovaults/finalizers"]
     verbs: ["update"]
-  # Core: delete is used only to remove the previous target when an
-  # OctoVault's metadata.type switches between ConfigMap and Secret, and only
-  # for objects that OctoVault controls.
+  # Core: targets are created, then written with patch (Server-Side Apply, JSON/merge patch); never update.
+  # delete is used only to remove the previous target when an OctoVault's metadata.type switches between
+  # ConfigMap and Secret, and only for objects that OctoVault controls.
   - apiGroups: [""]
     resources: ["secrets", "configmaps"]
-    verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
+    verbs: ["create", "delete", "get", "list", "patch", "watch"]
   # Events are written through the events.k8s.io/v1 API.
   - apiGroups: ["events.k8s.io"]
     resources: ["events"]
