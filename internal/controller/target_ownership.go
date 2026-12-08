@@ -76,7 +76,7 @@ func ownedBy(obj metav1.Object, ov *octovaultv1alpha1.OctoVault) bool {
 // (GitOps 가 adopt 를 계속 다시 붙이면) 소유권과 데이터가 번갈아 바뀐다. 그 OctoVault 를 확인할 수 없으면
 // (목록 조회 실패) 안전하게 가져오지 않는다.
 func (r *OctoVaultReconciler) claimTarget(ctx context.Context, obj metav1.Object, ov *octovaultv1alpha1.OctoVault) bool {
-	if ownedBy(obj, ov) {
+	if ownedBy(obj, ov) || releasedBy(obj, ov) {
 
 		return true
 	}
@@ -94,6 +94,20 @@ func (r *OctoVaultReconciler) claimTarget(ctx context.Context, obj metav1.Object
 	}
 
 	return true
+}
+
+// releasedBy 이 OctoVault 가 놓아준 뒤 아무도 가져가지 않은 대상인지 본다. targetName 을 바꿨다가 되돌리면
+// 이전 대상을 adopt 없이 다시 관리해야 한다.
+//
+// 이름이 아니라 UID 로 판단하므로 같은 이름으로 다시 만든 OctoVault 는 해당하지 않는다. UID 는 API 서버가
+// 정하고, 이 어노테이션은 values.yaml 로 넣을 수 없다(isReservedKey). 대상을 수정할 수 있는 주체는 이 값을 쓸
+// 수 있지만, 그 주체는 adopt 도 붙일 수 있으므로 새 권한이 생기지 않는다. 다른 OctoVault 가 가져갔으면
+// owner-uid 가 있고, 이어받을 때 cleanupTarget 이 이 어노테이션을 지운다.
+func releasedBy(obj metav1.Object, ov *octovaultv1alpha1.OctoVault) bool {
+
+	ann := obj.GetAnnotations()
+
+	return ann[AnnoOVRetainedFromUID] == string(ov.UID) && ann[AnnoOVOwnerUID] == "" && metav1.GetControllerOf(obj) == nil
 }
 
 // octoVaultExists 네임스페이스에 이 UID 의 OctoVault 가 있는지. 대상은 OctoVault 와 같은 네임스페이스에 있다.
@@ -138,8 +152,8 @@ func dropLegacyOwnerRef(obj metav1.Object, uid types.UID) bool {
 }
 
 // releaseTarget 이 OctoVault 의 대상이면(ownedBy) 소유 표시(owner-uid, 이전 버전의 ownerReference)를 지우고
-// retained-from 을 남긴다. owner-uid 가 이미 지워졌지만 status.targetUID 로 소유가 확인되는 대상에도
-// retained-from 을 남긴다. 바뀐 것이 있으면 true.
+// retained-from 과 retained-from-uid 를 남긴다. owner-uid 가 이미 지워졌지만 status.targetUID 로 소유가 확인되는
+// 대상에도 남긴다. retained-from-uid 로 이 OctoVault 만 adopt 없이 다시 가져올 수 있다(releasedBy). 바뀐 것이 있으면 true.
 func releaseTarget(obj metav1.Object, ov *octovaultv1alpha1.OctoVault) bool {
 	if !ownedBy(obj, ov) {
 
@@ -161,11 +175,13 @@ func releaseTarget(obj metav1.Object, ov *octovaultv1alpha1.OctoVault) bool {
 		changed = true
 	}
 
-	retained := ov.Namespace + "/" + ov.Name
-	if ann[AnnoOVRetainedBy] != retained {
+	retained := map[string]string{AnnoOVRetainedBy: ov.Namespace + "/" + ov.Name, AnnoOVRetainedFromUID: string(ov.UID)}
+	for k, v := range retained {
+		if ann[k] != v {
 
-		ann[AnnoOVRetainedBy] = retained
-		changed = true
+			ann[k] = v
+			changed = true
+		}
 	}
 
 	obj.SetAnnotations(ann)

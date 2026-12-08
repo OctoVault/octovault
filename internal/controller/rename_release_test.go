@@ -63,6 +63,7 @@ func TestOctoVault_TargetRename_ReleasesPreviousTarget(t *testing.T) {
 			getTarget(t, cl, previous)
 			assert.NotContains(t, previous.GetAnnotations(), AnnoOVOwnerUID, "the previous target is released")
 			assert.Equal(t, ownershipNS+"/"+ov.Name, previous.GetAnnotations()[AnnoOVRetainedBy])
+			assert.Equal(t, string(ov.UID), previous.GetAnnotations()[AnnoOVRetainedFromUID])
 			assert.Equal(t, before.GetUID(), previous.GetUID(), "the previous target is kept, not recreated")
 
 			current := tc.obj()
@@ -160,4 +161,45 @@ func TestOctoVault_TargetRename_ReleaseFailureIsReported(t *testing.T) {
 	var previous corev1.ConfigMap
 	getTarget(t, cl, &previous)
 	assert.NotContains(t, previous.Annotations, AnnoOVOwnerUID)
+}
+
+// targetName 을 되돌리면(GitOps revert) 이 OctoVault 가 놓아준 이전 대상을 adopt 없이 다시 관리한다.
+func TestOctoVault_TargetRename_RenamingBackReclaimsTarget(t *testing.T) {
+
+	rec, cl, ov := newOwnershipReconciler(t, sampleConfigMapYAML, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: ownershipNS}})
+
+	reconcileOwnership(t, rec, cl, ov)
+	var original corev1.ConfigMap
+	getTarget(t, cl, &original)
+
+	renameTarget(t, cl, ov, renamedTarget)
+	reconcileOwnership(t, rec, cl, ov)
+	renameTarget(t, cl, ov, ownershipTarget)
+	_, back := reconcileOwnership(t, rec, cl, ov)
+	require.Equal(t, octovaultv1alpha1.OVPhaseSynced, back.Status.Phase, back.Status.Message)
+
+	var reclaimed corev1.ConfigMap
+	getTarget(t, cl, &reclaimed)
+	assert.Equal(t, original.UID, reclaimed.UID)
+	assert.Equal(t, string(ov.UID), reclaimed.Annotations[AnnoOVOwnerUID])
+	assert.NotContains(t, reclaimed.Annotations, AnnoOVRetainedBy)
+	assert.NotContains(t, reclaimed.Annotations, AnnoOVRetainedFromUID)
+
+	var released corev1.ConfigMap
+	require.NoError(t, cl.Get(context.Background(), client.ObjectKey{Namespace: ownershipNS, Name: renamedTarget}, &released))
+	assert.Equal(t, string(ov.UID), released.Annotations[AnnoOVRetainedFromUID], "the other name is released in turn")
+}
+
+// retained-from-uid 는 UID 로만 맞춘다. 같은 이름으로 다시 만든 OctoVault(UID 가 다름)는 adopt 없이 가져갈 수 없다.
+func TestOctoVault_ReleasedTarget_IsNotReclaimedByARecreatedOctoVault(t *testing.T) {
+
+	released := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+		Name: ownershipTarget, Namespace: ownershipNS,
+		Labels:      map[string]string{LabelOVOwnerNS: ownershipNS, LabelOVOwnerName: "ov-ownership"},
+		Annotations: map[string]string{AnnoOVRetainedBy: ownershipNS + "/ov-ownership", AnnoOVRetainedFromUID: "deleted-ov-uid"},
+	}}
+	rec, cl, ov := newOwnershipReconciler(t, sampleConfigMapYAML, released)
+
+	_, updated := reconcileOwnership(t, rec, cl, ov)
+	assert.Equal(t, "TargetNotOwned", meta.FindStatusCondition(updated.Status.Conditions, CondReady).Reason)
 }

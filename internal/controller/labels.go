@@ -15,6 +15,8 @@ const (
 	LabelOVOwnerName = "octovault.it/owner-name" // <name>
 	AnnoOVOwnerFull  = "octovault.it/owner"      // "<ns>/<name>"
 	AnnoOVRetainedBy = "octovault.it/retained-from"
+	// AnnoOVRetainedFromUID 대상을 놓아준 OctoVault 의 UID. 그 OctoVault 만 adopt 없이 다시 가져올 수 있다(releasedBy).
+	AnnoOVRetainedFromUID = "octovault.it/retained-from-uid"
 	// AnnoOVAdopt 이 값이 AdoptTrue 인 기존 대상만 OctoVault 가 이어받는다(claimTarget).
 	AnnoOVAdopt = "octovault.it/adopt"
 	AdoptTrue   = "true"

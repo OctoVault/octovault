@@ -521,8 +521,9 @@ func (r *OctoVaultReconciler) upgradeManagedFields(ctx context.Context, obj clie
 }
 
 // cleanupTarget apply 로는 지울 수 없는(다른 field manager 가 가진) 것 중 대상에 남으면 안 되는 것을 지운다.
-//   - octovault.it/adopt, octovault.it/retained-from: 이어받은 뒤에도 남으면 adopt 가 한 번으로 끝나지 않아,
-//     이 OctoVault 가 지워진 뒤 다른 OctoVault 가 동의 없이 가져갈 수 있다.
+//   - octovault.it/adopt, octovault.it/retained-from(-uid): 이어받은 뒤에도 남으면 adopt 가 한 번으로 끝나지 않아,
+//     이 OctoVault 가 지워진 뒤 다른 OctoVault 가 동의 없이 가져갈 수 있다. retained-from-uid 가 남으면 이전에
+//     놓아준 OctoVault 가 adopt 없이 다시 가져갈 수 있다(releasedBy).
 //   - 이 OctoVault 를 가리키는 이전 버전의 ownerReference: 남으면 foreground 삭제에서 GC 가 대상을 지운다.
 //   - dropExtra 가 지우는 것. data 는 values.yaml 과 정확히 같아야 하므로 선언하지 않은 키를 지운다.
 //
@@ -533,7 +534,7 @@ func (r *OctoVaultReconciler) cleanupTarget(ctx context.Context, obj client.Obje
 	changed := dropLegacyOwnerRef(obj, ov.UID)
 
 	ann := obj.GetAnnotations()
-	for _, k := range []string{AnnoOVAdopt, AnnoOVRetainedBy} {
+	for _, k := range []string{AnnoOVAdopt, AnnoOVRetainedBy, AnnoOVRetainedFromUID} {
 		if _, ok := ann[k]; ok {
 
 			delete(ann, k)

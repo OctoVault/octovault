@@ -686,8 +686,11 @@ reported as `AccessDenied`.
   `OctoVault` that reports `TargetNotOwned` (for example after another one adopted the target) forgets it.
   Exception: an existing target not managed by another controller is adopted if it carries `octovault.it/adopt: "true"`.
   Changing `spec.targetName` treats the target under the previous name the same way: once the new target is
-  written, the old one is kept but released (`octovault.it/owner-uid` removed, `retained-from` set), so it no
-  longer follows `values.yaml` and another `OctoVault` can adopt it. Delete it yourself if nothing uses it.
+  written, the old one is kept but released (`octovault.it/owner-uid` removed, `retained-from` and
+  `retained-from-uid` set), so it no longer follows `values.yaml` and another `OctoVault` can adopt it. Delete
+  it yourself if nothing uses it. Changing `targetName` back takes the target over again without `adopt`, as
+  long as no other `OctoVault` adopted it in the meantime; the match is by UID, so a recreated `OctoVault`
+  with the same name still needs `adopt`.
   If the release fails, the `OctoVault` reports `StaleTargetCleanupFailed` and retries.
   Deleting an `OctoVault` leaves its targets behind (with `octovault.it/retained-from: <ns>/<name>`); to have a
   recreated `OctoVault` (e.g. after a Helm/Argo reinstall) manage them again, add that annotation to each
