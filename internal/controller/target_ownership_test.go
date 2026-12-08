@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -60,7 +60,7 @@ func newOwnershipReconciler(t *testing.T, values []byte, existing client.Object)
 	rec := &OctoVaultReconciler{
 		Client:   cl,
 		Scheme:   scheme,
-		Recorder: record.NewFakeRecorder(64),
+		Recorder: events.NewFakeRecorder(64),
 		Git: &staticFetcher{
 			files: map[string][]byte{ownershipPath: values},
 			rev:   "rev1",

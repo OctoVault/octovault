@@ -82,16 +82,16 @@ func (r *OctoVaultReconciler) writeStatus(ctx context.Context, before, ov *octov
 	// 다시 남기지 않는다.
 	if ready.Status != metav1.ConditionTrue {
 
-		r.Recorder.Eventf(ov, corev1.EventTypeWarning, ready.Reason, "%s", eventMessage(ready.Message))
+		r.Recorder.Eventf(ov, nil, corev1.EventTypeWarning, ready.Reason, ActionSync, "%s", eventMessage(ready.Message))
 		return nil
 	}
 
-	r.Recorder.Eventf(ov, corev1.EventTypeNormal, octovaultv1alpha1.ReasonSynced,
+	r.Recorder.Eventf(ov, nil, corev1.EventTypeNormal, octovaultv1alpha1.ReasonSynced, ActionSync,
 		"OctoVault synced: revision=%s, type=%s, target=%s/%s", ov.Status.ObservedRevision, ov.Status.ResolvedType, ov.Namespace, ov.Spec.TargetName)
 
 	if ready.Reason == octovaultv1alpha1.ReasonRevisionUnresolved {
 
-		r.Recorder.Eventf(ov, corev1.EventTypeWarning, octovaultv1alpha1.ReasonRevisionUnresolved, "%s", eventMessage(ready.Message))
+		r.Recorder.Eventf(ov, nil, corev1.EventTypeWarning, octovaultv1alpha1.ReasonRevisionUnresolved, ActionSync, "%s", eventMessage(ready.Message))
 	}
 
 	return nil

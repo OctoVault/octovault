@@ -11,7 +11,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -76,7 +76,7 @@ func TestOctoRepository_ObservedGeneration(t *testing.T) {
 		},
 	}
 	cl := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(orepo).WithObjects(sec, orepo).Build()
-	r := &OctoRepositoryReconciler{Client: cl, Scheme: scheme, Recorder: record.NewFakeRecorder(64), Checker: fixedChecker{}}
+	r := &OctoRepositoryReconciler{Client: cl, Scheme: scheme, Recorder: events.NewFakeRecorder(64), Checker: fixedChecker{}}
 
 	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}})
 	require.NoError(t, err)
@@ -90,9 +90,9 @@ func TestOctoRepository_ObservedGeneration(t *testing.T) {
 }
 
 // drainEvents 지금까지 쌓인 이벤트를 꺼낸다.
-func drainEvents(rec record.EventRecorder) []string {
+func drainEvents(rec events.EventRecorder) []string {
 
-	fr := rec.(*record.FakeRecorder)
+	fr := rec.(*events.FakeRecorder)
 	var out []string
 	for {
 		select {
@@ -105,16 +105,16 @@ func drainEvents(rec record.EventRecorder) []string {
 }
 
 // countSynced events 중 Synced 이벤트 수.
-func countSynced(events []string) int {
+func countSynced(got []string) int {
 
-	return countEvents(events, "Normal Synced")
+	return countEvents(got, "Normal Synced")
 }
 
 // countEvents prefix("타입 reason")로 시작하는 이벤트 수.
-func countEvents(events []string, prefix string) int {
+func countEvents(got []string, prefix string) int {
 
 	n := 0
-	for _, e := range events {
+	for _, e := range got {
 		if strings.HasPrefix(e, prefix) {
 
 			n++
@@ -224,7 +224,7 @@ func TestOctoRepository_ObservedGeneration_TransientAndGenerationOnly(t *testing
 			return c.Get(ctx, key, obj, opts...)
 		},
 	})
-	r := &OctoRepositoryReconciler{Client: cl, Scheme: scheme, Recorder: record.NewFakeRecorder(64), Checker: fixedChecker{}}
+	r := &OctoRepositoryReconciler{Client: cl, Scheme: scheme, Recorder: events.NewFakeRecorder(64), Checker: fixedChecker{}}
 	req := reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}}
 
 	_, err := r.Reconcile(ctx, req)

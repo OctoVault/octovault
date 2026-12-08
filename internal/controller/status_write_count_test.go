@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -60,7 +60,7 @@ func TestOctoRepository_FirstSync_WritesStatusOnce(t *testing.T) {
 	r := &OctoRepositoryReconciler{
 		Client:   cl,
 		Scheme:   scheme,
-		Recorder: record.NewFakeRecorder(64),
+		Recorder: events.NewFakeRecorder(64),
 		Checker:  fixedChecker{result: ghclient.AccessResult{}},
 	}
 
@@ -127,7 +127,7 @@ func TestOctoRepository_StatusWriteFailure_EmitsNoEventAndRetriesSoon(t *testing
 		{name: "invalid organization", org: "not-a-github-org", checker: fixedChecker{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			recorder := record.NewFakeRecorder(64)
+			recorder := events.NewFakeRecorder(64)
 			r := &OctoRepositoryReconciler{
 				Client:   conflictingRepoClient(t, sec(), orepo(tc.org)),
 				Scheme:   schemeForRepoTests(t),

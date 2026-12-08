@@ -136,8 +136,9 @@ func TestMapTargetToOctoVault(t *testing.T) {
 		return &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: "t", Namespace: "ns", Labels: labels, Annotations: annotations}}
 	}
 	names := func(obj client.Object) []string {
-		var out []string
-		for _, r := range rec.mapTargetToOctoVault(ctx, obj) {
+		reqs := rec.mapTargetToOctoVault(ctx, obj)
+		out := make([]string, 0, len(reqs))
+		for _, r := range reqs {
 			out = append(out, r.Name)
 		}
 

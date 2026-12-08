@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -298,7 +297,7 @@ func (r *OctoVaultReconciler) serverSideApply(ctx context.Context, existing clie
 
 	// upgradeManagedFields 가 썼으면 existing 의 resourceVersion 도 그 결과로 바뀌어 있다.
 	obj.SetResourceVersion(existing.GetResourceVersion())
-	if err := r.Patch(ctx, obj, client.Apply, client.FieldOwner(FieldOwner), client.ForceOwnership); err != nil {
+	if err := r.Apply(ctx, client.ApplyConfigurationFromUnstructured(obj), client.FieldOwner(FieldOwner), client.ForceOwnership); err != nil {
 
 		return err
 	}
@@ -404,7 +403,7 @@ func fieldsOf(e metav1.ManagedFieldsEntry) (*fieldpath.Set, error) {
 		return s, nil
 	}
 
-	if err := s.FromJSON(bytes.NewReader(e.FieldsV1.Raw)); err != nil {
+	if err := s.FromJSON(e.FieldsV1.GetRawReader()); err != nil {
 
 		return nil, fmt.Errorf("managedFields of %s/%s: %w", e.Manager, e.Operation, err)
 	}
@@ -420,7 +419,7 @@ func fieldsV1Of(s *fieldpath.Set) (*metav1.FieldsV1, error) {
 		return nil, err
 	}
 
-	return &metav1.FieldsV1{Raw: raw}, nil
+	return metav1.NewFieldsV1(string(raw)), nil
 }
 
 // upgradeManagedFields Update 로 대상을 쓴 field manager 의 소유를 이 field manager 의 Apply 소유로 옮긴다

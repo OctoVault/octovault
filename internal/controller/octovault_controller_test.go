@@ -7,7 +7,7 @@ import (
 
 	ghclient "github.com/octovault/octovault/internal/github"
 
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 
 	corev1 "k8s.io/api/core/v1"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -79,7 +79,7 @@ func newFakeClient(t *testing.T, scheme *runtime.Scheme, objs ...client.Object) 
 		WithScheme(scheme).
 		WithStatusSubresource(&octovaultv1alpha1.OctoVault{}).
 		WithObjects(objs...).
-		WithInterceptorFuncs(fieldManagement(scheme)).
+		WithReturnManagedFields().
 		Build()
 }
 
@@ -135,7 +135,7 @@ func TestOctoVault_Reconcile_ConfigMap_Success(t *testing.T) {
 	rec := &OctoVaultReconciler{
 		Client:   cl,
 		Scheme:   scheme,
-		Recorder: record.NewFakeRecorder(64),
+		Recorder: events.NewFakeRecorder(64),
 		Git: &staticFetcher{
 			files: map[string][]byte{
 				"test/resources/configmap-values.yaml": sampleConfigMapYAML,
@@ -215,7 +215,7 @@ func TestOctoVault_Reconcile_Secret_Success(t *testing.T) {
 	rec := &OctoVaultReconciler{
 		Client:   cl,
 		Scheme:   scheme,
-		Recorder: record.NewFakeRecorder(64),
+		Recorder: events.NewFakeRecorder(64),
 		Git: &staticFetcher{
 			files: map[string][]byte{
 				"test/resources/secret-values.yaml": sampleSecretYAML,

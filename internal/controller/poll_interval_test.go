@@ -9,7 +9,7 @@ import (
 	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -61,7 +61,7 @@ func TestOctoVault_UnparsablePollInterval_IsLoggedOnce(t *testing.T) {
 
 	assert.Len(t, lines, 1)
 
-	recorder := rec.Recorder.(*record.FakeRecorder)
+	recorder := rec.Recorder.(*events.FakeRecorder)
 	warnings := 0
 	for len(recorder.Events) > 0 {
 		if e := <-recorder.Events; strings.HasPrefix(e, "Warning InvalidPollInterval") {

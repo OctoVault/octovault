@@ -354,6 +354,11 @@ controller:
 
 Breaking changes to check before upgrading:
 
+- **Events are written through `events.k8s.io/v1`.** The controller's ClusterRole now grants `create`/`patch`
+  on `events.k8s.io` events instead of core `events`. If you manage RBAC yourself (not the chart or
+  `config/rbac`), grant it before upgrading, or events are dropped. `kubectl describe` and
+  `kubectl events` show them as before.
+
 - **`spec.targetNamespace` is deprecated.** Targets are always created in the OctoVault's namespace. The
   field still accepts an empty value or that namespace; any other value fails with `InvalidTargetNamespace`
   before anything is fetched. Remove it from your manifests.

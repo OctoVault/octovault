@@ -28,7 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -51,13 +51,13 @@ const (
 // +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=get,resourceNames=octorepositories.octovault.it;octovaults.octovault.it
 // +kubebuilder:rbac:groups=octovault.it,resources=octorepositories/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
-// +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
+// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 // OctoRepositoryReconciler reconciles a OctoRepository object
 type OctoRepositoryReconciler struct {
 	client.Client
 	Scheme   *runtime.Scheme
-	Recorder record.EventRecorder
+	Recorder events.EventRecorder
 	Workers  int
 
 	Checker OrgAccessChecker
@@ -288,9 +288,9 @@ func (r *OctoRepositoryReconciler) writeStatus(ctx context.Context, before, o *o
 	// 결과마다 이벤트 하나. 실패(Ready=False/Unknown)와 public 저장소만 읽을 수 있는 토큰은 Warning 이다.
 	switch {
 	case ready.Status != metav1.ConditionTrue, ready.Reason == octovaultv1alpha1.ReasonAccessibleLimitedToPublic:
-		r.Recorder.Eventf(o, corev1.EventTypeWarning, ready.Reason, "%s", eventMessage(ready.Message))
+		r.Recorder.Eventf(o, nil, corev1.EventTypeWarning, ready.Reason, ActionCheckAccess, "%s", eventMessage(ready.Message))
 	default:
-		r.Recorder.Eventf(o, corev1.EventTypeNormal, octovaultv1alpha1.ReasonAccessible, "organization %s is accessible; secret=%s", ownerOf(o), o.Status.SyncedSecretName)
+		r.Recorder.Eventf(o, nil, corev1.EventTypeNormal, octovaultv1alpha1.ReasonAccessible, ActionCheckAccess, "organization %s is accessible; secret=%s", ownerOf(o), o.Status.SyncedSecretName)
 	}
 
 	return nil

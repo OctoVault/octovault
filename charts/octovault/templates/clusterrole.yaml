@@ -28,7 +28,8 @@ rules:
   - apiGroups: [""]
     resources: ["secrets", "configmaps"]
     verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
-  - apiGroups: [""]
+  # Events are written through the events.k8s.io/v1 API.
+  - apiGroups: ["events.k8s.io"]
     resources: ["events"]
     verbs: ["create", "patch"]
   # Startup check that the installed CRDs are current (cmd/crd_check.go).

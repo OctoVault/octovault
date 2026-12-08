@@ -14,6 +14,16 @@ const MaxStatusMessageLen = 32768
 
 const truncatedSuffix = " ... (truncated)"
 
+// 이벤트의 action(events.k8s.io/v1 에서 필수). 이벤트가 어떤 동작에서 나왔는지 나타낸다.
+const (
+	// ActionSync OctoVault 동기화(values.yaml 을 받아 대상에 적용).
+	ActionSync = "Sync"
+	// ActionCheckAccess OctoRepository 자격증명 검증.
+	ActionCheckAccess = "CheckAccess"
+	// ActionDelete 삭제 처리(대상 놓아주기).
+	ActionDelete = "Delete"
+)
+
 // MaxEventMessageLen 이벤트 메시지의 상한(문자 수). events.k8s.io/v1 의 note 상한(1KB)에 맞춘다. 실패 메시지는
 // status 에 온전히 남으므로 이벤트에는 앞부분만 싣는다.
 const MaxEventMessageLen = 1024

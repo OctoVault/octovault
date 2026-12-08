@@ -359,7 +359,7 @@ func TestTokenGate_SecondaryStreak(t *testing.T) {
 	}
 	c := NewAccessChecker(AccessOptions{HTTPClient: &http.Client{Transport: stub}, TokenGate: gate, TransientTTL: time.Nanosecond})
 
-	waits := []time.Duration{}
+	waits := make([]time.Duration, 0, 3)
 	for range 3 {
 
 		rle, ok := AsRateLimitError(c.Check(context.Background(), "github.com/acme", "tok"))

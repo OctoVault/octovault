@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -156,7 +156,7 @@ spec:
 `)
 
 	rec, _, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: values}, rev: "rev1"})
-	recorder := rec.Recorder.(*record.FakeRecorder)
+	recorder := rec.Recorder.(*events.FakeRecorder)
 	req := reconcile.Request{NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}}
 
 	warnings := func() int {

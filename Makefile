@@ -162,7 +162,7 @@ PLATFORMS ?= linux/arm64,linux/amd64,linux/s390x,linux/ppc64le
 .PHONY: docker-buildx
 docker-buildx: ## Build and push docker image for the manager for cross-platform support
 	# copy existing Dockerfile and insert --platform=${BUILDPLATFORM} into Dockerfile.cross, and preserve the original Dockerfile
-	sed -e '1 s/\(^FROM\)/FROM --platform=\$$\{BUILDPLATFORM\}/; t' -e ' 1,// s//FROM --platform=\$$\{BUILDPLATFORM\}/' Dockerfile > Dockerfile.cross
+	sed -e '1 s/\(^FROM\)/FROM --platform=\$\{BUILDPLATFORM\}/; t' -e ' 1,// s//FROM --platform=\$\{BUILDPLATFORM\}/' Dockerfile > Dockerfile.cross
 	- $(CONTAINER_TOOL) buildx create --name octovault-builder
 	$(CONTAINER_TOOL) buildx use octovault-builder
 	- $(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) --tag ${IMG}:${TAG} -f Dockerfile.cross .
@@ -241,16 +241,19 @@ ENVTEST ?= $(LOCALBIN)/setup-envtest
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
 
 ## Tool Versions
-KUSTOMIZE_VERSION ?= v5.6.0
-CONTROLLER_TOOLS_VERSION ?= v0.18.0
+KUSTOMIZE_VERSION ?= v5.8.3
+CONTROLLER_TOOLS_VERSION ?= v0.23.0
 #ENVTEST_VERSION is the version of controller-runtime release branch to fetch the envtest setup script (i.e. release-0.20)
 ENVTEST_VERSION ?= $(shell go list -m -f "{{ .Version }}" sigs.k8s.io/controller-runtime | awk -F'[v.]' '{printf "release-%d.%d", $$2, $$3}')
 #ENVTEST_K8S_VERSION is the version of Kubernetes to use for setting up ENVTEST binaries (i.e. 1.31)
 ENVTEST_K8S_VERSION ?= $(shell go list -m -f "{{ .Version }}" k8s.io/api | awk -F'[v.]' '{printf "1.%d", $$3}')
-GOLANGCI_LINT_VERSION ?= v2.1.6
+GOLANGCI_LINT_VERSION ?= v2.15.0
 
 ## GO_MOD_VERSION is the Go language version this module targets (e.g. 1.24.0).
 GO_MOD_VERSION ?= $(shell awk '/^go /{print $$2; exit}' go.mod)
+
+## GO_TOOLCHAIN is the toolchain go.mod pins (its toolchain line), the one CI and the image build with.
+GO_TOOLCHAIN ?= $(shell awk '/^toolchain /{print $$2; exit}' go.mod)
 
 ## LINT_GOTOOLCHAIN pins the toolchain used while linting.
 #
@@ -258,9 +261,9 @@ GO_MOD_VERSION ?= $(shell awk '/^go /{print $$2; exit}' go.mod)
 # the go/types it was itself built against. If the local toolchain is newer than the one
 # golangci-lint was built with, it panics with
 #   "file requires newer Go version goX.Y (application built with goA.B)".
-# Pinning to the version declared in go.mod keeps the linter, the standard library and
+# Pinning to the toolchain declared in go.mod keeps the linter, the standard library and
 # CI in agreement. Set LINT_GOTOOLCHAIN=local to use whatever Go is on PATH.
-LINT_GOTOOLCHAIN ?= go$(GO_MOD_VERSION)
+LINT_GOTOOLCHAIN ?= $(or $(GO_TOOLCHAIN),go$(GO_MOD_VERSION))
 
 .PHONY: kustomize
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.

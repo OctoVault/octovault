@@ -11,7 +11,7 @@ import (
 	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -212,7 +212,7 @@ func TestOctoVault_StatusWriteFailure_IsReturned(t *testing.T) {
 			const path = "values/status.yaml"
 
 			rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"})
-			recorder := record.NewFakeRecorder(64)
+			recorder := events.NewFakeRecorder(64)
 			rec.Recorder = recorder
 			rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
 				SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
@@ -256,7 +256,7 @@ func TestOctoRepository_NonConflictStatusWriteFailure_IsReturned(t *testing.T) {
 		}).
 		Build()
 
-	r := &OctoRepositoryReconciler{Client: cl, Scheme: scheme, Recorder: record.NewFakeRecorder(64), Checker: deniedChecker{}}
+	r := &OctoRepositoryReconciler{Client: cl, Scheme: scheme, Recorder: events.NewFakeRecorder(64), Checker: deniedChecker{}}
 
 	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}})
 	require.ErrorIs(t, err, errForbidden)

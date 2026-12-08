@@ -7,7 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -15,7 +15,7 @@ import (
 
 // Synced 이벤트는 매 폴링이 아니라 상태가 바뀔 때만 남아야 한다.
 
-func drainSyncedEvents(rec *record.FakeRecorder) int {
+func drainSyncedEvents(rec *events.FakeRecorder) int {
 
 	n := 0
 	for {
@@ -38,7 +38,7 @@ func TestOctoVault_SyncedEvent_OnlyOnChange(t *testing.T) {
 
 	fetcher := &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"}
 	rec, _, ov := newUpdateMetaReconciler(t, path, fetcher)
-	recorder := rec.Recorder.(*record.FakeRecorder)
+	recorder := rec.Recorder.(*events.FakeRecorder)
 	req := reconcile.Request{NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}}
 
 	_, err := rec.Reconcile(ctx, req)

@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -213,7 +213,7 @@ func TestOctoVault_OrphanFailure_KeepsFinalizer(t *testing.T) {
 	require.NoError(t, cl.Get(ctx, key, &current), "the OctoVault must still exist")
 	assert.Contains(t, current.Finalizers, FinalizerOV)
 
-	recorder := rec.Recorder.(*record.FakeRecorder)
+	recorder := rec.Recorder.(*events.FakeRecorder)
 	found := false
 	for len(recorder.Events) > 0 {
 		if e := <-recorder.Events; strings.HasPrefix(e, "Warning ReleaseTargetsFailed") {

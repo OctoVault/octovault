@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 
 	"github.com/stretchr/testify/require"
 
@@ -146,7 +146,7 @@ func TestOctoRepository_InvalidOrganization(t *testing.T) {
 	r := &OctoRepositoryReconciler{
 		Client:   cl,
 		Scheme:   scheme,
-		Recorder: record.NewFakeRecorder(64),
+		Recorder: events.NewFakeRecorder(64),
 	}
 
 	res, err := r.Reconcile(ctx, reconcile.Request{
@@ -184,7 +184,7 @@ func TestOctoRepository_SecretNotFound(t *testing.T) {
 	r := &OctoRepositoryReconciler{
 		Client:   cl,
 		Scheme:   scheme,
-		Recorder: record.NewFakeRecorder(64),
+		Recorder: events.NewFakeRecorder(64),
 	}
 
 	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}})
@@ -224,7 +224,7 @@ func TestOctoRepository_SecretMissingPassword(t *testing.T) {
 	r := &OctoRepositoryReconciler{
 		Client:   cl,
 		Scheme:   scheme,
-		Recorder: record.NewFakeRecorder(64),
+		Recorder: events.NewFakeRecorder(64),
 	}
 
 	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}})
@@ -268,7 +268,7 @@ func TestOctoRepository_SecretInvalidBase64(t *testing.T) {
 	r := &OctoRepositoryReconciler{
 		Client:   cl,
 		Scheme:   scheme,
-		Recorder: record.NewFakeRecorder(64),
+		Recorder: events.NewFakeRecorder(64),
 	}
 
 	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}})
@@ -309,7 +309,7 @@ func TestOctoRepository_AccessDenied(t *testing.T) {
 	r := &OctoRepositoryReconciler{
 		Client:   cl,
 		Scheme:   scheme,
-		Recorder: record.NewFakeRecorder(64),
+		Recorder: events.NewFakeRecorder(64),
 		Checker:  testChecker(),
 	}
 
@@ -358,7 +358,7 @@ func TestOctoRepository_TransientCheckFailure_NotAccessDenied(t *testing.T) {
 	r := &OctoRepositoryReconciler{
 		Client:   cl,
 		Scheme:   scheme,
-		Recorder: record.NewFakeRecorder(64),
+		Recorder: events.NewFakeRecorder(64),
 		Checker:  testChecker(),
 	}
 
@@ -400,7 +400,7 @@ func TestOctoRepository_DotOwner_InvalidOrganization(t *testing.T) {
 			}
 
 			cl := fakeClientRepo(t, scheme, orepo)
-			r := &OctoRepositoryReconciler{Client: cl, Scheme: scheme, Recorder: record.NewFakeRecorder(64)}
+			r := &OctoRepositoryReconciler{Client: cl, Scheme: scheme, Recorder: events.NewFakeRecorder(64)}
 
 			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}})
 			require.NoError(t, err)
@@ -440,7 +440,7 @@ func TestOctoRepository_Success_Synced(t *testing.T) {
 	r := &OctoRepositoryReconciler{
 		Client:   cl,
 		Scheme:   scheme,
-		Recorder: record.NewFakeRecorder(64),
+		Recorder: events.NewFakeRecorder(64),
 		Checker:  testChecker(),
 	}
 

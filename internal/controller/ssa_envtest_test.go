@@ -13,7 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes/scheme"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -58,7 +58,7 @@ var _ = Describe("target Server-Side Apply", func() {
 	}
 
 	managers := func(obj client.Object) []string {
-		var out []string
+		out := make([]string, 0, len(obj.GetManagedFields()))
 		for _, e := range obj.GetManagedFields() {
 			out = append(out, e.Manager+"/"+string(e.Operation))
 		}
@@ -102,7 +102,7 @@ var _ = Describe("target Server-Side Apply", func() {
 		targetKey = client.ObjectKey{Namespace: ns, Name: "target"}
 
 		fetcher = &staticFetcher{}
-		rec = &OctoVaultReconciler{Client: k8sClient, Scheme: scheme.Scheme, Recorder: record.NewFakeRecorder(100), Git: fetcher}
+		rec = &OctoVaultReconciler{Client: k8sClient, Scheme: scheme.Scheme, Recorder: events.NewFakeRecorder(100), Git: fetcher}
 	})
 
 	It("keeps labels and annotations added by other field managers", func() {
@@ -181,9 +181,9 @@ var _ = Describe("target Server-Side Apply", func() {
 		other.SetNamespace(targetKey.Namespace)
 		Expect(unstructured.SetNestedStringMap(other.Object, map[string]string{"foo": "other"}, "data")).To(Succeed())
 
-		err := k8sClient.Patch(ctx, other.DeepCopy(), client.Apply, client.FieldOwner("other"))
+		err := k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(other.DeepCopy()), client.FieldOwner("other"))
 		Expect(apierrors.IsConflict(err)).To(BeTrue(), "OctoVault owns data.foo: %v", err)
-		Expect(k8sClient.Patch(ctx, other.DeepCopy(), client.Apply, client.FieldOwner("other"), client.ForceOwnership)).To(Succeed())
+		Expect(k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(other.DeepCopy()), client.FieldOwner("other"), client.ForceOwnership)).To(Succeed())
 		Expect(getConfigMap().Data).To(HaveKeyWithValue("foo", "other"))
 
 		reconcileOK()
