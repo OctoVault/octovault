@@ -1,9 +1,11 @@
 name: Delivery Helm Chart to GitHub Container Registry
 
+# push_image.yml 과 같은 트리거: prerelease publish 와 정식 릴리스 publish/승격.
 on:
   release:
     types:
-      - published
+      - prereleased
+      - released
 
 permissions:
   contents: read
