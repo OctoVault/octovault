@@ -97,7 +97,7 @@ type OctoVaultReconciler struct {
 	// migrated 이전 버전의 ownerReference 를 이미 정리한 OctoVault UID. 프로세스마다 한 번만 찾는다.
 	migrated sync.Map
 
-	// targetConflicts UID → 대상 Update 가 연속으로 conflict 난 횟수(tolerateTargetConflict).
+	// targetConflicts UID → 대상 쓰기가 연속으로 conflict 난 횟수(tolerateTargetConflict).
 	targetConflicts sync.Map
 
 	// TargetSecrets OctoVault 가 만든 Secret 만 담는 메타데이터 캐시(managed-by 라벨로 제한).
