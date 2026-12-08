@@ -56,15 +56,15 @@ func newAPIClient(hc *http.Client, baseURL, userAgent string, gate *RateLimitGat
 		base = http.DefaultTransport
 	}
 
-	host := ""
-	if u, err := url.Parse(baseURL); err == nil {
+	origin := ""
+	if u, err := url.Parse(baseURL); err == nil && u.Host != "" {
 
-		host = canonicalHost(u)
+		origin = canonicalOrigin(u)
 	}
 
 	c := *hc
 	c.Transport = &authTransport{
-		host:      host,
+		origin:    origin,
 		userAgent: userAgent,
 		next: &gateTransport{
 			gate: gate,
@@ -109,19 +109,23 @@ func observeRequest(req *http.Request, status int) {
 	}
 }
 
-// canonicalHost 토큰을 보낼 호스트인지 비교하기 위한 형태. 대소문자를 무시하고 scheme 의 기본 포트는 뗀다.
-// "ghe.corp:443" 과 "GHE.corp" 는 https 에서 같은 호스트다.
-func canonicalHost(u *url.URL) string {
+// canonicalOrigin 토큰을 보낼 곳인지 비교하기 위한 형태(scheme 과 호스트, RFC 6454 의 origin). 대소문자를
+// 무시하고 scheme 의 기본 포트는 뗀다. "https://ghe.corp:443" 과 "https://GHE.corp" 는 같은 곳이다.
+//
+// 호스트만 비교하면 같은 호스트의 https → http 리다이렉트(잘못 설정된 GHES 나 프록시)에서 토큰을 평문으로
+// 다시 보낸다. 기본 포트를 떼면 두 URL 의 호스트가 같아지기 때문이다.
+func canonicalOrigin(u *url.URL) string {
 
+	scheme := strings.ToLower(u.Scheme)
 	host := strings.ToLower(u.Hostname())
 	port := u.Port()
 
-	if port == "" || (u.Scheme == "https" && port == "443") || (u.Scheme == "http" && port == "80") {
+	if port == "" || (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
 
-		return host
+		return scheme + "://" + host
 	}
 
-	return net.JoinHostPort(host, port)
+	return scheme + "://" + net.JoinHostPort(host, port)
 }
 
 // drainAndClose 커넥션 재사용을 위해 남은 바디를 버리고 닫는다.
@@ -133,12 +137,12 @@ func drainAndClose(resp *http.Response) {
 
 // authTransport 인증과 공통 헤더를 붙인다.
 //
-// Authorization 은 API 호스트로 가는 요청에만 붙인다. http.Client 는 다른 호스트로 리다이렉트될 때
+// Authorization 은 API 와 같은 origin(scheme, 호스트, 포트)으로 가는 요청에만 붙인다. http.Client 는 다른 호스트로 리다이렉트될 때
 // 민감한 헤더를 떼는데, 이 transport 는 리다이렉트된 요청에도 다시 불리므로 직접 확인해야 한다.
-// base URL 에서 호스트를 알아내지 못했으면(host == "") 비교할 기준이 없으므로, 처음 보내는 요청에만 붙이고
+// base URL 에서 origin 을 알아내지 못했으면(origin == "") 비교할 기준이 없으므로, 처음 보내는 요청에만 붙이고
 // 리다이렉트된 요청에는 붙이지 않는다.
 type authTransport struct {
-	host      string
+	origin    string
 	userAgent string
 	next      http.RoundTripper
 }
@@ -160,12 +164,12 @@ func (t *authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // sendsTokenTo req 에 토큰을 붙여도 되는지. req.Response 는 리다이렉트로 만들어진 요청에만 채워진다.
 func (t *authTransport) sendsTokenTo(req *http.Request) bool {
-	if t.host == "" {
+	if t.origin == "" {
 
 		return req.Response == nil
 	}
 
-	return canonicalHost(req.URL) == t.host
+	return canonicalOrigin(req.URL) == t.origin
 }
 
 // gateTransport 토큰별 rate limit 을 지킨다. 제한 중인 토큰은 요청을 보내지 않고, 403/429 가 rate limit 이면

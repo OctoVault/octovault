@@ -227,6 +227,31 @@ func TestAPIClient_KeepsTokenOnSameHostRedirect_IgnoringDefaultPortAndCase(t *te
 	require.Equal(t, "Bearer secret-token", stub.requests[1].Header.Get("Authorization"))
 }
 
+// 같은 호스트라도 https 에서 http 로 리다이렉트되면 토큰을 붙이지 않는다. 평문으로 나가기 때문이다.
+func TestAPIClient_NoTokenOnSchemeDowngradeRedirect(t *testing.T) {
+
+	stub := &stubRT{t: t}
+	stub.handler = func(r *http.Request) (*http.Response, error) {
+		if r.URL.Scheme == "https" {
+
+			resp := jsonResp(http.StatusMovedPermanently, nil)
+			resp.Header.Set("Location", "http://ghe.corp/api/v3/orgs/acme/repos")
+
+			return resp, nil
+		}
+
+		return jsonResp(http.StatusOK, []any{}), nil
+	}
+
+	c := NewAccessChecker(AccessOptions{BaseURL: "https://ghe.corp/api/v3", HTTPClient: &http.Client{Transport: stub}})
+
+	_ = c.Check(context.Background(), "github.com/acme", "secret-token")
+	require.GreaterOrEqual(t, len(stub.requests), 2)
+	require.Equal(t, "Bearer secret-token", stub.requests[0].Header.Get("Authorization"))
+	require.Equal(t, "http", stub.requests[1].URL.Scheme)
+	require.Empty(t, stub.requests[1].Header.Get("Authorization"))
+}
+
 // base URL 에서 호스트를 알 수 없으면 리다이렉트된 요청에는 토큰을 붙이지 않는다.
 func TestAPIClient_UnknownBaseHost_NoTokenOnRedirect(t *testing.T) {
 
