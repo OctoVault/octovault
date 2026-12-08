@@ -21,7 +21,7 @@ fullname, which the Deployment and RoleBindings have always used.
 
 
 {{- define "octovault.labels" -}}
-app.kubernetes.io/name: {{ include "octovault.name" . }}
+app.kubernetes.io/name: {{ include "octovault.name" . | quote }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
@@ -31,23 +31,89 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 Return the image tag.
 If .Values.image.tag is set, use it.
 Otherwise, fall back to .Chart.AppVersion.
+A numeric tag (a values file reads image.tag: 20241207 as a float64) renders as written, not as 2.0241207e+07.
 */}}
 {{- define "octovault.imageTag" -}}
-{{- default .Chart.AppVersion .Values.image.tag -}}
+{{- include "octovault.envValue" (.Values.image.tag | default .Chart.AppVersion) -}}
 {{- end }}
 
 {{/*
-octovault.intEnv renders an integer setting as a quoted env value.
+octovault.podSecurityContextDefaults and octovault.securityContextDefaults hold the restricted defaults. values.yaml
+repeats them so users can see and override single fields; test/chart checks that the two stay the same.
+*/}}
+{{- define "octovault.podSecurityContextDefaults" -}}
+runAsNonRoot: true
+seccompProfile:
+  type: RuntimeDefault
+{{- end }}
+
+{{- define "octovault.securityContextDefaults" -}}
+allowPrivilegeEscalation: false
+readOnlyRootFilesystem: true
+capabilities:
+  drop:
+    - ALL
+{{- end }}
+
+{{/*
+octovault.securityContext renders a securityContext body as YAML, or nothing. Takes (list name value defaults):
+- value missing or null: the defaults. Helm drops a key set to null, and helm upgrade --reuse-values from a release
+  that predates the setting has no key, so neither can be told apart from "never set". Both keep the hardening.
+- value is a map: used as given. Helm has already merged it with the defaults in values.yaml, so single fields are
+  overridden, or removed with null. enabled: false renders no securityContext at all (platforms such as OpenShift
+  that assign their own). enabled itself is not rendered.
+- anything else fails rendering, so a typo never leaves the pod without hardening.
+The map is rendered with toYaml directly: no include/fromYaml round trip, which turns bad input into an "Error" key.
+*/}}
+{{- define "octovault.securityContext" -}}
+{{- $name := index . 0 -}}
+{{- $value := index . 1 -}}
+{{- if kindIs "invalid" $value -}}
+{{- $value = index . 2 | fromYaml -}}
+{{- end -}}
+{{- if not (kindIs "map" $value) -}}
+{{- fail (printf "%s must be a map, got %v (%s)" $name $value (kindOf $value)) -}}
+{{- end -}}
+{{- $enabled := true -}}
+{{- if hasKey $value "enabled" -}}
+{{- $enabled = get $value "enabled" -}}
+{{- if not (kindIs "bool" $enabled) -}}
+{{- fail (printf "%s.enabled must be true or false, got %v (%s)" $name $enabled (kindOf $enabled)) -}}
+{{- end -}}
+{{- end -}}
+{{- $body := omit $value "enabled" -}}
+{{- if and $enabled $body -}}
+{{- toYaml $body -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+octovault.flag renders a "--name=value" container arg, quoted. Takes (list name value valuesPath). A null value (the
+key set to null) fails rendering instead of reaching the controller as "--name=<nil>". These keys have been in
+values.yaml since the first chart version, so helm upgrade --reuse-values always has them.
+*/}}
+{{- define "octovault.flag" -}}
+{{- $value := index . 1 -}}
+{{- if kindIs "invalid" $value -}}
+{{- fail (printf "%s must be set" (index . 2)) -}}
+{{- end -}}
+{{- printf "%s=%v" (index . 0) $value | quote -}}
+{{- end }}
+
+{{/*
+octovault.intEnv renders an integer setting as an env value (a string; octovault.env quotes it).
 Numbers go through int64, so an unquoted large number does not render as 2e+06.
 Strings are passed through untouched, so an invalid value reaches the controller as written
 and is reported there, instead of being turned into "0". Other values (1.5, true) fail rendering
-instead of silently becoming 1 or 0. Call it through octovault.intEnvFrom, which handles a missing key.
+instead of silently becoming 1 or 0. values.schema.json reports the same values earlier, but it can be skipped
+(helm --skip-schema-validation), so this check is the last line of defense.
+Call it through octovault.intEnvFrom, which handles a missing key.
 */}}
 {{- define "octovault.intEnv" -}}
 {{- if kindIs "string" . -}}
-{{- quote . -}}
+{{- . -}}
 {{- else if or (kindIs "int" .) (kindIs "int64" .) (and (kindIs "float64" .) (eq (float64 .) (float64 (int64 .)))) -}}
-{{- int64 . | quote -}}
+{{- int64 . -}}
 {{- else -}}
 {{- fail (printf "integer setting has a non-integer value %v (%s); use a whole number" . (kindOf .)) -}}
 {{- end -}}
@@ -57,7 +123,7 @@ instead of silently becoming 1 or 0. Call it through octovault.intEnvFrom, which
 octovault.intEnvFrom renders key from the env map with octovault.intEnv, or default when the key is missing
 (e.g. helm upgrade --reuse-values from a release that predates the setting; a null in values also removes
 the key). A value that is present is passed through as is, so 0 or "" still reaches the controller and lets
-a --max-workers flag in extraArgs take over, as it did before this helper.
+a --max-workers flag in extraArgs take over.
 Usage: include "octovault.intEnvFrom" (list .Values.controller.env "MAX_WORKERS" 1)
 */}}
 {{- define "octovault.intEnvFrom" -}}
@@ -73,7 +139,9 @@ Usage: include "octovault.intEnvFrom" (list .Values.controller.env "MAX_WORKERS"
 {{/*
 octovault.bool reads a flag strictly, like the controller does: a real bool, or the string "true"/"false"
 (any case, e.g. from --set-string). A missing value or "" is false. Anything else fails rendering, because Go
-templates treat every non-empty string as true, so "false" or "no" would turn the setting on.
+templates treat every non-empty string as true, so "false" or "no" would turn the setting on, and the controller
+reads anything but "true" as off, so a typo would turn it off without a word. values.schema.json reports the same
+values earlier, but it can be skipped (helm --skip-schema-validation), so this check is the last line of defense.
 Returns "true" or "". Usage: include "octovault.bool" (list .Values.x "x")
 */}}
 {{- define "octovault.bool" -}}
@@ -95,9 +163,12 @@ use (include "octovault.ncp" .) | fromYaml with "with". A missing ncp block (hel
 release that predates it) counts as disabled. The flags come out as real bools. Settings that cannot work fail
 rendering here instead of making the controller exit at startup:
   - not exactly one credential source;
-  - NCP settings also given through extraEnv, or a volume named ncp-keys in extraVolumes/extraVolumeMounts: the
-    same setting from two places renders duplicates, and an NCLOUD_* key in extraEnv would make the controller
-    pick static keys over the source chosen here.
+  - an extraEnv key that decides whether NCP is on or which credential source it uses: NCP_SM_ENABLED would turn
+    off what controller.ncp turned on (the key Secret and pod label would stay, with NCP off), an NCLOUD_* key
+    would make the controller pick static keys over the source chosen here (or conflict with the key files), and
+    NCP_USE_SERVER_ROLE would let it fall back to the Server Role when Pod Identity is not injected. Other NCP_*
+    keys in extraEnv simply override the chart's value, like any other extraEnv entry (see octovault.env);
+  - a volume named ncp-keys in extraVolumes/extraVolumeMounts, which would clash with the key Secret volume.
 */}}
 {{- define "octovault.ncp" -}}
 {{- $ncp := deepCopy (.Values.controller.ncp | default dict) -}}
@@ -113,9 +184,10 @@ rendering here instead of making the controller exit at startup:
 {{- if ne $sources 1 -}}
 {{- fail "controller.ncp.enabled needs exactly one credential source: credentials.existingSecret, podIdentity or useServerRole" -}}
 {{- end -}}
+{{- include "octovault.validateExtraEnv" $ -}}
 {{- range $.Values.controller.extraEnv -}}
-{{- if or (hasPrefix "NCP_" .name) (hasPrefix "NCLOUD_" .name) -}}
-{{- fail (printf "controller.extraEnv sets %s while controller.ncp.enabled is true; configure NCP only through controller.ncp" .name) -}}
+{{- if or (hasPrefix "NCLOUD_" .name) (has .name (list "NCP_SM_ENABLED" "NCP_USE_SERVER_ROLE")) -}}
+{{- fail (printf "controller.extraEnv sets %s while controller.ncp.enabled is true; turn NCP on/off and choose its credential source only through controller.ncp" .name) -}}
 {{- end -}}
 {{- end -}}
 {{- range concat ($.Values.controller.extraVolumes | default list) ($.Values.controller.extraVolumeMounts | default list) -}}
@@ -150,4 +222,143 @@ NKS limits namespace + ServiceAccount name to 38 characters; a longer pair would
 true
 {{- end -}}
 {{- end -}}
+{{- end }}
+
+{{/*
+octovault.validateExtraEnv fails rendering on a controller.extraEnv entry the API server would reject or that would
+silently do something else: not a map, a name that is missing or not a string, a key other than name/value/valueFrom
+(e.g. a misspelled valuefrom), or both value and valueFrom. It runs before anything reads extraEnv (octovault.ncp,
+octovault.env), so a bad entry gets this message instead of a raw template error.
+*/}}
+{{- define "octovault.validateExtraEnv" -}}
+{{- range $i, $e := .Values.controller.extraEnv | default list -}}
+{{- if not (kindIs "map" $e) -}}
+{{- fail (printf "controller.extraEnv entries need a name (name/value or name/valueFrom): entry %d is %v (%s)" $i $e (kindOf $e)) -}}
+{{- end -}}
+{{- if not (and (kindIs "string" $e.name) $e.name) -}}
+{{- fail (printf "controller.extraEnv entries need a name (a non-empty string): entry %d has name %v (%s)" $i $e.name (kindOf $e.name)) -}}
+{{- end -}}
+{{- range $k, $_ := $e -}}
+{{- if not (has $k (list "name" "value" "valueFrom")) -}}
+{{- fail (printf "controller.extraEnv entry %s has the unknown key %q; use name with value or valueFrom" $e.name $k) -}}
+{{- end -}}
+{{- end -}}
+{{- if and (not (kindIs "invalid" $e.value)) (not (kindIs "invalid" $e.valueFrom)) -}}
+{{- fail (printf "controller.extraEnv entry %s sets both value and valueFrom; set only one" $e.name) -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+octovault.envValue a value as an env string: nothing for a missing value, a whole number through int64 (YAML reads
+numbers as float64, and toString would render 2000000 as 2e+06), else its string form (false -> "false").
+*/}}
+{{- define "octovault.envValue" -}}
+{{- if and (kindIs "float64" .) (eq (float64 .) (float64 (int64 .))) -}}
+{{- int64 . -}}
+{{- else if not (kindIs "invalid" .) -}}
+{{- toString . -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+octovault.env renders the manager container's env as a YAML list, each name exactly once:
+1. The chart-managed variables (controller.env, controller.ncp), then controller.extraEnv in its order.
+2. A name that is already in the list is replaced where it is (the first position wins, the last value wins), so an
+   extraEnv override stays where the chart put the variable and earlier references to it keep seeing it.
+3. Kubernetes expands $(VAR) only from variables defined earlier in the list. The list is ordered so that every
+   reference to a variable in the list comes after that variable (a stable topological sort: without references the
+   order of steps 1-2 is kept). A reference cycle fails rendering. $$(VAR) is an escape and is not a reference.
+GIT_SCHEMA_FILE is rendered only when set (as before); the controller treats empty and unset the same.
+A missing controller.env key (helm upgrade --reuse-values from a release that predates it) renders the chart
+default for integer settings and "" for the others, as before.
+*/}}
+{{- define "octovault.env" -}}
+{{- include "octovault.validateExtraEnv" . -}}
+{{- $env := .Values.controller.env | default dict -}}
+{{- $vars := list
+  (dict "name" "MAX_WORKERS" "value" (include "octovault.intEnvFrom" (list $env "MAX_WORKERS" 1)))
+-}}
+{{- range list "GIT_CRED_TTL" "GIT_API_URL" "GIT_REF" "GIT_REVISION_FROM_COMMIT" "GIT_SCHEMA_FILE" "AWS_REGION" "AWS_SM_TTL" "AWS_PS_TTL" -}}
+{{- $value := include "octovault.envValue" (index $env .) -}}
+{{- if eq . "GIT_REVISION_FROM_COMMIT" -}}
+{{- /* 컨트롤러는 "true" 외에는 모두 꺼짐으로 읽으므로, 오타("yes")가 조용히 꺼지지 않게 엄격하게 읽는다. */ -}}
+{{- $value = ternary "true" "false" (eq (include "octovault.bool" (list (index $env .) "controller.env.GIT_REVISION_FROM_COMMIT")) "true") -}}
+{{- end -}}
+{{- if or $value (ne . "GIT_SCHEMA_FILE") -}}
+{{- $vars = append $vars (dict "name" . "value" $value) -}}
+{{- end -}}
+{{- end -}}
+{{- $vars = append $vars (dict "name" "AWS_CACHE_MAX_ENTRIES" "value" (include "octovault.intEnvFrom" (list $env "AWS_CACHE_MAX_ENTRIES" 1024))) -}}
+{{- /* NCP off: no NCP variable at all (the controller's default is off too). */ -}}
+{{- with (include "octovault.ncp" .) | fromYaml -}}
+{{- $vars = append $vars (dict "name" "NCP_SM_ENABLED" "value" "true") -}}
+{{- $vars = append $vars (dict "name" "NCP_SM_TTL" "value" (include "octovault.envValue" (.ttl | default "1m"))) -}}
+{{- $vars = append $vars (dict "name" "NCP_CACHE_MAX_ENTRIES" "value" (include "octovault.intEnvFrom" (list . "cacheMaxEntries" 1024))) -}}
+{{- if .useServerRole -}}
+{{- $vars = append $vars (dict "name" "NCP_USE_SERVER_ROLE" "value" "true") -}}
+{{- end -}}
+{{- with .credentials -}}
+{{- if .existingSecret -}}
+{{- $dir := .mountPath | default "/var/run/secrets/ncp" -}}
+{{- $vars = append $vars (dict "name" "NCLOUD_ACCESS_KEY_ID_FILE" "value" (printf "%s/%s" $dir (.accessKeyKey | default "accessKey"))) -}}
+{{- $vars = append $vars (dict "name" "NCLOUD_SECRET_KEY_FILE" "value" (printf "%s/%s" $dir (.secretKeyKey | default "secretKey"))) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- range .Values.controller.extraEnv -}}
+{{- $e := dict "name" .name -}}
+{{- if not (kindIs "invalid" .value) -}}
+{{- $_ := set $e "value" (include "octovault.envValue" .value) -}}
+{{- else if not (kindIs "invalid" .valueFrom) -}}
+{{- $_ := set $e "valueFrom" (deepCopy .valueFrom) -}}
+{{- end -}}
+{{- $vars = append $vars $e -}}
+{{- end -}}
+{{- /* 2. 이름당 하나: 처음 나온 위치에 마지막 값. */ -}}
+{{- $order := list -}}
+{{- $byName := dict -}}
+{{- range $vars -}}
+{{- if not (hasKey $byName .name) }}{{ $order = append $order .name }}{{ end -}}
+{{- $_ := set $byName .name . -}}
+{{- end -}}
+{{- /* 3. $(VAR) 참조가 항상 앞에 정의된 변수를 보도록 안정 위상 정렬. $deps 는 위치별로 참조하는 위치 목록. */ -}}
+{{- $index := dict -}}
+{{- range $i, $name := $order }}{{ $_ := set $index $name $i }}{{ end -}}
+{{- $deps := list -}}
+{{- range $order -}}
+{{- $name := . -}}
+{{- $d := list -}}
+{{- $value := (index $byName $name).value -}}
+{{- if kindIs "string" $value -}}
+{{- range regexFindAll "\\$+\\([-._a-zA-Z][-._a-zA-Z0-9]*\\)" $value -1 -}}
+{{- $ref := regexReplaceAll "^\\$+\\((.*)\\)$" . "${1}" -}}
+{{- if and (eq (mod (len (regexFind "^\\$+" .)) 2) 1) (hasKey $index $ref) (ne $ref $name) -}}
+{{- $d = append $d (index $index $ref) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $deps = append $deps $d -}}
+{{- end -}}
+{{- $done := dict -}}
+{{- $out := list -}}
+{{- range until (len $order) -}}
+{{- $pick := -1 -}}
+{{- range $i, $name := $order -}}
+{{- if and (lt $pick 0) (not (hasKey $done $name)) -}}
+{{- $ready := true -}}
+{{- range index $deps $i }}{{ if not (hasKey $done (index $order .)) }}{{ $ready = false }}{{ end }}{{ end -}}
+{{- if $ready }}{{ $pick = $i }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- if lt $pick 0 -}}
+{{- $left := list -}}
+{{- range $order }}{{ if not (hasKey $done .) }}{{ $left = append $left . }}{{ end }}{{ end -}}
+{{- fail (printf "controller env: the $(VAR) references among %s form a cycle, so Kubernetes cannot expand them" (join ", " $left)) -}}
+{{- end -}}
+{{- $name := index $order $pick -}}
+{{- $_ := set $done $name true -}}
+{{- $out = append $out (index $byName $name) -}}
+{{- end -}}
+{{- toYaml $out -}}
 {{- end }}
