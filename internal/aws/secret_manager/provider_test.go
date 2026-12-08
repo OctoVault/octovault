@@ -307,7 +307,8 @@ func TestCacheExpiry(t *testing.T) {
 	}
 }
 
-// MaxEntries 를 넘으면 밀려나고, 그 수가 새 지표와 이전 AWS 지표에 모두 나가야 한다.
+// MaxEntries 를 넘으면 밀려나고, 그 수가 이 provider 라벨로 지표에 나가야 한다.
+// 이전 AWS 지표에 함께 기록되는지는 metrics.CacheEvictHook 의 책임이라 metrics 패키지에서 검증한다.
 func TestCacheSizeIsConfigurableAndEvictionsAreCounted(t *testing.T) {
 
 	fh := &fakeHTTPClient{
@@ -332,8 +333,7 @@ func TestCacheSizeIsConfigurableAndEvictionsAreCounted(t *testing.T) {
 		return m.GetCounter().GetValue()
 	}
 	external := ovmetrics.ExternalCacheEvictionsTotal.WithLabelValues(extsrc.ProviderAwsSecretsManager)
-	legacy := ovmetrics.AWSCacheEvictionsTotal.WithLabelValues(extsrc.ProviderAwsSecretsManager)
-	beforeExternal, beforeLegacy := value(external), value(legacy)
+	beforeExternal := value(external)
 
 	for _, name := range []string{"a", "b", "c", "d"} {
 		if _, _, err := p.GetSecret(context.Background(), name); err != nil {
@@ -349,10 +349,6 @@ func TestCacheSizeIsConfigurableAndEvictionsAreCounted(t *testing.T) {
 	if got := value(external) - beforeExternal; got != 2 {
 
 		t.Fatalf("external evictions +%v, want +2", got)
-	}
-	if got := value(legacy) - beforeLegacy; got != 2 {
-
-		t.Fatalf("legacy evictions +%v, want +2", got)
 	}
 }
 
