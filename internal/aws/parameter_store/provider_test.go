@@ -1,6 +1,8 @@
 package awsps
 
 import (
+	"github.com/octovault/octovault/internal/extsrc/ttlcache"
+
 	"bytes"
 	"context"
 	"encoding/json"
@@ -50,19 +52,19 @@ func jsonResp(status int, v any, hdr http.Header) *http.Response {
 func newProviderWithHTTP(t *testing.T, handler rtFunc, ttl time.Duration) *Provider {
 	t.Helper()
 
-	return newProviderWithCache(t, handler, CacheOptions{TTL: ttl})
+	return newProviderWithCache(t, handler, ttlcache.Config{TTL: ttl})
 }
 
-func newProviderWithCache(t *testing.T, handler rtFunc, cache CacheOptions) *Provider {
+func newProviderWithCache(t *testing.T, handler rtFunc, cache ttlcache.Config) *Provider {
 	t.Helper()
 	cli := &http.Client{Transport: handler}
-	ctx := context.Background()
-	p, err := New(ctx, "us-east-1", cache,
+	cfg, err := config.LoadDefaultConfig(context.Background(),
+		config.WithRegion("us-east-1"),
 		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider("AKID", "SECRET", "")),
 		config.WithHTTPClient(cli),
 	)
 	require.NoError(t, err)
-	return p
+	return New(cfg, cache)
 }
 
 func readJSONBody(t *testing.T, r *http.Request) map[string]any {
@@ -242,7 +244,7 @@ func TestProvider_Cache_Expires(t *testing.T) {
 		return jsonResp(404, nil, nil), nil
 	})
 	var clock atomic.Int64
-	p := newProviderWithCache(t, handler, CacheOptions{TTL: time.Minute, Now: func() time.Time { return time.Unix(0, clock.Load()) }})
+	p := newProviderWithCache(t, handler, ttlcache.Config{TTL: time.Minute, Now: func() time.Time { return time.Unix(0, clock.Load()) }})
 
 	// 1st
 	_, meta1, err := p.GetParameter(context.Background(), "/ttl", false)
@@ -277,12 +279,7 @@ func TestProvider_CacheSizeIsConfigurableAndEvictionsAreCounted(t *testing.T) {
 		}, nil), nil
 	})
 
-	cli := &http.Client{Transport: handler}
-	p, err := New(context.Background(), "us-east-1", CacheOptions{TTL: time.Minute, MaxEntries: 2},
-		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider("AKID", "SECRET", "")),
-		config.WithHTTPClient(cli),
-	)
-	require.NoError(t, err)
+	p := newProviderWithCache(t, handler, ttlcache.Config{TTL: time.Minute, MaxEntries: 2})
 
 	value := func(c prometheus.Counter) float64 {
 

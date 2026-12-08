@@ -1,6 +1,10 @@
 package awssm
 
 import (
+	"github.com/stretchr/testify/require"
+
+	"github.com/octovault/octovault/internal/extsrc/ttlcache"
+
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -13,7 +17,6 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	sm "github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 
 	dto "github.com/prometheus/client_model/go"
 
@@ -101,8 +104,8 @@ func httpResponse(status int, headers map[string]string, body any) *http.Respons
 	return resp
 }
 
-// 테스트용 Provider 생성 (실제 AWS 통신 없음). 캐시는 New 와 같은 newProvider 로 만든다.
-func newTestProvider(t *testing.T, fh *fakeHTTPClient, cache CacheOptions) *Provider {
+// 테스트용 Provider 생성 (실제 AWS 통신 없음). 운영과 같은 New 로 만든다.
+func newTestProvider(t *testing.T, fh *fakeHTTPClient, cache ttlcache.Config) *Provider {
 	t.Helper()
 
 	cfg := aws.Config{
@@ -115,7 +118,7 @@ func newTestProvider(t *testing.T, fh *fakeHTTPClient, cache CacheOptions) *Prov
 		BaseEndpoint: aws.String("https://example.com"),
 	}
 
-	return newProvider(sm.NewFromConfig(cfg), cache)
+	return New(cfg, cache)
 }
 
 // ---- 테스트들 ----
@@ -134,7 +137,7 @@ func TestGetSecret_String_CacheAndMeta(t *testing.T) {
 			},
 		},
 	}
-	p := newTestProvider(t, fh, CacheOptions{TTL: time.Minute})
+	p := newTestProvider(t, fh, ttlcache.Config{TTL: time.Minute})
 
 	// 첫 호출: 네트워크(가짜) 사용
 	val, meta, err := p.GetSecret(context.Background(), "my/secret")
@@ -161,6 +164,31 @@ func TestGetSecret_String_CacheAndMeta(t *testing.T) {
 	}
 }
 
+// 캐시가 가진 VersionStages 를 호출자가 고쳐도 다음 호출자에게 보이지 않는다.
+func TestGetSecret_ReturnsCopies(t *testing.T) {
+	fh := &fakeHTTPClient{
+		handlers: map[string]func(string) *http.Response{
+			"s": func(_ string) *http.Response {
+				return httpResponse(200, nil, map[string]any{
+					"Name": "s", "SecretString": "v", "VersionId": "v1", "VersionStages": []string{"AWSCURRENT"},
+				})
+			},
+		},
+	}
+	p := newTestProvider(t, fh, ttlcache.Config{TTL: time.Minute})
+
+	val, meta, err := p.GetSecret(context.Background(), "s")
+	require.NoError(t, err)
+	val[0] = 'X'
+	meta.VersionStages[0] = "CHANGED"
+
+	val, meta, err = p.GetSecret(context.Background(), "s")
+	require.NoError(t, err)
+	require.Equal(t, "v", string(val))
+	require.Equal(t, []string{"AWSCURRENT"}, meta.VersionStages)
+	require.EqualValues(t, 1, atomic.LoadInt32(&fh.calls))
+}
+
 func TestGetSecret_Binary(t *testing.T) {
 	// SecretBinary는 JSON 내 base64로 전달되며 SDK가 []byte로 디코딩해준다.
 	raw := []byte{0x00, 0x01, 0xFE, 0xFF, 'X', 'Y'}
@@ -176,7 +204,7 @@ func TestGetSecret_Binary(t *testing.T) {
 			},
 		},
 	}
-	p := newTestProvider(t, fh, CacheOptions{TTL: time.Minute})
+	p := newTestProvider(t, fh, ttlcache.Config{TTL: time.Minute})
 
 	val, meta, err := p.GetSecret(context.Background(), "bin/secret")
 	if err != nil {
@@ -202,7 +230,7 @@ func TestGetSecret_NotFound(t *testing.T) {
 			})
 		},
 	}
-	p := newTestProvider(t, fh, CacheOptions{TTL: time.Minute})
+	p := newTestProvider(t, fh, ttlcache.Config{TTL: time.Minute})
 
 	_, _, err := p.GetSecret(context.Background(), "no/such/secret")
 	if err == nil || !contains(err.Error(), "not found") {
@@ -220,7 +248,7 @@ func TestGetSecret_GenericServerError(t *testing.T) {
 			},
 		},
 	}
-	p := newTestProvider(t, fh, CacheOptions{TTL: time.Minute})
+	p := newTestProvider(t, fh, ttlcache.Config{TTL: time.Minute})
 
 	_, _, err := p.GetSecret(context.Background(), "oops")
 	if err == nil || !contains(err.Error(), "get secret value") {
@@ -242,7 +270,7 @@ func TestCacheExpiry(t *testing.T) {
 		},
 	}
 	var clock atomic.Int64
-	p := newTestProvider(t, fh, CacheOptions{TTL: time.Minute, Now: func() time.Time { return time.Unix(0, clock.Load()) }})
+	p := newTestProvider(t, fh, ttlcache.Config{TTL: time.Minute, Now: func() time.Time { return time.Unix(0, clock.Load()) }})
 
 	// 1회 호출 → 네트워크
 	if _, _, err := p.GetSecret(context.Background(), "ttl/secret"); err != nil {
@@ -279,7 +307,7 @@ func TestCacheSizeIsConfigurableAndEvictionsAreCounted(t *testing.T) {
 			})
 		},
 	}
-	p := newTestProvider(t, fh, CacheOptions{TTL: time.Minute, MaxEntries: 2})
+	p := newTestProvider(t, fh, ttlcache.Config{TTL: time.Minute, MaxEntries: 2})
 
 	value := func(c interface{ Write(*dto.Metric) error }) float64 {
 
@@ -323,7 +351,7 @@ func TestGetSecret_ReturnedValueIsACopy(t *testing.T) {
 			return httpResponse(200, nil, map[string]any{"Name": secretID, "SecretString": "v", "VersionId": "v1"})
 		},
 	}
-	p := newTestProvider(t, fh, CacheOptions{TTL: time.Minute})
+	p := newTestProvider(t, fh, ttlcache.Config{TTL: time.Minute})
 
 	v1, _, err := p.GetSecret(context.Background(), "s")
 	if err != nil {
