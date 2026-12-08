@@ -305,7 +305,7 @@ func TestRetryAfter_ClampsPastReset(t *testing.T) {
 	snap := parseRateLimit(h)
 	require.True(t, snap.Known)
 
-	got := retryAfterFrom(h, snap, now)
+	got := retryAfterFrom(h, snap, LimitPrimary, 0, now)
 	require.Equal(t, MinRateLimitBackoff, got)
 }
 
@@ -317,8 +317,66 @@ func TestRetryAfter_ClampsAbsurdReset(t *testing.T) {
 	h.Set("X-RateLimit-Remaining", "0")
 	h.Set("X-RateLimit-Reset", strconv.FormatInt(now.Add(72*time.Hour).Unix(), 10))
 
-	got := retryAfterFrom(h, parseRateLimit(h), now)
+	got := retryAfterFrom(h, parseRateLimit(h), LimitPrimary, 0, now)
 	require.Equal(t, MaxRateLimitBackoff, got)
+}
+
+// secondary rate limit 에 Retry-After 가 없으면 primary 리셋 시각을 쓰지 않는다. 그 시각이 몇 초 뒤라도 최소
+// 1분을 기다리고, 연속으로 걸리면 두 배씩 늘린다(GitHub 안내).
+func TestRetryAfter_SecondaryWithoutRetryAfter(t *testing.T) {
+
+	now := time.Unix(1_700_000_000, 0)
+
+	h := http.Header{}
+	h.Set("X-RateLimit-Remaining", "4000")
+	h.Set("X-RateLimit-Reset", strconv.FormatInt(now.Add(2*time.Second).Unix(), 10))
+	snap := parseRateLimit(h)
+
+	require.Equal(t, time.Minute, retryAfterFrom(h, snap, LimitSecondary, 1, now))
+	require.Equal(t, 2*time.Minute, retryAfterFrom(h, snap, LimitSecondary, 2, now))
+	require.Equal(t, 8*time.Minute, retryAfterFrom(h, snap, LimitSecondary, 4, now))
+	require.Equal(t, MaxRateLimitBackoff, retryAfterFrom(h, snap, LimitSecondary, 50, now))
+
+	h.Set("Retry-After", "30")
+	require.Equal(t, 30*time.Second, retryAfterFrom(h, snap, LimitSecondary, 3, now), "Retry-After wins")
+}
+
+// 연속 횟수는 토큰마다 세고, 그 토큰의 요청이 한 번 통과하면 처음부터 센다.
+func TestTokenGate_SecondaryStreak(t *testing.T) {
+
+	now := time.Unix(1_700_000_000, 0)
+	gate := NewTokenGate(func() time.Time { return now })
+
+	limited := true
+	stub := &stubRT{t: t}
+	stub.handler = func(*http.Request) (*http.Response, error) {
+		if limited {
+
+			return jsonResp(http.StatusForbidden, map[string]any{"message": "You have exceeded a secondary rate limit."}), nil
+		}
+
+		return jsonResp(http.StatusOK, []any{}), nil
+	}
+	c := NewAccessChecker(AccessOptions{HTTPClient: &http.Client{Transport: stub}, TokenGate: gate, TransientTTL: time.Nanosecond})
+
+	waits := []time.Duration{}
+	for range 3 {
+
+		rle, ok := AsRateLimitError(c.Check(context.Background(), "github.com/acme", "tok"))
+		require.True(t, ok)
+		waits = append(waits, rle.RetryAfter)
+		now = now.Add(rle.RetryAfter)
+	}
+	require.Equal(t, []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute}, waits)
+
+	limited = false
+	require.NoError(t, c.Check(context.Background(), "github.com/acme", "tok"))
+
+	// acme 의 성공은 캐시되므로 다른 owner 로 같은 토큰을 다시 보낸다.
+	limited = true
+	rle, ok := AsRateLimitError(c.Check(context.Background(), "github.com/other", "tok"))
+	require.True(t, ok)
+	require.Equal(t, time.Minute, rle.RetryAfter, "a request that got through resets the streak")
 }
 
 // Fetcher 와 캐시는 MaxConcurrentReconciles > 1 일 때 여러 reconcile 이 공유한다.

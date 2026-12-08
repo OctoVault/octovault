@@ -218,13 +218,16 @@ func (t *gateTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusTooManyRequests {
 
+		t.gate.resetSecondaryStreak(meta.fp)
 		return resp, nil
 	}
 
 	peek, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 
-	rle, limited := rateLimitErrorFrom(meta.kind, resp, peek, t.gate.now())
+	rle, limited := rateLimitErrorFrom(meta.kind, resp, peek, t.gate.secondaryStreak(meta.fp)+1, t.gate.now())
 	if !limited {
+
+		t.gate.resetSecondaryStreak(meta.fp)
 
 		resp.Body = struct {
 			io.Reader
@@ -278,6 +281,9 @@ type TokenGate struct {
 	mu       sync.Mutex
 	limited  map[tokenFingerprint]limitRecord
 	rejected map[tokenFingerprint]time.Time
+
+	// streaks 토큰별로 연속해서 받은 secondary rate limit 횟수. 대기 시간을 지수적으로 늘리는 데 쓴다.
+	streaks map[tokenFingerprint]int
 }
 
 // RejectedTokenTTL 401 을 받은 토큰을 다시 쓰지 않는 기간. AccessChecker 가 거절을 캐시하는 기간과 같다.
@@ -335,7 +341,12 @@ func NewTokenGate(now func() time.Time) *TokenGate {
 		now = time.Now
 	}
 
-	return &TokenGate{now: now, limited: map[tokenFingerprint]limitRecord{}, rejected: map[tokenFingerprint]time.Time{}}
+	return &TokenGate{
+		now:      now,
+		limited:  map[tokenFingerprint]limitRecord{},
+		rejected: map[tokenFingerprint]time.Time{},
+		streaks:  map[tokenFingerprint]int{},
+	}
 }
 
 // remember 이 토큰은 RetryAfter 가 지날 때까지 다시 부르지 않는다.
@@ -355,6 +366,29 @@ func (g *TokenGate) remember(fp tokenFingerprint, rle *RateLimitError) {
 	}
 
 	g.limited[fp] = limitRecord{err: rle, until: now.Add(rle.RetryAfter)}
+
+	if rle.Kind == LimitSecondary {
+
+		g.streaks[fp]++
+	}
+}
+
+// secondaryStreak 이 토큰이 연속으로 받은 secondary rate limit 횟수.
+func (g *TokenGate) secondaryStreak(fp tokenFingerprint) int {
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	return g.streaks[fp]
+}
+
+// resetSecondaryStreak rate limit 이 아닌 응답을 받았다. 다음 secondary 는 처음부터 센다.
+func (g *TokenGate) resetSecondaryStreak(fp tokenFingerprint) {
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	delete(g.streaks, fp)
 }
 
 // stillLimited 이 토큰이 아직 rate limit 에 걸려 있으면, 요청을 보내지 않고 돌려줄 에러.
