@@ -898,7 +898,12 @@ Make targets:
     make build         # manager binary
     make run           # run locally against current kubeconfig
     make test          # unit tests via envtest
+    make lint          # golangci-lint (version pinned in the Makefile)
+    make vulncheck     # govulncheck: known vulnerabilities reachable from the code
     make build-installer
+
+The Go toolchain is pinned by the `toolchain` line in `go.mod`; with the default `GOTOOLCHAIN=auto` any
+Go 1.21+ fetches it, and CI and the image build use the same version.
 
 Tests cover controllers (`OctoVault`, `OctoRepository`), the GitHub fetcher (content + commit APIs, path/encoding, ref pinning), and the AWS SM provider (jsonKey extraction, caching, error mapping).
 

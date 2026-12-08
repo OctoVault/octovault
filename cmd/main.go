@@ -22,6 +22,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -60,6 +61,9 @@ import (
 var (
 	scheme   = runtime.NewScheme()
 	setupLog = ctrl.Log.WithName("setup")
+
+	// version 빌드한 버전. 이미지 빌드가 -ldflags "-X main.version=..." 로 넣는다(Dockerfile 의 VERSION).
+	version = "dev"
 )
 
 func init() {
@@ -492,7 +496,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	setupLog.Info("starting manager")
+	setupLog.Info("starting manager", "version", version, "go", goruntime.Version())
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 
 		setupLog.Error(err, "problem running manager")
