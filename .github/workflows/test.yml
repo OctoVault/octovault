@@ -50,6 +50,11 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-go-
 
+      - name: Set up Helm (chart render tests in test/chart)
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.17.0
+
       # controller-gen, setup-envtest, envtest 바이너리와 KUBEBUILDER_ASSETS 는
       # Makefile 이 ./bin 에 고정된 버전으로 준비한다. 워크플로에서 따로 설치하지 않는다.
       - name: Running Tests
