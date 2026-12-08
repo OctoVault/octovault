@@ -14,7 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 )
 
-// 설치된 CRD 가 allowedNamespaces 를 모르면 시작하지 않아야 한다(옛 CRD 에서는 제한이 조용히 풀린다).
+// 설치된 CRD 가 allowedNamespaces 나 externalSecrets 를 모르면 시작하지 않아야 한다(옛 CRD 에서는 제한이 조용히 풀린다).
 func TestVerifyCRDs(t *testing.T) {
 
 	env := &envtest.Environment{
@@ -35,20 +35,30 @@ func TestVerifyCRDs(t *testing.T) {
 
 	require.NoError(t, verifyCRDs(ctx, c), "the CRDs from this repository are current")
 
-	// 옛 CRD 를 흉내 내 allowedNamespaces 를 스키마에서 지운다.
-	crd := &unstructured.Unstructured{}
-	crd.SetGroupVersionKind(crdGVK)
-	require.NoError(t, c.Get(ctx, client.ObjectKey{Name: octoRepositoryCRD}, crd))
+	// 옛 CRD 를 흉내 내 필드를 스키마에서 지운다.
+	removeFromSchema := func(path []string) {
 
-	versions, _, _ := unstructured.NestedSlice(crd.Object, "spec", "versions")
-	for i, v := range versions {
-		m := v.(map[string]interface{})
-		unstructured.RemoveNestedField(m, allowedNamespacesSchemaPath...)
-		versions[i] = m
+		crd := &unstructured.Unstructured{}
+		crd.SetGroupVersionKind(crdGVK)
+		require.NoError(t, c.Get(ctx, client.ObjectKey{Name: octoRepositoryCRD}, crd))
+
+		versions, _, _ := unstructured.NestedSlice(crd.Object, "spec", "versions")
+		for i, v := range versions {
+			m := v.(map[string]interface{})
+			unstructured.RemoveNestedField(m, path...)
+			versions[i] = m
+		}
+		require.NoError(t, unstructured.SetNestedSlice(crd.Object, versions, "spec", "versions"))
+		require.NoError(t, c.Update(ctx, crd))
 	}
-	require.NoError(t, unstructured.SetNestedSlice(crd.Object, versions, "spec", "versions"))
-	require.NoError(t, c.Update(ctx, crd))
 
+	// externalSecrets 만 모르는 CRD(이 필드가 생기기 전 버전)도 막아야 한다. 허용 목록이 조용히 사라진다.
+	removeFromSchema(externalSecretsSchemaPath)
+	err = verifyCRDs(ctx, c)
+	require.True(t, errors.Is(err, errStaleCRD), "a CRD without externalSecrets must be reported: %v", err)
+	require.ErrorContains(t, err, "spec.externalSecrets")
+
+	removeFromSchema(allowedNamespacesSchemaPath)
 	err = verifyCRDs(ctx, c)
 	require.True(t, errors.Is(err, errStaleCRD), "a stale CRD must be reported: %v", err)
 

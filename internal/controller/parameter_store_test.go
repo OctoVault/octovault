@@ -29,10 +29,6 @@ func (p *recordingParamProvider) GetParameter(ctx context.Context, name string, 
 	return []byte("value-of-" + name), awsps.Meta{Version: 7, Type: "SecureString"}, nil
 }
 
-func (p *recordingParamProvider) ExtractJSONKey(value []byte, jsonKey string) ([]byte, error) {
-	return value, nil
-}
-
 var parameterStoreYAML = []byte(`
 metadata:
   type: Secret

@@ -1,0 +1,414 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "octovault chart values",
+  "description": "Types and ranges of the chart values. No key is required: a key missing from an older release (helm upgrade --reuse-values) renders the chart default. Unknown keys are allowed, so values left over from older chart versions do not fail an upgrade.",
+  "type": "object",
+  "properties": {
+    "image": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": "string"
+        },
+        "tag": {
+          "description": "A number (e.g. a numeric build tag from --set image.tag=20241207) is rendered as written.",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "pullPolicy": {
+          "type": "string",
+          "enum": [
+            "Always",
+            "IfNotPresent",
+            "Never"
+          ]
+        }
+      }
+    },
+    "imagePullSecrets": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "nameOverride": {
+      "type": "string"
+    },
+    "fullnameOverride": {
+      "type": "string"
+    },
+    "replicaCount": {
+      "description": "0 scales the controller down.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "leaderElection": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "serviceAccount": {
+      "type": "object",
+      "properties": {
+        "create": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "annotations": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      }
+    },
+    "rbac": {
+      "type": "object",
+      "properties": {
+        "create": {
+          "type": "boolean"
+        }
+      }
+    },
+    "resources": {
+      "type": "object"
+    },
+    "nodeSelector": {
+      "type": "object"
+    },
+    "tolerations": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "affinity": {
+      "type": "object"
+    },
+    "podSecurityContext": {
+      "description": "Missing or null falls back to the restricted defaults; enabled: false renders no securityContext (see octovault.securityContext).",
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "securityContext": {
+      "description": "Missing or null falls back to the restricted defaults; enabled: false renders no securityContext (see octovault.securityContext).",
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "controller": {
+      "type": "object",
+      "properties": {
+        "metrics": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "secure": {
+              "type": "boolean"
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            }
+          }
+        },
+        "probes": {
+          "type": "object",
+          "properties": {
+            "healthz": {
+              "type": "string"
+            }
+          }
+        },
+        "enableHTTP2": {
+          "type": "boolean"
+        },
+        "extraArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "env": {
+          "type": "object",
+          "properties": {
+            "MAX_WORKERS": {
+              "description": "Workers per controller. 0 or \"\" leaves it to a --max-workers flag in controller.extraArgs (or the controller default, 1).",
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\s*[0-9]*\\s*$"
+                }
+              ]
+            },
+            "GIT_CRED_TTL": {
+              "type": [
+                "string",
+                "number"
+              ]
+            },
+            "GIT_API_URL": {
+              "type": [
+                "string",
+                "number"
+              ]
+            },
+            "GIT_REF": {
+              "type": [
+                "string",
+                "number"
+              ]
+            },
+            "GIT_REVISION_FROM_COMMIT": {
+              "description": "true or false; a string \"true\"/\"false\" (any case, e.g. from --set-string) is accepted too.",
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\s*([Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee])?\\s*$"
+                }
+              ]
+            },
+            "GIT_SCHEMA_FILE": {
+              "type": [
+                "string",
+                "number"
+              ]
+            },
+            "AWS_REGION": {
+              "type": [
+                "string",
+                "number"
+              ]
+            },
+            "AWS_SM_TTL": {
+              "type": [
+                "string",
+                "number"
+              ]
+            },
+            "AWS_PS_TTL": {
+              "type": [
+                "string",
+                "number"
+              ]
+            },
+            "AWS_CACHE_MAX_ENTRIES": {
+              "description": "Entries per AWS lookup cache. \"\" uses the controller default.",
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\s*([1-9][0-9]*)?\\s*$"
+                }
+              ]
+            }
+          }
+        },
+        "ncp": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "description": "true or false; a string \"true\"/\"false\" (any case, e.g. from --set-string) is accepted too.",
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\s*([Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee])?\\s*$"
+                }
+              ]
+            },
+            "ttl": {
+              "type": [
+                "string",
+                "number"
+              ]
+            },
+            "cacheMaxEntries": {
+              "description": "Entries in the NCP value cache. \"\" uses the controller default.",
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\s*([1-9][0-9]*)?\\s*$"
+                }
+              ]
+            },
+            "credentials": {
+              "type": "object",
+              "properties": {
+                "existingSecret": {
+                  "type": "string"
+                },
+                "accessKeyKey": {
+                  "type": "string"
+                },
+                "secretKeyKey": {
+                  "type": "string"
+                },
+                "mountPath": {
+                  "type": "string"
+                }
+              }
+            },
+            "podIdentity": {
+              "description": "true or false; a string \"true\"/\"false\" (any case, e.g. from --set-string) is accepted too.",
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\s*([Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee])?\\s*$"
+                }
+              ]
+            },
+            "useServerRole": {
+              "description": "true or false; a string \"true\"/\"false\" (any case, e.g. from --set-string) is accepted too.",
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\s*([Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee])?\\s*$"
+                }
+              ]
+            }
+          }
+        },
+        "extraEnv": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "value": {
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null"
+                ],
+                "description": "null (value: left empty) renders an empty value."
+              },
+              "valueFrom": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "extraVolumeMounts": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "extraVolumes": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "prometheus": {
+      "type": "object",
+      "properties": {
+        "serviceMonitor": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "labels": {
+              "type": "object"
+            },
+            "interval": {
+              "type": "string"
+            },
+            "scrapeTimeout": {
+              "type": "string"
+            },
+            "scheme": {
+              "description": "\"\" leaves the field out (prometheus-operator default).",
+              "type": "string",
+              "enum": [
+                "http",
+                "https",
+                ""
+              ]
+            },
+            "tlsConfig": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "properties": {
+        "existingSecret": {
+          "type": "string"
+        },
+        "certPath": {
+          "type": "string"
+        },
+        "readerSubjects": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    }
+  }
+}

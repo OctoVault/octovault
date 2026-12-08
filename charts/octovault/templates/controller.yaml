@@ -1,7 +1,7 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "octovault.fullname" . }}
+  name: {{ include "octovault.fullname" . | quote }}
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "octovault.labels" . | nindent 4 }}
@@ -9,7 +9,7 @@ spec:
   replicas: {{ .Values.replicaCount }}
   selector:
     matchLabels:
-      app.kubernetes.io/name: {{ include "octovault.name" . }}
+      app.kubernetes.io/name: {{ include "octovault.name" . | quote }}
       app.kubernetes.io/instance: {{ .Release.Name }}
   template:
     metadata:
@@ -19,83 +19,44 @@ spec:
         nks.ncloud.com/pod-identity: "true"
         {{- end }}
     spec:
-      serviceAccountName: {{ include "octovault.serviceaccount" . }}
+      serviceAccountName: {{ include "octovault.serviceaccount" . | quote }}
+      {{- with include "octovault.securityContext" (list "podSecurityContext" .Values.podSecurityContext (include "octovault.podSecurityContextDefaults" .)) }}
+      securityContext:
+        {{- . | nindent 8 }}
+      {{- end }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       containers:
         - name: manager
-          image: "{{ .Values.image.repository }}:{{ include "octovault.imageTag" . }}"
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          image: {{ printf "%s:%s" (required "image.repository is required" .Values.image.repository) (include "octovault.imageTag" .) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy | quote }}
+          {{- with include "octovault.securityContext" (list "securityContext" .Values.securityContext (include "octovault.securityContextDefaults" .)) }}
+          securityContext:
+            {{- . | nindent 12 }}
+          {{- end }}
           args:
-            - "--leader-elect={{ .Values.leaderElection.enabled }}"
-            - "--health-probe-bind-address={{ .Values.controller.probes.healthz }}"
+            {{- /* 사용자 값은 모두 quote 로 렌더링한다. "..." 안에 그대로 넣으면 값에 든 " 나 \ 가 YAML 을 깨거나 구조를 바꾼다. */}}
+            - {{ include "octovault.flag" (list "--leader-elect" .Values.leaderElection.enabled "leaderElection.enabled") }}
+            - {{ include "octovault.flag" (list "--health-probe-bind-address" .Values.controller.probes.healthz "controller.probes.healthz") }}
             {{- if .Values.controller.metrics.enabled }}
-            - "--metrics-secure={{ .Values.controller.metrics.secure }}"
-            - "--metrics-bind-address=:{{ .Values.controller.metrics.port }}"
+            - {{ include "octovault.flag" (list "--metrics-secure" .Values.controller.metrics.secure "controller.metrics.secure") }}
+            - {{ include "octovault.flag" (list "--metrics-bind-address" (printf ":%v" (required "controller.metrics.port must be set" .Values.controller.metrics.port)) "controller.metrics.port") }}
             {{- if and .Values.controller.metrics.secure .Values.metrics.existingSecret }}
             # Serve the mounted certificate instead of a generated self-signed one.
-            - "--metrics-cert-path={{ .Values.metrics.certPath }}"
+            - {{ include "octovault.flag" (list "--metrics-cert-path" .Values.metrics.certPath "metrics.certPath") }}
             {{- end }}
             {{- else }}
             - "--metrics-bind-address=0"
             {{- end }}
-            - "--enable-http2={{ .Values.controller.enableHTTP2 }}"
+            - {{ include "octovault.flag" (list "--enable-http2" .Values.controller.enableHTTP2 "controller.enableHTTP2") }}
             {{- range .Values.controller.extraArgs }}
-            - "{{ . }}"
+            - {{ . | quote }}
             {{- end }}
-          {{- /* Integer settings use octovault.intEnvFrom (see _helpers.tpl). A missing key (e.g. helm upgrade
-                 --reuse-values from a release that predates the setting) falls back to the chart default. */}}
+          {{- /* env 는 octovault.env 가 한 번에 만든다(차트 설정 + extraEnv, 이름당 하나). */}}
           env:
-            - name: MAX_WORKERS
-              value: {{ include "octovault.intEnvFrom" (list .Values.controller.env "MAX_WORKERS" 1) }}
-            - name: GIT_CRED_TTL
-              value: "{{ .Values.controller.env.GIT_CRED_TTL }}"
-            - name: GIT_API_URL
-              value: "{{ .Values.controller.env.GIT_API_URL }}"
-            - name: GIT_REF
-              value: "{{ .Values.controller.env.GIT_REF }}"
-            - name: GIT_REVISION_FROM_COMMIT
-              value: "{{ .Values.controller.env.GIT_REVISION_FROM_COMMIT }}"
-            {{- /* 비어 있으면 렌더링하지 않는다. extraEnv 로 같은 이름을 넣던 기존 설정과 중복되지 않도록. */}}
-            {{- with .Values.controller.env.GIT_SCHEMA_FILE }}
-            - name: GIT_SCHEMA_FILE
-              value: {{ . | quote }}
-            {{- end }}
-            - name: AWS_REGION
-              value: "{{ .Values.controller.env.AWS_REGION }}"
-            - name: AWS_SM_TTL
-              value: "{{ .Values.controller.env.AWS_SM_TTL }}"
-            - name: AWS_PS_TTL
-              value: "{{ .Values.controller.env.AWS_PS_TTL }}"
-            - name: AWS_CACHE_MAX_ENTRIES
-              value: {{ include "octovault.intEnvFrom" (list .Values.controller.env "AWS_CACHE_MAX_ENTRIES" 1024) }}
-            {{- with (include "octovault.ncp" .) | fromYaml }}
-            {{- /* 꺼져 있으면 NCP env 를 하나도 렌더링하지 않는다(컨트롤러 기본값도 꺼짐). */}}
-            - name: NCP_SM_ENABLED
-              value: "true"
-            - name: NCP_SM_TTL
-              value: {{ .ttl | default "1m" | quote }}
-            - name: NCP_CACHE_MAX_ENTRIES
-              value: {{ include "octovault.intEnvFrom" (list . "cacheMaxEntries" 1024) }}
-            {{- if .useServerRole }}
-            - name: NCP_USE_SERVER_ROLE
-              value: "true"
-            {{- end }}
-            {{- with .credentials }}
-            {{- if .existingSecret }}
-            - name: NCLOUD_ACCESS_KEY_ID_FILE
-              value: {{ printf "%s/%s" (.mountPath | default "/var/run/secrets/ncp") (.accessKeyKey | default "accessKey") | quote }}
-            - name: NCLOUD_SECRET_KEY_FILE
-              value: {{ printf "%s/%s" (.mountPath | default "/var/run/secrets/ncp") (.secretKeyKey | default "secretKey") | quote }}
-            {{- end }}
-            {{- end }}
-            {{- end }}
-            {{- range .Values.controller.extraEnv }}
-            - name: {{ .name }}
-              value: {{ .value | quote }}
-            {{- end }}
+            {{- include "octovault.env" . | nindent 12 }}
           ports:
             - name: healthz
               containerPort: {{ (trimPrefix ":" (.Values.controller.probes.healthz | default ":8081") | int) }}
@@ -116,13 +77,13 @@ spec:
           volumeMounts:
             {{- if and .Values.controller.metrics.enabled .Values.metrics.existingSecret }}
             - name: metrics-certs
-              mountPath: {{ .Values.metrics.certPath }}
+              mountPath: {{ .Values.metrics.certPath | quote }}
               readOnly: true
             {{- end }}
             {{- with include "octovault.ncpKeySecret" . }}
             {{- /* subPath 를 쓰지 않는다. subPath 마운트는 Secret 이 바뀌어도 갱신되지 않아 키 교체가 반영되지 않는다. */}}
             - name: ncp-keys
-              mountPath: {{ (include "octovault.ncp" $ | fromYaml).credentials.mountPath | default "/var/run/secrets/ncp" }}
+              mountPath: {{ (include "octovault.ncp" $ | fromYaml).credentials.mountPath | default "/var/run/secrets/ncp" | quote }}
               readOnly: true
             {{- end }}
             {{- with .Values.controller.extraVolumeMounts }}
@@ -132,12 +93,12 @@ spec:
         {{- if and .Values.controller.metrics.enabled .Values.metrics.existingSecret }}
         - name: metrics-certs
           secret:
-            secretName: {{ .Values.metrics.existingSecret }}
+            secretName: {{ .Values.metrics.existingSecret | quote }}
         {{- end }}
         {{- with include "octovault.ncpKeySecret" . }}
         - name: ncp-keys
           secret:
-            secretName: {{ . }}
+            secretName: {{ . | quote }}
         {{- end }}
         {{- with .Values.controller.extraVolumes }}
         {{- toYaml . | nindent 8 }}

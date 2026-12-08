@@ -2,12 +2,8 @@ package controller
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
-
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -20,7 +16,6 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 // 대상 소유는 ownerReference 가 아니라 owner-uid 어노테이션으로 표시한다(target_ownership.go).
@@ -214,6 +209,39 @@ func TestOctoVault_LegacyOwnerReferences_AreMigratedEvenWhenSyncFails(t *testing
 	}
 }
 
+// ConfigMap 은 기본 캐시가 목록에서 이미 전체 객체를 돌려주므로, 옮길 대상을 다시 읽지 않는다(복사본 두 번).
+func TestOctoVault_LegacyOwnerReferenceMigration_DoesNotRereadListedConfigMaps(t *testing.T) {
+
+	ctrlTrue := true
+	legacyCM := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+		Name: "previous-target-name", Namespace: ownershipNS,
+		Labels: map[string]string{LabelOVOwnerNS: ownershipNS, LabelOVOwnerName: "ov-ownership"},
+		OwnerReferences: []metav1.OwnerReference{
+			{APIVersion: octovaultv1alpha1.GroupVersion.String(), Kind: "OctoVault", Name: "ov-ownership", UID: types.UID("ov-uid"), Controller: &ctrlTrue},
+		},
+	}}
+	rec, cl, ov := newOwnershipReconciler(t, invalidTypeYAML, legacyCM)
+
+	gets := 0
+	rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*corev1.ConfigMap); ok && key.Name == legacyCM.Name {
+
+				gets++
+			}
+
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+
+	reconcileOwnership(t, rec, cl, ov)
+
+	var got corev1.ConfigMap
+	require.NoError(t, cl.Get(context.Background(), client.ObjectKeyFromObject(legacyCM), &got))
+	assert.Empty(t, got.OwnerReferences)
+	assert.Zero(t, gets, "the listed ConfigMap is migrated as listed")
+}
+
 // 한 번 모두 옮긴 뒤에는 poll 마다 대상을 다시 찾지 않는다.
 func TestOctoVault_LegacyOwnerReferenceMigration_RunsOnce(t *testing.T) {
 
@@ -238,41 +266,28 @@ func TestOctoVault_LegacyOwnerReferenceMigration_RunsOnce(t *testing.T) {
 	assert.Equal(t, 1, secretLists)
 }
 
-// 대상 Update 가 conflict 로 실패하면(캐시가 늦음) 실패 상태로 바꾸지 않고 곧 다시 시도한다.
-func TestOctoVault_TargetUpdateConflict_RetriesWithoutFailing(t *testing.T) {
+// 다른 field manager 가 대상의 data 를 고쳐도 apply 는 conflict 없이 되돌린다(ForceOwnership). 예전에는 Get 과
+// Update 사이에 대상이 바뀌면 conflict 가 나 재시도해야 했다.
+func TestOctoVault_FieldOwnedByAnotherManager_IsTakenOverWithoutConflict(t *testing.T) {
 
 	rec, cl, ov := newOwnershipReconciler(t, sampleConfigMapYAML, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: ownershipNS}})
 
 	_, synced := reconcileOwnership(t, rec, cl, ov)
 	require.Equal(t, octovaultv1alpha1.OVPhaseSynced, synced.Status.Phase)
 
-	// 값을 바꿔 Update 가 필요하게 만들고, 그 Update 를 conflict 로 실패시킨다.
-	rec.Git = &staticFetcher{files: map[string][]byte{ownershipPath: []byte("metadata:\n  type: ConfigMap\nspec:\n  data:\n    - key: foo\n      value: changed\n")}, rev: "rev2"}
-	rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
-		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
-			if _, ok := obj.(*corev1.ConfigMap); ok {
+	ctx := context.Background()
+	key := client.ObjectKey{Name: ov.Spec.TargetName, Namespace: ov.Namespace}
+	var cm corev1.ConfigMap
+	require.NoError(t, cl.Get(ctx, key, &cm))
+	cm.Data["foo"] = "tampered"
+	require.NoError(t, cl.Update(ctx, &cm, client.FieldOwner("kubectl-edit")))
 
-				return apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, obj.GetName(), errors.New("stale"))
-			}
+	res, updated := reconcileOwnership(t, rec, cl, ov)
+	assert.Equal(t, DefaultPollInterval, res.RequeueAfter)
+	assert.Equal(t, octovaultv1alpha1.OVPhaseSynced, updated.Status.Phase)
 
-			return c.Update(ctx, obj, opts...)
-		},
-	})
-
-	for i := range maxSilentTargetConflicts {
-		res, updated := reconcileOwnership(t, rec, cl, ov)
-		assert.Equal(t, StatusRetryInterval, res.RequeueAfter, "attempt %d", i+1)
-		assert.Equal(t, octovaultv1alpha1.OVPhaseSynced, updated.Status.Phase, "a conflict is not a failure at first")
-	}
-
-	// 계속 이어지면(다른 컨트롤러와 경합) 조용히 넘기지 않고 드러낸다.
-	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
-	_, err := rec.Reconcile(context.Background(), reconcile.Request{NamespacedName: key})
-	require.Error(t, err)
-
-	var updated octovaultv1alpha1.OctoVault
-	require.NoError(t, cl.Get(context.Background(), key, &updated))
-	assert.Equal(t, "ApplyFailed", updated.Status.Conditions[0].Reason, "persistent conflicts must become visible")
+	require.NoError(t, cl.Get(ctx, key, &cm))
+	assert.Equal(t, "bar", cm.Data["foo"])
 }
 
 // owner-uid 가 살아 있는 다른 OctoVault 를 가리키면, adopt 가 있어도 가져오지 않는다.

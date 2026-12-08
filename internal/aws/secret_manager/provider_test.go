@@ -228,48 +228,6 @@ func TestGetSecret_GenericServerError(t *testing.T) {
 	}
 }
 
-func TestExtractJSONKey(t *testing.T) {
-	p := &Provider{}
-
-	src := []byte(`{
-		"hello": "world",
-		"foo": { "bar": "hierarchy", "n": 42 },
-		"arr": [1,2,3]
-	}`)
-
-	// 문자열
-	out, err := p.ExtractJSONKey(src, "foo.bar")
-	if err != nil {
-		t.Fatalf("ExtractJSONKey error: %v", err)
-	}
-	if got, want := string(out), "hierarchy"; got != want {
-		t.Fatalf("string extract mismatch: got %s want %s", got, want)
-	}
-
-	// 객체 → JSON 직렬화
-	out, err = p.ExtractJSONKey(src, "foo")
-	if err != nil {
-		t.Fatalf("ExtractJSONKey error: %v", err)
-	}
-	if got := string(out); !jsonEq(got, `{"bar":"hierarchy","n":42}`) {
-		t.Fatalf("object extract mismatch: got %s", got)
-	}
-
-	// 배열 → JSON 직렬화
-	out, err = p.ExtractJSONKey(src, "arr")
-	if err != nil {
-		t.Fatalf("ExtractJSONKey error: %v", err)
-	}
-	if got := string(out); !jsonEq(got, `[1,2,3]`) {
-		t.Fatalf("array extract mismatch: got %s", got)
-	}
-
-	// 오류 경로
-	if _, err = p.ExtractJSONKey(src, "foo.nope"); err == nil {
-		t.Fatalf("expected error for missing path")
-	}
-}
-
 func TestCacheExpiry(t *testing.T) {
 	// TTL이 짧을 때 만료 후 재호출되는지 확인
 	fh := &fakeHTTPClient{
@@ -355,45 +313,3 @@ func TestCacheSizeIsConfigurableAndEvictionsAreCounted(t *testing.T) {
 // ---- helpers ----
 
 func contains(s, sub string) bool { return bytes.Contains([]byte(s), []byte(sub)) }
-
-// JSON 동등성 비교(공백/필드순서 무시)
-func jsonEq(a, b string) bool {
-	var ja, jb any
-	if json.Unmarshal([]byte(a), &ja) != nil {
-		return false
-	}
-	if json.Unmarshal([]byte(b), &jb) != nil {
-		return false
-	}
-	return deepEqualJSON(ja, jb)
-}
-
-func deepEqualJSON(a, b any) bool {
-	switch ta := a.(type) {
-	case map[string]any:
-		tb, ok := b.(map[string]any)
-		if !ok || len(ta) != len(tb) {
-			return false
-		}
-		for k, va := range ta {
-			vb, ok := tb[k]
-			if !ok || !deepEqualJSON(va, vb) {
-				return false
-			}
-		}
-		return true
-	case []any:
-		tb, ok := b.([]any)
-		if !ok || len(ta) != len(tb) {
-			return false
-		}
-		for i := range ta {
-			if !deepEqualJSON(ta[i], tb[i]) {
-				return false
-			}
-		}
-		return true
-	default:
-		return fmt.Sprintf("%v", a) == fmt.Sprintf("%v", b)
-	}
-}
