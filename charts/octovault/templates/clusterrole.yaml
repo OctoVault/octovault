@@ -8,14 +8,15 @@ metadata:
 # Mirrors config/rbac/role.yaml, which controller-gen generates from the
 # +kubebuilder:rbac markers. test/chart checks that the two grant the same permissions.
 rules:
-  # CRDs: the controller reads both kinds, patches their status, and updates an OctoVault only to add or
-  # remove its finalizer. It never creates or deletes them.
+  # CRDs: the controller reads both kinds, patches their status, and patches an OctoVault only to add or
+  # remove its finalizer (never update: an update sends the whole object and would drop fields a newer CRD
+  # added). It never creates or deletes them.
   - apiGroups: ["octovault.it"]
     resources: ["octorepositories"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["octovault.it"]
     resources: ["octovaults"]
-    verbs: ["get", "list", "patch", "update", "watch"]
+    verbs: ["get", "list", "patch", "watch"]
   - apiGroups: ["octovault.it"]
     resources: ["octorepositories/status", "octovaults/status"]
     verbs: ["get", "patch"]

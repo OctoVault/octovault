@@ -32,7 +32,7 @@ import (
 //     status 는 컨트롤러만 쓰므로, 대상을 고칠 수 있는 사용자가 이것으로 소유를 바꿀 수는 없다.
 //   - octovault.it/owner-ns, octovault.it/owner-name(라벨), octovault.it/owner(어노테이션):
 //     어느 OctoVault 인지 이름으로 찾는 데 쓴다(watch 이벤트 연결, 삭제 시 대상 찾기). 이름만으로 대상을
-//     이어받지는 않는다(claimTarget, octovault.it/adopt).
+//     이어받지는 않는다(claimTarget, octovault.it/adopt). 대상을 놓아주면 owner-uid 와 함께 지운다(releaseTarget).
 //
 // 이전 버전이 붙인 ownerReference(controller=이 OctoVault)도 소유로 인정하고, 다음 갱신 때 뗀다.
 
@@ -74,26 +74,34 @@ func ownedBy(obj metav1.Object, ov *octovaultv1alpha1.OctoVault) bool {
 // owner-uid 가 지금 살아 있는 다른 OctoVault 를 가리키면 adopt 가 있어도 가져오지 않는다. 예전에는
 // controller ownerReference 가 이를 막았다. 막지 않으면 같은 targetName 을 쓰는 두 OctoVault 사이에서
 // (GitOps 가 adopt 를 계속 다시 붙이면) 소유권과 데이터가 번갈아 바뀐다. 그 OctoVault 를 확인할 수 없으면
-// (목록 조회 실패) 안전하게 가져오지 않는다.
-func (r *OctoVaultReconciler) claimTarget(ctx context.Context, obj metav1.Object, ov *octovaultv1alpha1.OctoVault) bool {
+// (목록 조회 실패) 안전하게 가져오지 않고 그 에러를 돌려준다. "가져올 수 없다"는 판정이 아니라 일시적인 API
+// 실패이므로, 호출자는 이를 TargetNotOwned 가 아니라 Kubernetes API 실패로 다룬다(applyError).
+func (r *OctoVaultReconciler) claimTarget(ctx context.Context, obj metav1.Object, ov *octovaultv1alpha1.OctoVault) (bool, error) {
 	if ownedBy(obj, ov) || releasedBy(obj, ov) {
 
-		return true
+		return true, nil
 	}
 
-	if metav1.GetControllerOf(obj) != nil || obj.GetAnnotations()[AnnoOVAdopt] != AdoptTrue {
+	if metav1.GetControllerOf(obj) != nil || !adoptRequested(obj) {
 
-		return false
+		return false, nil
 	}
 
 	if uid := obj.GetAnnotations()[AnnoOVOwnerUID]; uid != "" {
-		if alive, err := r.octoVaultExists(ctx, obj.GetNamespace(), types.UID(uid)); err != nil || alive {
 
-			return false
+		alive, err := r.octoVaultExists(ctx, obj.GetNamespace(), types.UID(uid))
+		if err != nil {
+
+			return false, fmt.Errorf("check whether OctoVault %s still exists: %w", uid, err)
+		}
+
+		if alive {
+
+			return false, nil
 		}
 	}
 
-	return true
+	return true, nil
 }
 
 // releasedBy 이 OctoVault 가 놓아준 뒤 아무도 가져가지 않은 대상인지 본다. targetName 을 바꿨다가 되돌리면
@@ -108,6 +116,25 @@ func releasedBy(obj metav1.Object, ov *octovaultv1alpha1.OctoVault) bool {
 	ann := obj.GetAnnotations()
 
 	return ann[AnnoOVRetainedFromUID] == string(ov.UID) && ann[AnnoOVOwnerUID] == "" && metav1.GetControllerOf(obj) == nil
+}
+
+// adoptRequested obj 를 고칠 수 있는 주체가 이어받기를 요청했는지(octovault.it/adopt: "true"). 컨트롤러가 쓰는
+// 키(systemAnnotationKeys)가 아니라 읽는 입력이다. claimTarget 이 판단에 쓰고, watch 필터(targetChanged)와 이벤트
+// 연결(mayClaim)도 같은 판단으로 adopt 를 기다리는 OctoVault(TargetNotOwned)를 바로 깨운다. 그러지 않으면 그
+// OctoVault 는 poll 주기까지 모른다.
+//
+// 소유를 바꾸는 다른 입력인 retained-from-uid(releasedBy)는 watch 하지 않는다. 컨트롤러만 놓아줄 때 쓰고, 그때
+// 놓아준 OctoVault 의 targetName 은 이미 다른 이름이다. 되가져오기는 그 OctoVault 의 spec 변경이 일으킨다.
+func adoptRequested(obj metav1.Object) bool {
+
+	return obj.GetAnnotations()[AnnoOVAdopt] == AdoptTrue
+}
+
+// mayClaim ov 가 obj 를 대상으로 삼고(spec.targetName) obj 에 이어받기가 요청되었는지(adoptRequested). 이벤트를
+// 전할 곳을 고르는 데만 쓴다. 가져가도 되는지는 reconcile 에서 claimTarget 이 판단한다.
+func mayClaim(obj metav1.Object, ov *octovaultv1alpha1.OctoVault) bool {
+
+	return ov.Namespace == obj.GetNamespace() && ov.Spec.TargetName == obj.GetName() && adoptRequested(obj)
 }
 
 // octoVaultExists 네임스페이스에 이 UID 의 OctoVault 가 있는지. 대상은 OctoVault 와 같은 네임스페이스에 있다.
@@ -151,33 +178,75 @@ func dropLegacyOwnerRef(obj metav1.Object, uid types.UID) bool {
 	return true
 }
 
-// releaseTarget 이 OctoVault 의 대상이면(ownedBy) 소유 표시(owner-uid, 이전 버전의 ownerReference)를 지우고
-// retained-from 과 retained-from-uid 를 남긴다. owner-uid 가 이미 지워졌지만 status.targetUID 로 소유가 확인되는
-// 대상에도 남긴다. retained-from-uid 로 이 OctoVault 만 adopt 없이 다시 가져올 수 있다(releasedBy). 바뀐 것이 있으면 true.
+// releasedOwnerLabels / releasedOwnerAnnotations 대상을 놓아줄 때 지우는 표시. 소유(owner-uid)와 어느 OctoVault 의
+// 것인지 가리키는 표시(owner-ns, owner-name, owner)다. 이 표시가 남으면 놓아준 대상의 변경이 이전 OctoVault 로
+// 이어지고(mapTargetToOctoVault), 이름을 바꾸기 전 대상을 찾는 목록(updateOwnedTargets)에도 계속 잡힌다.
+// reconcile.octovault.it/owner(labelLegacyOwner)도 owner-name 과 같은 뜻(이 대상을 관리하는 OctoVault 의 이름)이라
+// 함께 지운다. 컨트롤러는 그 라벨을 읽지 않고, 사용자가 이 라벨로 고르는 것은 그 OctoVault 가 지금 관리하는 대상이다.
+//
+// managed-by 라벨은 남긴다. 대상 메타데이터 캐시가 이 라벨로 범위를 좁히므로, 지우면 되가져오기(releasedBy)와
+// adopt 가 볼 대상의 변경을 받지 못하고, 사용자가 이 라벨로 OctoVault 가 만든 대상을 찾지 못한다. 놓아준
+// 기록은 retained-from 과 retained-from-uid 가 남긴다.
+var (
+	releasedOwnerLabels      = []string{LabelOVOwnerNS, LabelOVOwnerName, labelLegacyOwner}
+	releasedOwnerAnnotations = []string{AnnoOVOwnerUID, AnnoOVOwnerFull}
+)
+
+// releaseTarget 이 OctoVault 의 대상이면(ownedBy) 소유 표시(이전 버전의 ownerReference, releasedOwnerLabels,
+// releasedOwnerAnnotations)를 지우고 retained-from 과 retained-from-uid 를 남긴다. owner-uid 가 이미 지워졌지만
+// status.targetUID 로 소유가 확인되는 대상에도 남긴다. retained-from-uid 로 이 OctoVault 만 adopt 없이 다시 가져올 수
+// 있다(releasedBy). 다시 가져오면 apply 가 지운 표시를 다시 쓴다. 바뀐 것이 있으면 true.
+//
+// 이미 이 OctoVault 가 놓아준 대상(releasedBy)도 같은 모양으로 맞춘다. 이전 빌드는 놓아줄 때 owner-uid 만 지우고
+// 나머지 표시를 남겼다(migrateLegacyTargets, orphanTargets).
 func releaseTarget(obj metav1.Object, ov *octovaultv1alpha1.OctoVault) bool {
-	if !ownedBy(obj, ov) {
+	if !ownedBy(obj, ov) && !releasedBy(obj, ov) {
 
 		return false
 	}
 
 	changed := dropLegacyOwnerRef(obj, ov.UID)
 
+	labels := obj.GetLabels()
+	for _, k := range releasedOwnerLabels {
+		if _, ok := labels[k]; ok {
+
+			delete(labels, k)
+			changed = true
+		}
+	}
+
+	obj.SetLabels(labels)
+
+	// ownedBy 를 통과했으므로 owner-uid 는 이 OctoVault 의 것이거나 없다.
+	ann := obj.GetAnnotations()
+	for _, k := range releasedOwnerAnnotations {
+		if _, ok := ann[k]; ok {
+
+			delete(ann, k)
+			changed = true
+		}
+	}
+
+	obj.SetAnnotations(ann)
+
+	retained := map[string]string{AnnoOVRetainedBy: ov.Namespace + "/" + ov.Name, AnnoOVRetainedFromUID: string(ov.UID)}
+
+	return setAnnotations(obj, retained) || changed
+}
+
+// setAnnotations obj 의 어노테이션에 kv 를 쓴다(어노테이션이 없으면 만든다). 바뀐 것이 있으면 true.
+func setAnnotations(obj metav1.Object, kv map[string]string) bool {
+
 	ann := obj.GetAnnotations()
 	if ann == nil {
 
-		ann = map[string]string{}
+		ann = make(map[string]string, len(kv))
 	}
 
-	// ownedBy 를 통과했으므로 owner-uid 는 이 OctoVault 의 것이거나 없다.
-	if _, ok := ann[AnnoOVOwnerUID]; ok {
-
-		delete(ann, AnnoOVOwnerUID)
-		changed = true
-	}
-
-	retained := map[string]string{AnnoOVRetainedBy: ov.Namespace + "/" + ov.Name, AnnoOVRetainedFromUID: string(ov.UID)}
-	for k, v := range retained {
-		if ann[k] != v {
+	changed := false
+	for k, v := range kv {
+		if cur, ok := ann[k]; !ok || cur != v {
 
 			ann[k] = v
 			changed = true
@@ -189,7 +258,8 @@ func releaseTarget(obj metav1.Object, ov *octovaultv1alpha1.OctoVault) bool {
 	return changed
 }
 
-// mapTargetToOctoVault 대상의 변경을 그것을 관리하는 OctoVault 의 reconcile 요청으로 바꾼다.
+// mapTargetToOctoVault 대상의 변경을 그것을 관리하는 OctoVault 와, 이어받기를 기다리는 OctoVault(mayClaim)의
+// reconcile 요청으로 바꾼다.
 //
 // owner-name 라벨은 63자를 넘는 이름을 해시로 줄여 담으므로 이름을 그대로 되돌릴 수 없다.
 // 같은 네임스페이스의 OctoVault 를 캐시에서 찾아 labelSafe(name) 으로 맞춘다. 라벨이 사라진 경우를
@@ -205,16 +275,21 @@ func (r *OctoVaultReconciler) mapTargetToOctoVault(ctx context.Context, obj clie
 	// 대상은 언제나 OctoVault 와 같은 네임스페이스에 있다. 라벨/어노테이션은 그 객체를 수정할 수 있는
 	// 누구나 붙일 수 있으므로, 다른 네임스페이스를 가리키면 따르지 않는다. 따르면 다른 네임스페이스의
 	// 사용자가 남의 OctoVault reconcile 을 계속 일으켜 그 PAT 의 GitHub 한도를 소모시킬 수 있다.
-	if ns == "" || nameKey == "" || ns != obj.GetNamespace() {
+	if ns != obj.GetNamespace() {
+
+		nameKey = ""
+	}
+
+	if nameKey == "" && !adoptRequested(obj) {
 
 		return nil
 	}
 
 	var list octovaultv1alpha1.OctoVaultList
-	if err := r.List(ctx, &list, client.InNamespace(ns)); err != nil {
+	if err := r.List(ctx, &list, client.InNamespace(obj.GetNamespace())); err != nil {
 
 		logf.FromContext(ctx).Error(err, "failed to list OctoVaults for a target event; the target will be checked at the next poll",
-			"namespace", ns, "target", obj.GetName())
+			"namespace", obj.GetNamespace(), "target", obj.GetName())
 		return nil
 	}
 
@@ -223,7 +298,8 @@ func (r *OctoVaultReconciler) mapTargetToOctoVault(ctx context.Context, obj clie
 	for i := range list.Items {
 
 		ov := &list.Items[i]
-		if labelSafe(ov.Name) != nameKey || (uid != "" && uid != string(ov.UID)) {
+		owner := nameKey != "" && labelSafe(ov.Name) == nameKey && (uid == "" || uid == string(ov.UID))
+		if !owner && !mayClaim(obj, ov) {
 
 			continue
 		}
@@ -246,13 +322,18 @@ func splitOwner(v string) (string, string) {
 	return ns, name
 }
 
-// migrateLegacyOwnerRefs 이 OctoVault 가 만든 대상 중 이전 버전의 ownerReference 가 남은 것을 모두
-// owner-uid 방식으로 옮긴다. owner 라벨로 두 종류를 모두 찾으므로, 동기화가 실패하는 동안이나
-// targetName 을 바꾸기 전 이름으로 남은 대상도 빠지지 않는다.
+// migrateLegacyTargets 이전 버전이 남긴 모양의 대상을 owner 라벨로 한 번에 찾아 지금 모양으로 바꾼다. 두 종류 모두,
+// 동기화가 실패하는 동안이나 targetName 을 바꾸기 전 이름으로 남은 대상도 빠지지 않는다.
 //
-// 실패해도 동기화는 계속한다(다음 reconcile 에서 다시 시도한다). 한 번 모두 옮기면 프로세스가
-// 살아 있는 동안 다시 찾지 않는다. 새로 만드는 대상에는 ownerReference 가 붙지 않기 때문이다.
-func (r *OctoVaultReconciler) migrateLegacyOwnerRefs(ctx context.Context, ov *octovaultv1alpha1.OctoVault) {
+//   - 이전 버전의 ownerReference 가 남은 대상: ownerReference 를 떼고 owner-uid 를 쓴다.
+//   - 이 OctoVault 가 놓아준 뒤에도 어느 OctoVault 의 것인지 가리키는 표시가 남은 대상(releasedBy): 이전 빌드는
+//     놓아줄 때 owner-uid 만 지웠다. 그 대상은 이 OctoVault 의 것이 아니므로 releaseRenamedTargets(ownedBy)가
+//     고르지 않는다. 남은 표시만 지운다(releaseTarget). 지금 targetName 의 대상은 이번 동기화가 다시 가져가며
+//     표시를 다시 쓰므로 건너뛴다.
+//
+// 실패해도 동기화는 계속한다(다음 reconcile 에서 다시 시도한다). 한 번 모두 바꾸면 프로세스가 살아 있는 동안 다시
+// 찾지 않는다. 새로 만드는 대상에는 ownerReference 가 붙지 않고, 새로 놓아주는 대상에서는 표시를 함께 지운다.
+func (r *OctoVaultReconciler) migrateLegacyTargets(ctx context.Context, ov *octovaultv1alpha1.OctoVault) {
 	done := false
 	r.state(ov, func(s *objectState) { done = s.migrated })
 	if done {
@@ -261,27 +342,27 @@ func (r *OctoVaultReconciler) migrateLegacyOwnerRefs(ctx context.Context, ov *oc
 	}
 
 	err := r.updateOwnedTargets(ctx, ov, fromCache,
-		func(_ targetKind, m metav1.Object) bool { return hasOwnerRef(m, ov.UID) },
+		func(_ targetKind, m metav1.Object) bool {
+			return hasOwnerRef(m, ov.UID) || (m.GetName() != ov.Spec.TargetName && releasedBy(m, ov))
+		},
 		func(obj client.Object) bool {
+			if releasedBy(obj, ov) {
+
+				return releaseTarget(obj, ov)
+			}
+
 			if !dropLegacyOwnerRef(obj, ov.UID) {
 
 				return false
 			}
 
-			ann := obj.GetAnnotations()
-			if ann == nil {
-
-				ann = map[string]string{}
-			}
-
-			ann[AnnoOVOwnerUID] = string(ov.UID)
-			obj.SetAnnotations(ann)
+			setAnnotations(obj, map[string]string{AnnoOVOwnerUID: string(ov.UID)})
 
 			return true
 		})
 	if err != nil {
 
-		logf.FromContext(ctx).Error(err, "failed to migrate target ownerReferences; retrying at the next reconcile")
+		logf.FromContext(ctx).Error(err, "failed to migrate targets left by an earlier version; retrying at the next reconcile")
 		return
 	}
 
@@ -296,7 +377,8 @@ func (r *OctoVaultReconciler) migrateLegacyOwnerRefs(ctx context.Context, ov *oc
 //
 // 남은 대상을 status 에 따로 기록하지 않고 owner 라벨로 매번 찾는다(Flux 의 inventory 와 같은 방식). 기록은
 // 사이에 끼는 다른 실패에 덮어써질 수 있다. 찾기는 캐시에서 하므로 남은 대상이 없으면 API 호출이 없다.
-// 이미 놓아준 대상은 owner-uid 가 없어 ownedBy 를 통과하지 않으므로 다시 쓰지 않는다.
+// 이미 놓아준 대상은 owner 라벨이 지워져(releaseTarget) 목록에 잡히지 않는다. 이전 빌드가 표시를 남긴 채 놓아준
+// 대상은 migrateLegacyTargets 가 한 번 정리한다.
 // status.targetUID 로 소유를 판단하는 경우가 있으므로, 상태를 이번 동기화 결과로 바꾸기 전에 부른다.
 func (r *OctoVaultReconciler) releaseRenamedTargets(ctx context.Context, ov *octovaultv1alpha1.OctoVault) error {
 

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -161,6 +162,46 @@ func TestMapTargetToOctoVault(t *testing.T) {
 	foreignAnno := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: "t", Namespace: "attacker",
 		Annotations: map[string]string{AnnoOVOwnerFull: "ns/short"}}}
 	assert.Empty(t, names(foreignAnno), "an owner annotation pointing at another namespace is ignored")
+}
+
+// adopt 가 붙은 대상의 변경은 그 대상을 가져갈 수 있는 OctoVault(같은 네임스페이스에서 spec.targetName 이 같은 것)에도
+// 전한다. 지금 소유자만 깨우면 adopt 를 기다리는 OctoVault(TargetNotOwned)는 poll 주기까지 모른다. retained-from-uid
+// 로는 깨우지 않는다. 놓아준 OctoVault 의 targetName 은 그때 이미 다른 이름이고, 되돌리면 spec 변경이 그 OctoVault 를
+// 깨운다.
+func TestMapTargetToOctoVault_AdoptWakesClaimants(t *testing.T) {
+
+	scheme := newScheme(t)
+	ov := func(name, uid, target string) *octovaultv1alpha1.OctoVault {
+		return &octovaultv1alpha1.OctoVault{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ns", UID: types.UID(uid)},
+			Spec: octovaultv1alpha1.OctoVaultSpec{TargetName: target}}
+	}
+	other := &octovaultv1alpha1.OctoVault{ObjectMeta: metav1.ObjectMeta{Name: "elsewhere", Namespace: "other-ns", UID: "elsewhere-uid"},
+		Spec: octovaultv1alpha1.OctoVaultSpec{TargetName: "t"}}
+	rec := &OctoVaultReconciler{Client: newFakeClient(t, scheme,
+		ov("owner", "owner-uid", "t"), ov("waiting", "waiting-uid", "t"), ov("unrelated", "unrelated-uid", "u"), other)}
+	ctx := context.Background()
+
+	names := func(labels, annotations map[string]string) []string {
+		obj := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: "t", Namespace: "ns", Labels: labels, Annotations: annotations}}
+		reqs := rec.mapTargetToOctoVault(ctx, obj)
+		out := make([]string, 0, len(reqs))
+		for _, r := range reqs {
+			out = append(out, r.Name)
+		}
+		slices.Sort(out)
+
+		return out
+	}
+	owned := map[string]string{LabelOVOwnerNS: "ns", LabelOVOwnerName: "owner"}
+
+	assert.Equal(t, []string{"owner"}, names(owned, map[string]string{AnnoOVOwnerUID: "owner-uid"}), "without ownership inputs only the owner is woken")
+	assert.Equal(t, []string{"owner", "waiting"}, names(owned, map[string]string{AnnoOVOwnerUID: "owner-uid", AnnoOVAdopt: AdoptTrue}),
+		"adopt concerns every OctoVault whose targetName matches")
+	assert.Equal(t, []string{"owner", "waiting"}, names(nil, map[string]string{AnnoOVAdopt: AdoptTrue}),
+		"a released target has no owner marks; adopt still reaches the OctoVaults that want it")
+	assert.Empty(t, names(nil, map[string]string{AnnoOVRetainedFromUID: "waiting-uid"}),
+		"take-back is started by the OctoVault's own spec change, not by the target")
+	assert.Empty(t, names(nil, map[string]string{AnnoOVAdopt: "false"}))
 }
 
 func TestTargetChanged_OwnerUID(t *testing.T) {
@@ -461,10 +502,19 @@ func TestReleaseTarget_UsesOwnedBy(t *testing.T) {
 	assert.NotContains(t, owned.Annotations, AnnoOVOwnerUID)
 	assert.Equal(t, "ns/ov", owned.Annotations[AnnoOVRetainedBy])
 
+	// 이전 빌드가 놓아준 대상(owner-uid 없음, retained-from-uid 는 이 OctoVault)은 남은 표시만 지운다. OctoVault 를
+	// 지울 때(orphanTargets)도 그 표시가 지워진 OctoVault 를 가리키며 남지 않는다.
+	releasedEarlier := &metav1.ObjectMeta{UID: "other", Labels: labels("ov"),
+		Annotations: map[string]string{AnnoOVOwnerFull: "ns/ov", AnnoOVRetainedBy: "ns/ov", AnnoOVRetainedFromUID: "ov-uid"}}
+	require.True(t, releaseTarget(releasedEarlier, ov))
+	assert.Empty(t, releasedEarlier.Labels)
+	assert.Equal(t, map[string]string{AnnoOVRetainedBy: "ns/ov", AnnoOVRetainedFromUID: "ov-uid"}, releasedEarlier.Annotations)
+
 	for name, obj := range map[string]*metav1.ObjectMeta{
 		"another OctoVault's owner-uid":     {UID: targetObjUID, Labels: labels("ov"), Annotations: map[string]string{AnnoOVOwnerUID: "b-uid"}},
 		"labels point at another OctoVault": {UID: targetObjUID, Labels: labels("ov-b")},
 		"a different object":                {UID: "other", Labels: labels("ov")},
+		"released by another OctoVault":     {UID: "other", Labels: labels("ov"), Annotations: map[string]string{AnnoOVRetainedFromUID: "b-uid"}},
 	} {
 		assert.False(t, releaseTarget(obj, ov), name)
 		assert.NotContains(t, obj.Annotations, AnnoOVRetainedBy, name)

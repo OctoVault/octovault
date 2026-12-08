@@ -122,7 +122,7 @@ type OctoVaultReconciler struct {
 	RequireExternalSecretAllowlist bool
 }
 
-// +kubebuilder:rbac:groups=octovault.it,resources=octovaults,verbs=get;list;watch;update;patch
+// +kubebuilder:rbac:groups=octovault.it,resources=octovaults,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=octovault.it,resources=octovaults/status,verbs=get;patch
 // +kubebuilder:rbac:groups=octovault.it,resources=octovaults/finalizers,verbs=update
 // +kubebuilder:rbac:groups=octovault.it,resources=octorepositories,verbs=get;list;watch
@@ -192,7 +192,7 @@ func (r *OctoVaultReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 }
 
 // finalize 삭제 중인 OctoVault 의 대상 리소스에서 소유 표시(owner-uid, 이전 버전의 ownerReference)를 지워 대상을
-// 남긴 뒤 파이널라이저를 지운다.
+// 남긴 뒤 파이널라이저를 지운다(patchFinalizers).
 func (r *OctoVaultReconciler) finalize(ctx context.Context, ov *octovaultv1alpha1.OctoVault) error {
 	if controllerutil.ContainsFinalizer(ov, FinalizerOV) {
 
@@ -207,8 +207,7 @@ func (r *OctoVaultReconciler) finalize(ctx context.Context, ov *octovaultv1alpha
 			return fmt.Errorf("release targets (keeping the finalizer): %w", err)
 		}
 
-		controllerutil.RemoveFinalizer(ov, FinalizerOV)
-		if err := r.Update(ctx, ov); err != nil {
+		if err := r.patchFinalizers(ctx, ov, func(obj client.Object) { controllerutil.RemoveFinalizer(obj, FinalizerOV) }); err != nil {
 
 			return fmt.Errorf("remove finalizer: %w", err)
 		}
@@ -227,13 +226,27 @@ func (r *OctoVaultReconciler) ensureFinalizer(ctx context.Context, ov *octovault
 		return nil
 	}
 
-	controllerutil.AddFinalizer(ov, FinalizerOV)
-	if err := r.Update(ctx, ov); err != nil {
+	if err := r.patchFinalizers(ctx, ov, func(obj client.Object) { controllerutil.AddFinalizer(obj, FinalizerOV) }); err != nil {
 
 		return fmt.Errorf("add finalizer: %w", err)
 	}
 
 	return nil
+}
+
+// patchFinalizers mutate 로 고친 파이널라이저 목록을 merge patch 로 쓴다.
+//
+//   - Update 를 쓰지 않는다. Update 는 컨트롤러의 타입이 아는 필드만 담은 객체 전체를 보내므로, 더 새로운 CRD 에
+//     생긴 필드를 이전 컨트롤러(롤백)가 지운다. patch 는 바뀐 필드만 보낸다(Kubernetes API 규약). 그래서
+//     octovaults 에는 update 권한이 필요 없다.
+//   - resourceVersion 을 함께 보낸다(optimistic lock). merge patch 는 리스트를 통째로 바꾸므로, 그사이 다른 주체가
+//     붙인 파이널라이저를 낡은 목록으로 덮지 않고 conflict 로 실패해 다시 읽는다.
+func (r *OctoVaultReconciler) patchFinalizers(ctx context.Context, ov *octovaultv1alpha1.OctoVault, mutate func(client.Object)) error {
+
+	before := ov.DeepCopy()
+	mutate(ov)
+
+	return r.Patch(ctx, ov, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 }
 
 // sync values.yaml 을 받아 대상에 적용하고 ov.Status 를 고친다(기록은 Reconcile 이 한다).
@@ -250,8 +263,9 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 	}
 
 	// 동기화(GitHub 조회, apply)보다 먼저 한다. 동기화가 실패하는 OctoVault 나 이전 targetName 으로 남은
-	// 대상도 ownerReference 가 남아 있으면 foreground 삭제 때 GC 가 지운다.
-	r.migrateLegacyOwnerRefs(ctx, ov)
+	// 대상도 ownerReference 가 남아 있으면 foreground 삭제 때 GC 가 지운다. 놓아준 뒤 남은 표시도 동기화 결과와
+	// 상관없이 지워, 그 대상의 변경이 이 OctoVault 를 계속 깨우지 않게 한다.
+	r.migrateLegacyTargets(ctx, ov)
 
 	// 1) OctoRepository & PAT Secret
 	access, err := r.loadRepoAccess(ctx, ov)
@@ -498,6 +512,31 @@ func (r *OctoVaultReconciler) fetch(ctx context.Context, src ghclient.ContentRef
 func (r *OctoVaultReconciler) state(ov *octovaultv1alpha1.OctoVault, fn func(*objectState)) {
 
 	r.states.update(client.ObjectKeyFromObject(ov), ov.UID, fn)
+}
+
+// warning warnOnce 가 남길 로그 한 줄과 Warning 이벤트 하나.
+type warning struct {
+	log    string
+	kv     []any
+	reason string
+	note   string
+}
+
+// warnOnce 같은 OctoVault 의 같은 v 는 한 번만 로그와 Warning 이벤트로 알린다. slot 은 objectState 에서 이 경고의
+// 기록을 고른다(warnChanged). v 가 비면 알릴 것이 없다는 뜻이고 기록을 지운다. w 는 알릴 때만 부른다.
+func (r *OctoVaultReconciler) warnOnce(ctx context.Context, ov *octovaultv1alpha1.OctoVault, slot func(*objectState) *string,
+	v string, w func() warning) {
+
+	warn := false
+	r.state(ov, func(s *objectState) { warn = warnChanged(slot(s), v) })
+	if !warn {
+
+		return
+	}
+
+	msg := w()
+	logf.FromContext(ctx).Info(msg.log, msg.kv...)
+	r.Recorder.Eventf(ov, nil, corev1.EventTypeWarning, msg.reason, ActionSync, "%s", msg.note)
 }
 
 // namespaceAllowed allowed 에 ns 나 "*"(AllNamespaces)가 있으면 허용한다. 목록이 비어 있으면

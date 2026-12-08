@@ -20,7 +20,8 @@ import (
 // 대상을 Update 로 통째로 다시 쓰던 때는 이 필터가 "컨트롤러가 지움 → 상대가 다시 붙임" 루프도 막았다.
 // Server-Side Apply 로는 다른 주체의 라벨/어노테이션을 지우지 않으므로 그 루프는 생기지 않는다.
 //
-// 컨트롤러가 관리하는 키는 systemLabelKeys / systemAnnotationKeys(labels.go)다.
+// 컨트롤러가 관리하는 키는 systemLabelKeys / systemAnnotationKeys(labels.go)다. 컨트롤러가 읽어 소유를 판단하는
+// 입력 가운데 사용자가 붙이는 adopt(adoptRequested, target_ownership.go)도 본다.
 func targetEventFilter[T client.Object]() predicate.TypedFuncs[T] {
 	return predicate.TypedFuncs[T]{
 		UpdateFunc: func(e event.TypedUpdateEvent[T]) bool {
@@ -43,6 +44,12 @@ func targetChanged(oldObj, newObj client.Object) bool {
 		return true
 	}
 
+	// adopt 는 요청하게 되는 변경에만 반응한다. 이어받은 뒤 cleanupTarget 이 지우는 것에는 반응할 필요가 없다.
+	if adoptRequested(newObj) && !adoptRequested(oldObj) {
+
+		return true
+	}
+
 	// watch 는 메타데이터만 받으므로 값(data, binaryData)은 보이지 않는다. 값을 바꾼 쓰기는 managedFields 에 쓴 주체의
 	// 항목으로 남으므로, 컨트롤러가 아닌 주체가 값 필드에 쓴 기록이 바뀌었는지로 손으로 고친 값을 알아챈다. 다른 주체가
 	// 메타데이터만 고친 쓰기는 값 필드를 갖지 않아 여기에 걸리지 않는다.
@@ -53,11 +60,16 @@ func targetChanged(oldObj, newObj client.Object) bool {
 var valueFields = []string{"f:data", "f:binaryData"}
 
 // foreignValueWrites 컨트롤러가 아닌 field manager 가 값 필드에 쓴 managedFields 항목.
+//
+// 컨트롤러는 FieldOwner 로만 쓴다. 이전 버전의 field manager(legacyFieldManager)는 빼지 않는다. 그 이름은 kubebuilder
+// 로 만든 다른 컨트롤러도 쓰므로, 빼면 그 컨트롤러가 값을 고친 것을 poll 주기까지 모른다. 그 대가로 이전 버전이 쓴
+// 대상은 이관할 때(upgradeManagedFields 가 그 항목을 Apply 항목으로 옮겨 비운다) 대상마다 한 번 더 reconcile 한다.
+// 그 뒤로 이전 버전의 항목은 다시 생기지 않는다.
 func foreignValueWrites(obj client.Object) []metav1.ManagedFieldsEntry {
 
 	var out []metav1.ManagedFieldsEntry
 	for _, e := range obj.GetManagedFields() {
-		if ownUpdateManager(e.Manager) || e.FieldsV1 == nil {
+		if e.Manager == FieldOwner || e.FieldsV1 == nil {
 
 			continue
 		}

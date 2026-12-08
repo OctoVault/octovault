@@ -461,6 +461,11 @@ Breaking changes to check before upgrading:
   form, which used to produce `containerPort: 0`, or when it disagrees with `controller.probes.port`.
 - **`replicaCount` above 1 requires `leaderElection.enabled`.** Without it every replica reconciled the same
   objects and overwrote each other's targets; rendering now fails instead.
+- **Every target's `reconcile.octovault.it/data-hash` annotation is rewritten once.** The hash now puts each key's
+  and value's length in front of it: before, two different `data` maps could hash the same when a value held a
+  NUL byte. The first sync after the upgrade patches the annotation on each target (one write per target; the
+  values do not change). If the commit lookup fails during that sync, the revision label shows `unresolved`
+  until the next successful lookup, as for any data change.
 
 - **Events are written through `events.k8s.io/v1`.** The controller's ClusterRole now grants `create`/`patch`
   on `events.k8s.io` events instead of core `events`. If you manage RBAC yourself (not the chart or
@@ -599,7 +604,11 @@ Breaking changes to check before upgrading:
   still remove its targets.
 - **Targets left under a previous `targetName` are released.** Earlier releases kept them owned by the
   `OctoVault` until it was deleted, so no other `OctoVault` could adopt them. After the upgrade, the next
-  successful sync releases them (see [Permissions & security](#permissions--security)).
+  successful sync releases them (see [Permissions & security](#permissions--security)). Targets that a
+  pre-release build released kept the marks naming their `OctoVault` (the `octovault.it/owner-ns`,
+  `octovault.it/owner-name` and `reconcile.octovault.it/owner` labels and the `octovault.it/owner`
+  annotation), so their changes kept waking it; on its first reconcile after the upgrade the `OctoVault` that
+  released them removes those marks (one write per such target; `retained-from` and `retained-from-uid` stay).
 
   **Rolling back and forward again.** Rolling back to an earlier release works: that release does not check
   ownership, so it keeps syncing the targets. But it rewrites each target's annotations and drops
@@ -850,8 +859,10 @@ reported as `AccessDenied`.
   `OctoVault` that reports `TargetNotOwned` (for example after another one adopted the target) forgets it.
   Exception: an existing target not managed by another controller is adopted if it carries `octovault.it/adopt: "true"`.
   Changing `spec.targetName` treats the target under the previous name the same way: once the new target is
-  written, the old one is kept but released (`octovault.it/owner-uid` removed, `retained-from` and
-  `retained-from-uid` set), so it no longer follows `values.yaml` and another `OctoVault` can adopt it. Delete
+  written, the old one is kept but released (`octovault.it/owner-uid`, the `octovault.it/owner-ns`,
+  `octovault.it/owner-name` and `reconcile.octovault.it/owner` labels and the `octovault.it/owner` annotation
+  removed, `app.kubernetes.io/managed-by` kept, `retained-from` and `retained-from-uid` set), so it no longer follows `values.yaml`, its changes no longer
+  wake the `OctoVault` that released it, and another `OctoVault` can adopt it. Delete
   it yourself if nothing uses it. Changing `targetName` back takes the target over again without `adopt`, as
   long as no other `OctoVault` adopted it in the meantime; the match is by UID, so a recreated `OctoVault`
   with the same name still needs `adopt`.
@@ -862,7 +873,9 @@ reported as `AccessDenied`.
   `OctoVault` could overwrite a retained `Secret` they cannot edit. The annotation is consumed on adoption, and
   it cannot be set through `values.yaml`. `adopt: "true"` does not name an `OctoVault`: any `OctoVault` in the
   same namespace whose `targetName` matches can take the target, so only add it once the intended `OctoVault`
-  exists (it adopts on its next reconcile, within a moment of the annotation being added). For `OctoVault` names longer than 63 characters the `<name>` part of
+  exists. A target that OctoVault created (labelled `app.kubernetes.io/managed-by: octovault`) is adopted within
+  a moment of the annotation being added; any other object at the `OctoVault`'s next poll, or right away after
+  setting `reconcile.octovault.it/requestedAt` on the `OctoVault`. For `OctoVault` names longer than 63 characters the `<name>` part of
   `octovault.it/owner` (and the `octovault.it/owner-name` label) is shortened to its first 31 characters plus a
   hash.
 

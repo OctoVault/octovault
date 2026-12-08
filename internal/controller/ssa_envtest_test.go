@@ -171,6 +171,41 @@ var _ = Describe("target Server-Side Apply", func() {
 		Expect(cm.Annotations).To(HaveKeyWithValue(AnnoOVOwnerUID, string(live.UID)))
 	})
 
+	// 대상을 이미 Apply 로 쓴 뒤에 생긴 "manager" Update 항목은 이전 버전의 것이 아니다. kubebuilder 로 만든 다른
+	// 컨트롤러의 기본 field manager 이름도 manager 다. 그 항목은 선언한 필드만 옮기고, 나머지(그 컨트롤러의 라벨)는
+	// apply 가 지우지 않는다.
+	It("moves only declared fields from a manager entry once OctoVault applies the target", func() {
+		var live octovaultv1alpha1.OctoVault
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ov), &live)).To(Succeed())
+
+		Expect(k8sClient.Create(ctx, &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        targetKey.Name,
+				Namespace:   targetKey.Namespace,
+				Labels:      mergeMetadata(buildSysLabels(&live, "rev0"), map[string]string{"other-controller": "yes"}),
+				Annotations: buildSysAnnotations(&live, "oldhash"),
+			},
+			Data: map[string]string{"foo": "old"},
+		}, client.FieldOwner(legacyFieldManager))).To(Succeed())
+
+		applied := &unstructured.Unstructured{}
+		applied.SetAPIVersion("v1")
+		applied.SetKind("ConfigMap")
+		applied.SetName(targetKey.Name)
+		applied.SetNamespace(targetKey.Namespace)
+		applied.SetAnnotations(map[string]string{AnnoOVOwnerUID: string(live.UID)})
+		Expect(k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(applied), client.FieldOwner(FieldOwner), client.ForceOwnership)).To(Succeed())
+		Expect(managers(getConfigMap())).To(ConsistOf(legacyFieldManager+"/Update", FieldOwner+"/Apply"))
+
+		setValues("rev1", "metadata:\n  type: ConfigMap\nspec:\n  data:\n    - key: foo\n      value: bar\n")
+		reconcileOK()
+
+		cm := getConfigMap()
+		Expect(cm.Data).To(Equal(map[string]string{"foo": "bar"}))
+		Expect(cm.Labels).To(HaveKeyWithValue("other-controller", "yes"), "fields of another manager named manager are not pruned")
+		Expect(managers(cm)).To(ContainElement(legacyFieldManager + "/Update"))
+	})
+
 	It("takes over fields owned by another manager without a conflict", func() {
 		setValues("rev1", "metadata:\n  type: ConfigMap\nspec:\n  data:\n    - key: foo\n      value: bar\n")
 		reconcileOK()

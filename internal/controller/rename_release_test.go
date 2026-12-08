@@ -170,6 +170,89 @@ func TestOctoVault_TargetRename_ReleaseFailureIsReported(t *testing.T) {
 	assert.NotContains(t, previous.Annotations, AnnoOVOwnerUID)
 }
 
+// 놓아준 대상에서는 어느 OctoVault 의 것인지 가리키는 표시(owner-ns/owner-name 라벨, owner 어노테이션)도 지운다.
+// 남기면 놓아준 대상의 변경(손으로 고친 값, 삭제)이 이전 OctoVault 의 reconcile 을 계속 일으키고(GitHub 요청),
+// 이름을 바꾸기 전 대상을 찾는 목록(releaseRenamedTargets)에도 계속 잡힌다. managed-by 라벨은 남긴다. 대상
+// 메타데이터 캐시가 이 라벨로 범위를 좁히므로, 지우면 되가져오기와 adopt 가 그 대상을 보지 못한다.
+func TestOctoVault_ReleasedTarget_DropsOwnerRoutingMarks(t *testing.T) {
+
+	rec, cl, ov := newOwnershipReconciler(t, sampleConfigMapYAML, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: ownershipNS}})
+	ctx := context.Background()
+
+	reconcileOwnership(t, rec, cl, ov)
+	renameTarget(t, cl, ov, renamedTarget)
+	reconcileOwnership(t, rec, cl, ov)
+
+	var previous corev1.ConfigMap
+	getTarget(t, cl, &previous)
+	assert.NotContains(t, previous.Labels, LabelOVOwnerNS)
+	assert.NotContains(t, previous.Labels, LabelOVOwnerName)
+	assert.NotContains(t, previous.Labels, labelLegacyOwner)
+	assert.NotContains(t, previous.Annotations, AnnoOVOwnerFull)
+	assert.Equal(t, ManagedByValue, previous.Labels[LabelManagedBy], "the target metadata cache must still see the released target")
+	assert.Equal(t, string(ov.UID), previous.Annotations[AnnoOVRetainedFromUID])
+
+	assert.Empty(t, rec.mapTargetToOctoVault(ctx, &previous), "events on a released target must not wake the OctoVault that released it")
+
+	owned := client.MatchingLabels{LabelOVOwnerNS: ov.Namespace, LabelOVOwnerName: labelSafe(ov.Name)}
+	var listed corev1.ConfigMapList
+	require.NoError(t, cl.List(ctx, &listed, client.InNamespace(ownershipNS), owned))
+	require.Len(t, listed.Items, 1, "only the current target is listed as this OctoVault's")
+	assert.Equal(t, renamedTarget, listed.Items[0].Name)
+
+	// 되돌리면 표시를 다시 써 넣는다.
+	renameTarget(t, cl, ov, ownershipTarget)
+	_, back := reconcileOwnership(t, rec, cl, ov)
+	require.Equal(t, octovaultv1alpha1.OVPhaseSynced, back.Status.Phase, back.Status.Message)
+
+	var reclaimed corev1.ConfigMap
+	getTarget(t, cl, &reclaimed)
+	assert.Equal(t, ownershipNS, reclaimed.Labels[LabelOVOwnerNS])
+	assert.Equal(t, labelSafe(ov.Name), reclaimed.Labels[LabelOVOwnerName])
+	assert.Equal(t, labelSafe(ov.Name), reclaimed.Labels[labelLegacyOwner])
+	assert.Equal(t, ownershipNS+"/"+labelSafe(ov.Name), reclaimed.Annotations[AnnoOVOwnerFull])
+}
+
+// 이전 빌드는 대상을 놓아줄 때 owner-uid 만 지우고 어느 OctoVault 의 것인지 가리키는 표시(owner-ns/owner-name
+// 라벨, reconcile.octovault.it/owner 라벨, owner 어노테이션)를 남겼다. 그 대상은 이 OctoVault 의 것이 아니므로
+// releaseRenamedTargets(ownedBy)가 다시 고르지 않는다. 업그레이드 뒤 첫 reconcile 에서 한 번 그 표시만 지운다.
+// managed-by 와 놓아준 기록(retained-from, retained-from-uid)은 남긴다.
+func TestOctoVault_TargetReleasedByEarlierBuild_DropsOwnerRoutingMarks(t *testing.T) {
+
+	releasedEarlier := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+		Name: "released-earlier", Namespace: ownershipNS,
+		Labels: map[string]string{
+			LabelManagedBy: ManagedByValue, labelLegacyManagedBy: ManagedByValue,
+			LabelOVOwnerNS: ownershipNS, LabelOVOwnerName: "ov-ownership", labelLegacyOwner: "ov-ownership",
+		},
+		Annotations: map[string]string{
+			AnnoOVOwnerFull:       ownershipNS + "/ov-ownership",
+			AnnoOVRetainedBy:      ownershipNS + "/ov-ownership",
+			AnnoOVRetainedFromUID: "ov-uid",
+		},
+	}}
+	rec, cl, ov := newOwnershipReconciler(t, sampleConfigMapYAML, releasedEarlier)
+	lists := 0
+	rec.TargetMetadata = listCountingCache{src: cl, lists: &lists}
+	ctx := context.Background()
+
+	_, updated := reconcileOwnership(t, rec, cl, ov)
+	require.Equal(t, octovaultv1alpha1.OVPhaseSynced, updated.Status.Phase, updated.Status.Message)
+
+	var released corev1.ConfigMap
+	require.NoError(t, cl.Get(ctx, client.ObjectKeyFromObject(releasedEarlier), &released))
+	for _, k := range []string{LabelOVOwnerNS, LabelOVOwnerName, labelLegacyOwner} {
+		assert.NotContains(t, released.Labels, k)
+	}
+	assert.NotContains(t, released.Annotations, AnnoOVOwnerFull)
+	assert.Equal(t, ManagedByValue, released.Labels[LabelManagedBy])
+	assert.Equal(t, ManagedByValue, released.Labels[labelLegacyManagedBy])
+	assert.Equal(t, ownershipNS+"/ov-ownership", released.Annotations[AnnoOVRetainedBy])
+	assert.Equal(t, "ov-uid", released.Annotations[AnnoOVRetainedFromUID], "the OctoVault can still take it back")
+	assert.NotContains(t, released.Annotations, AnnoOVOwnerUID, "the target stays released")
+	assert.Empty(t, rec.mapTargetToOctoVault(ctx, &released), "events on the released target must not wake the OctoVault")
+}
+
 // targetName 을 되돌리면(GitOps revert) 이 OctoVault 가 놓아준 이전 대상을 adopt 없이 다시 관리한다.
 func TestOctoVault_TargetRename_RenamingBackReclaimsTarget(t *testing.T) {
 

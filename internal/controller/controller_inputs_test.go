@@ -48,9 +48,18 @@ func TestCredentialsSecretEvents(t *testing.T) {
 	assert.True(t, update(secret(false, "a", nil), secret(true, "a", nil)), "adding the label makes it readable")
 	assert.False(t, update(secret(false, "a", nil), secret(false, "b", nil)), "an unlabelled Secret is never read")
 
+	// 반응은 토큰을 읽는 함수(repositoryToken)의 결과로 정한다. 그 함수가 읽는 어노테이션이 바뀌면 반응하고, 읽지 않는
+	// 필드(type)나 결과를 바꾸지 않는 data 변경에는 반응하지 않는다.
+	legacyEncoding := map[string]string{"octovault.it/passwordEncoding": "base64"}
+	assert.True(t, update(secret(true, "a", nil), secret(true, "a", legacyEncoding)),
+		"the legacy passwordEncoding annotation turns the token into a LegacyAnnotation failure")
+	assert.True(t, update(secret(true, "", nil), secret(true, "", map[string]string{"octovault.it/password": "a"})),
+		"the hint in the missing-password message changes")
+	assert.False(t, update(secret(true, "a", nil), secret(true, "a\n", nil)), "the token read is the same")
+
 	typed := secret(true, "a", nil)
 	typed.Type = corev1.SecretTypeBasicAuth
-	assert.True(t, update(secret(true, "a", nil), typed), "a type change can change how the token is read")
+	assert.False(t, update(secret(true, "a", nil), typed), "the token reader does not read the type")
 }
 
 // events.k8s.io/v1 은 note 를 바이트로 잰다. 여러 바이트 문자로 된 긴 메시지도 상한 안에서, 문자 중간이 아닌 곳에서

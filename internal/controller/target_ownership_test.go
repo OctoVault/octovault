@@ -10,12 +10,14 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
@@ -204,6 +206,60 @@ func TestOctoVault_OrphanedTargetWithAdopt_IsAdopted(t *testing.T) {
 	require.NoError(t, cl.Get(context.Background(), client.ObjectKey{Name: ownershipTarget, Namespace: ownershipNS}, &sec))
 	assert.Equal(t, string(updated.UID), targetOwnerUID(&sec), "the OctoVault must own the adopted target")
 	assert.Equal(t, "s3cr3t", string(sec.Data["token"]), "the adopted target must carry the synced data")
+}
+
+// owner-uid 가 가리키는 OctoVault 가 살아 있는지 확인하지 못하면(목록 조회 실패) adopt 가 있어도 가져오지 않는다
+// (fail-closed). 다만 그것은 소유 판정이 아니라 일시적인 Kubernetes API 실패이므로, TargetNotOwned 로 poll 주기만큼
+// 물러나거나 status.targetUID 를 비우지 않고 백오프로 다시 시도한다. 조회가 되살아나면 이어받는다.
+func TestOctoVault_AdoptCheckListFailure_IsTemporaryNotTargetNotOwned(t *testing.T) {
+
+	ctx := context.Background()
+	existing := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: ownershipTarget, Namespace: ownershipNS,
+			Annotations: map[string]string{AnnoOVAdopt: AdoptTrue, AnnoOVOwnerUID: "deleted-ov-uid"},
+		},
+		Data: map[string]string{"keep": "me"},
+	}
+	rec, cl, ov := newOwnershipReconciler(t, sampleConfigMapYAML, existing)
+	key := client.ObjectKeyFromObject(ov)
+
+	var current octovaultv1alpha1.OctoVault
+	require.NoError(t, cl.Get(ctx, key, &current))
+	current.Status.TargetUID = "previous-target-uid"
+	require.NoError(t, cl.Status().Update(ctx, &current))
+
+	listErr := apierrors.NewServiceUnavailable("etcd leader changed")
+	rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*octovaultv1alpha1.OctoVaultList); ok && listErr != nil {
+
+				return listErr
+			}
+
+			return c.List(ctx, list, opts...)
+		},
+	})
+
+	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	require.Error(t, err, "a temporary failure is retried with backoff")
+
+	require.NoError(t, cl.Get(ctx, key, &current))
+	ready := meta.FindStatusCondition(current.Status.Conditions, CondReady)
+	require.NotNil(t, ready)
+	assert.Equal(t, metav1.ConditionUnknown, ready.Status)
+	assert.NotEqual(t, octovaultv1alpha1.ReasonTargetNotOwned, ready.Reason, "an unanswered check is not an ownership verdict")
+	assert.Equal(t, "previous-target-uid", current.Status.TargetUID)
+
+	var cm corev1.ConfigMap
+	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: ownershipTarget, Namespace: ownershipNS}, &cm))
+	assert.Equal(t, map[string]string{"keep": "me"}, cm.Data, "the target is not adopted while the check fails")
+
+	listErr = nil
+	_, updated := reconcileOwnership(t, rec, cl, ov)
+	assert.Equal(t, octovaultv1alpha1.OVPhaseSynced, updated.Status.Phase, updated.Status.Message)
+	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: ownershipTarget, Namespace: ownershipNS}, &cm))
+	assert.Equal(t, string(ov.UID), targetOwnerUID(&cm))
 }
 
 // targetOwnerUID 대상을 소유한 OctoVault 의 UID(owner-uid 어노테이션). 없으면 "".

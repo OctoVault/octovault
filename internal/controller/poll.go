@@ -2,12 +2,11 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
-	corev1 "k8s.io/api/core/v1"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 // DefaultPollInterval spec.pollInterval 이 비었을 때의 기본 폴링 주기.
@@ -32,17 +31,15 @@ func (r *OctoVaultReconciler) warnUnparsablePollInterval(ctx context.Context, ov
 		v = "" // 해석할 수 있는 값(빈 값 포함)은 알릴 것이 없다.
 	}
 
-	warn := false
-	r.state(ov, func(s *objectState) { warn = warnOnce(&s.warnedPollInterval, v) })
-	if !warn {
+	r.warnOnce(ctx, ov, func(s *objectState) *string { return &s.warnedPollInterval }, v, func() warning {
 
-		return
-	}
-
-	logf.FromContext(ctx).Info("spec.pollInterval cannot be parsed; using the default",
-		"pollInterval", v, "default", DefaultPollInterval, "error", err.Error())
-	r.Recorder.Eventf(ov, nil, corev1.EventTypeWarning, "InvalidPollInterval", ActionSync,
-		"spec.pollInterval %q cannot be used (%v); polling every %s instead", v, err, DefaultPollInterval)
+		return warning{
+			log:    "spec.pollInterval cannot be parsed; using the default",
+			kv:     []any{"pollInterval", v, "default", DefaultPollInterval, "error", err.Error()},
+			reason: "InvalidPollInterval",
+			note:   fmt.Sprintf("spec.pollInterval %q cannot be used (%v); polling every %s instead", v, err, DefaultPollInterval),
+		}
+	})
 }
 
 // pollIntervalOf spec.pollInterval 을 해석한다. 비었거나, 0 이거나, 해석할 수 없으면 기본값을 쓴다.

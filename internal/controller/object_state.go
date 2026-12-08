@@ -25,7 +25,7 @@ type objectState struct {
 	// warnedReservedKeys 이미 알린, values.yaml 에서 무시한 octovault.it 키 목록.
 	warnedReservedKeys string
 
-	// migrated 이전 버전의 ownerReference 를 이미 모두 정리했다.
+	// migrated 이전 버전이 남긴 모양의 대상(ownerReference, 놓아준 뒤 남은 표시)을 이미 모두 정리했다(migrateLegacyTargets).
 	migrated bool
 
 	// targetConflicts 대상 쓰기가 연속으로 conflict 난 횟수(tolerateTargetConflict). conflict 가 아닌 결과로
@@ -84,9 +84,9 @@ func (s *objectStates) pollInterval(key types.NamespacedName) (time.Duration, bo
 	return st.pollInterval, true
 }
 
-// warnOnce 같은 값을 한 번만 알리기 위한 기록. *last 와 v 가 다르면 v 로 바꾸고 true 를 돌려준다.
+// warnChanged 같은 값을 한 번만 알리기 위한 기록(warnOnce). *last 와 v 가 다르면 v 로 바꾸고 true 를 돌려준다.
 // v 가 비면(알릴 것이 없어짐) 기록을 지워, 같은 값이 다시 나타나면 다시 알린다.
-func warnOnce(last *string, v string) bool {
+func warnChanged(last *string, v string) bool {
 	if v == "" || *last == v {
 
 		*last = v

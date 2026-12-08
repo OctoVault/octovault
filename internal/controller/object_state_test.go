@@ -31,15 +31,15 @@ func TestObjectStates_NewUIDStartsEmpty(t *testing.T) {
 	assert.Equal(t, objectState{uid: "uid-2"}, got)
 }
 
-func TestWarnOnce(t *testing.T) {
+func TestWarnChanged(t *testing.T) {
 
 	var last string
-	assert.False(t, warnOnce(&last, ""), "nothing to report")
-	assert.True(t, warnOnce(&last, "a"))
-	assert.False(t, warnOnce(&last, "a"), "the same value is reported once")
-	assert.True(t, warnOnce(&last, "b"))
-	assert.False(t, warnOnce(&last, ""), "cleared")
-	assert.True(t, warnOnce(&last, "b"), "reported again after it was cleared")
+	assert.False(t, warnChanged(&last, ""), "nothing to report")
+	assert.True(t, warnChanged(&last, "a"))
+	assert.False(t, warnChanged(&last, "a"), "the same value is reported once")
+	assert.True(t, warnChanged(&last, "b"))
+	assert.False(t, warnChanged(&last, ""), "cleared")
+	assert.True(t, warnChanged(&last, "b"), "reported again after it was cleared")
 }
 
 // 이미 없는 OctoVault 를 reconcile 하면 그 이름의 기록을 지운다. 지우지 않으면 지워진 OctoVault 마다

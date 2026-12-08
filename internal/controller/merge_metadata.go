@@ -5,9 +5,6 @@ import (
 	"sort"
 	"strings"
 
-	corev1 "k8s.io/api/core/v1"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
-
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 )
 
@@ -73,14 +70,13 @@ func (r *OctoVaultReconciler) warnReservedKeys(ctx context.Context, ov *octovaul
 
 	joined := strings.Join(reservedKeysIn(doc.Metadata.Labels, doc.Metadata.Annotations), ",")
 
-	warn := false
-	r.state(ov, func(s *objectState) { warn = warnOnce(&s.warnedReservedKeys, joined) })
-	if !warn {
+	r.warnOnce(ctx, ov, func(s *objectState) *string { return &s.warnedReservedKeys }, joined, func() warning {
 
-		return
-	}
-
-	logf.FromContext(ctx).Info("values.yaml sets keys reserved for the controller; they are ignored", "keys", joined)
-	r.Recorder.Eventf(ov, nil, corev1.EventTypeWarning, "ReservedKeysIgnored", ActionSync,
-		"values.yaml metadata keys in the octovault.it domain are reserved for the controller and were ignored: %s", joined)
+		return warning{
+			log:    "values.yaml sets keys reserved for the controller; they are ignored",
+			kv:     []any{"keys", joined},
+			reason: "ReservedKeysIgnored",
+			note:   "values.yaml metadata keys in the octovault.it domain are reserved for the controller and were ignored: " + joined,
+		}
+	})
 }

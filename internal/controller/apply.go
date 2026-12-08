@@ -184,9 +184,18 @@ func (r *OctoVaultReconciler) applyTarget(ctx context.Context, ov *octovaultv1al
 	}
 
 	owned := ownedBy(existing, ov)
-	if !owned && !r.claimTarget(ctx, existing, ov) {
+	if !owned {
 
-		return "", "", fmt.Errorf("%s %s/%s: %w", lowerName(w.kind), w.ns, w.name, errTargetNotOwned)
+		claimable, err := r.claimTarget(ctx, existing, ov)
+		if err != nil {
+
+			return "", "", fmt.Errorf("%s %s/%s: %w", lowerName(w.kind), w.ns, w.name, err)
+		}
+
+		if !claimable {
+
+			return "", "", fmt.Errorf("%s %s/%s: %w", lowerName(w.kind), w.ns, w.name, errTargetNotOwned)
+		}
 	}
 
 	// 이어받는 대상의 기록은 이 OctoVault 가 쓴 것이 아니므로 revision 판단에 쓰지 않는다.
@@ -233,15 +242,27 @@ const FieldOwner = "octovault"
 var dataHashField = fieldpath.MakePathOrDie("metadata", "annotations", AnnoDataHash)
 
 // legacyFieldManager 대상을 Update 로 쓰던 이전 버전의 field manager. field manager 를 주지 않아 API 서버가
-// User-Agent 의 바이너리 이름(이미지의 /manager)으로 정했다.
+// User-Agent 의 바이너리 이름(이미지의 /manager)으로 정했다. kubebuilder 로 만든 다른 컨트롤러도 같은 이름을 쓰므로
+// 이름만으로는 OctoVault 의 것인지 알 수 없다(ownUpdateEntry).
 const legacyFieldManager = "manager"
 
-// ownUpdateManager 대상에 Update 소유로 남은 이 manager 가 OctoVault 자신의 것인지. Create(FieldOwner)와 이전
-// 버전(legacyFieldManager)이 그렇다. 이들이 가진 필드는 모두 OctoVault 가 쓴 것이다(이전 버전은 선언하지 않은
-// 라벨/어노테이션을 매번 지웠다).
-func ownUpdateManager(name string) bool {
+// isOwnApplyEntry e 가 이 field manager 가 대상 본체(하위 리소스가 아닌)에 Apply 로 쓴 항목인지.
+func isOwnApplyEntry(e metav1.ManagedFieldsEntry) bool {
 
-	return name == FieldOwner || name == legacyFieldManager
+	return e.Manager == FieldOwner && e.Operation == metav1.ManagedFieldsOperationApply && e.Subresource == ""
+}
+
+// ownUpdateEntry 대상에 data-hash 와 함께 Update 소유로 남은 항목 e 가 OctoVault 자신의 것인지. applied 는 대상에
+// 이 field manager 의 Apply 항목(isOwnApplyEntry)이 있는지다. 자신의 항목이 가진 필드는 모두 OctoVault 가 쓴 것이다
+// (이전 버전은 선언하지 않은 라벨/어노테이션을 매번 지웠다).
+//
+//   - FieldOwner: Create 가 남긴다.
+//   - legacyFieldManager: Apply 항목이 아직 없을 때만이다. 이전 버전은 Server-Side Apply 를 쓰지 않았고, 이관
+//     (upgradeManagedFields)은 Apply 항목을 만들면서 그 항목을 비운다. 그 뒤의 manager 항목은 같은 이름을 쓰는 다른
+//     주체(kubebuilder 로 만든 컨트롤러 등)의 것이다.
+func ownUpdateEntry(e metav1.ManagedFieldsEntry, applied bool) bool {
+
+	return e.Manager == FieldOwner || (e.Manager == legacyFieldManager && !applied)
 }
 
 // serverSideApply desired(apply configuration)를 Server-Side Apply 로 쓰고, 결과를 out 에 담는다. existing 은 방금
@@ -310,9 +331,10 @@ func targetUpToDate(existing client.Object, desired map[string]any, declared *fi
 
 	owned := fieldpath.NewSet()
 	ours := false
+	applied := slices.ContainsFunc(existing.GetManagedFields(), isOwnApplyEntry)
 	for _, e := range existing.GetManagedFields() {
 
-		apply := e.Manager == FieldOwner && e.Operation == metav1.ManagedFieldsOperationApply && e.Subresource == ""
+		apply := isOwnApplyEntry(e)
 		if !apply && e.Operation != metav1.ManagedFieldsOperationUpdate {
 
 			continue
@@ -325,7 +347,7 @@ func targetUpToDate(existing client.Object, desired map[string]any, declared *fi
 		}
 
 		switch {
-		case apply, s.Has(dataHashField) && ownUpdateManager(e.Manager):
+		case apply, s.Has(dataHashField) && ownUpdateEntry(e, applied):
 			owned = owned.Union(s)
 			ours = true
 		case s.Has(dataHashField) && !s.Intersection(declared).Empty():
@@ -420,7 +442,7 @@ func fieldsV1Of(s *fieldpath.Set) (*metav1.FieldsV1, error) {
 // 생긴다. 그대로 두면 values.yaml 에서 지운 키를 Update 쪽이 계속 소유해 apply 가 지우지 못한다. 대상을
 // Update 로 쓴 OctoVault 는 언제나 data-hash 어노테이션을 썼으므로, 그 어노테이션을 소유한 Update 항목에서 옮긴다.
 //
-//   - OctoVault 자신의 항목(ownUpdateManager): 모두 옮긴다.
+//   - OctoVault 자신의 항목(ownUpdateEntry): 모두 옮긴다.
 //   - 그 밖의 항목: OctoVault 가 지금 선언한 필드(declared)만 옮긴다. 대상을 통째로 다시 쓴 다른 주체(Velero
 //     복원, 덤프한 대상의 kubectl replace)도 data-hash 를 가진다. 그 항목의 라벨/어노테이션까지 옮기면
 //     values.yaml 이 선언하지 않았다는 이유로 apply 가 지운다.
@@ -429,6 +451,7 @@ func fieldsV1Of(s *fieldpath.Set) (*metav1.FieldsV1, error) {
 func (r *OctoVaultReconciler) upgradeManagedFields(ctx context.Context, obj client.Object, declared *fieldpath.Set) error {
 
 	entries := obj.GetManagedFields()
+	applied := slices.ContainsFunc(entries, isOwnApplyEntry)
 	next := make([]metav1.ManagedFieldsEntry, 0, len(entries)+1)
 	moved := fieldpath.NewSet()
 	for _, e := range entries {
@@ -441,7 +464,7 @@ func (r *OctoVaultReconciler) upgradeManagedFields(ctx context.Context, obj clie
 			}
 
 			take := s.Intersection(declared)
-			if ownUpdateManager(e.Manager) {
+			if ownUpdateEntry(e, applied) {
 
 				take = s
 			}
@@ -470,9 +493,7 @@ func (r *OctoVaultReconciler) upgradeManagedFields(ctx context.Context, obj clie
 		return nil
 	}
 
-	applyIdx := slices.IndexFunc(next, func(e metav1.ManagedFieldsEntry) bool {
-		return e.Manager == FieldOwner && e.Operation == metav1.ManagedFieldsOperationApply && e.Subresource == ""
-	})
+	applyIdx := slices.IndexFunc(next, isOwnApplyEntry)
 	if applyIdx < 0 {
 
 		now := metav1.Now()

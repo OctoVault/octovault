@@ -36,7 +36,7 @@ const (
 	ManagedByValue = "octovault"
 
 	// labelLegacyManagedBy / labelLegacyOwner 이전 버전부터 붙여 온 라벨. 이 라벨로 대상을 고르는 사용자가 있을
-	// 수 있어 계속 붙인다.
+	// 수 있어 계속 붙인다. labelLegacyOwner 는 대상을 놓아줄 때 지운다(releasedOwnerLabels).
 	labelLegacyManagedBy = "reconcile.octovault.it/managed-by"
 	labelLegacyOwner     = "reconcile.octovault.it/owner"
 )

@@ -72,6 +72,17 @@ func TestTargetChanged(t *testing.T) {
 	reverted := base()
 	assert.True(t, targetChanged(handEdit, reverted))
 
+	// 이전 버전의 field manager 이름(manager)은 kubebuilder 로 만든 컨트롤러의 기본 이름이기도 하다. 그 이름으로 값을
+	// 쓴 것도 다른 주체의 쓰기로 본다.
+	otherController := base()
+	otherController.ManagedFields = append(otherController.ManagedFields,
+		entry(legacyFieldManager, metav1.ManagedFieldsOperationUpdate, `{"f:data":{"f:k":{}}}`))
+	assert.True(t, targetChanged(base(), otherController), "a value written by a manager named manager must trigger a reconcile")
+
+	// 그래서 이전 버전이 쓴 대상을 이관하면(upgradeManagedFields 가 그 항목을 Apply 항목으로 옮겨 비운다) 대상마다 한 번
+	// 더 reconcile 한다. 그 reconcile 은 쓸 것이 없다.
+	assert.True(t, targetChanged(otherController, base()), "the upgrade emptying the legacy entry costs one reconcile per target")
+
 	ownWrite := base()
 	ownWrite.ManagedFields[0] = entry(FieldOwner, metav1.ManagedFieldsOperationApply, `{"f:data":{"f:k":{},"f:k2":{}}}`)
 	assert.False(t, targetChanged(base(), ownWrite), "the controller's own writes must not trigger a reconcile")
@@ -87,4 +98,23 @@ func TestTargetChanged(t *testing.T) {
 	// managed-by 를 떼면 라벨로 범위를 좁힌 캐시에서는 삭제 이벤트로도 보이는데, 삭제는 항상 반응한다.
 	assert.True(t, targetEventFilter[*metav1.PartialObjectMetadata]().Delete(event.TypedDeleteEvent[*metav1.PartialObjectMetadata]{Object: base()}),
 		"deletes (including dropping out of the label-scoped cache) always reconcile")
+}
+
+// adopt 는 사용자가 붙여 claimTarget 의 판단을 바꾼다. adopt 를 요청하게 되는 변경에는 바로 반응한다(TargetNotOwned 는
+// poll 주기에만 다시 본다). 요청을 거두는 변경(이어받은 뒤 cleanupTarget 이 지우는 것 포함)에는 반응하지 않는다.
+// retained-from-uid 는 보지 않는다. 컨트롤러만 쓰고(놓아줄 때), 되가져오기는 그 OctoVault 의 spec 변경이 일으킨다.
+func TestTargetChanged_Adopt(t *testing.T) {
+
+	base := func(ann map[string]string) *metav1.PartialObjectMetadata {
+		return &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Annotations: ann}}
+	}
+
+	assert.True(t, targetChanged(base(nil), base(map[string]string{AnnoOVAdopt: AdoptTrue})), "adding adopt: \"true\" wakes the OctoVault that wants the target")
+	assert.True(t, targetChanged(base(map[string]string{AnnoOVAdopt: "false"}), base(map[string]string{AnnoOVAdopt: AdoptTrue})))
+	assert.False(t, targetChanged(base(map[string]string{AnnoOVAdopt: AdoptTrue}), base(nil)), "consuming adopt is the controller's own write")
+	assert.False(t, targetChanged(base(nil), base(map[string]string{AnnoOVAdopt: "false"})), "a value that adopts nothing")
+
+	assert.False(t, targetChanged(base(nil), base(map[string]string{AnnoOVRetainedFromUID: "ov-uid"})),
+		"release writes it while the releasing OctoVault already targets another name")
+	assert.False(t, targetChanged(base(map[string]string{AnnoOVRetainedFromUID: "ov-uid"}), base(nil)), "taking the target back removes it")
 }

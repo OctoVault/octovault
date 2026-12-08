@@ -34,25 +34,53 @@ func repositoryToken(ctx context.Context, reader client.Reader, orepo *octovault
 		return "", fmt.Errorf("failed to get %s: %w", where, err)
 	}
 
-	if apierrors.IsNotFound(err) || sec.Labels[LabelRepo] != LabelRepoTrue {
+	read := readCredentialsSecret(&sec)
+	if apierrors.IsNotFound(err) || !read.labelled {
 
 		return "", permanentFailure(octovaultv1alpha1.ReasonCredentialsNotFound, fmt.Sprintf(
 			"%s not found; it must exist and carry the label %s=%s", where, LabelRepo, LabelRepoTrue))
 	}
 
-	token, err := tokenFromSecret(&sec)
-	if err != nil {
+	if read.reason != "" {
 
-		msg := fmt.Sprintf("%s: %v", where, err)
-		if errors.Is(err, errMissingPassword) {
-
-			msg += legacyAnnotationHint(&sec)
-		}
-
-		return "", permanentFailure(tokenFailureReason(err), msg)
+		return "", permanentFailure(read.reason, fmt.Sprintf("%s: %s", where, read.detail))
 	}
 
-	return token, nil
+	return read.token, nil
+}
+
+// credentialsRead 자격증명 Secret 하나에서 토큰을 읽은 결과. repositoryToken 의 결과는 이것으로만 정해지고, 자격증명
+// Secret watch 는 이것이 바뀐 변경에만 반응한다(credentialsSecretEvents). 둘이 같은 함수(readCredentialsSecret)를
+// 쓰므로, 읽는 필드를 바꿔도 watch 가 보는 필드가 따로 놀지 않는다.
+type credentialsRead struct {
+	// labelled octovault.it/repository=true 라벨이 있다. 없으면 나머지는 읽지 않아 비어 있다.
+	labelled bool
+	token    string
+
+	// reason, detail 토큰을 읽지 못한 이유(condition reason)와 메시지(옮기라는 안내 포함). 읽었으면 "".
+	reason, detail string
+}
+
+// readCredentialsSecret sec 에서 토큰을 읽는다(tokenFromSecret, legacyAnnotationHint).
+func readCredentialsSecret(sec *corev1.Secret) credentialsRead {
+	if sec.Labels[LabelRepo] != LabelRepoTrue {
+
+		return credentialsRead{}
+	}
+
+	token, err := tokenFromSecret(sec)
+	if err != nil {
+
+		detail := err.Error()
+		if errors.Is(err, errMissingPassword) {
+
+			detail += legacyAnnotationHint(sec)
+		}
+
+		return credentialsRead{labelled: true, reason: tokenFailureReason(err), detail: detail}
+	}
+
+	return credentialsRead{labelled: true, token: token}
 }
 
 // credentialReader 자격증명 Secret 을 읽을 곳. 라벨로 범위를 좁힌 캐시가 있으면 그것, 없으면 direct.
