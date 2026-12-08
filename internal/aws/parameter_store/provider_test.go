@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,9 +49,15 @@ func jsonResp(status int, v any, hdr http.Header) *http.Response {
 
 func newProviderWithHTTP(t *testing.T, handler rtFunc, ttl time.Duration) *Provider {
 	t.Helper()
+
+	return newProviderWithCache(t, handler, CacheOptions{TTL: ttl})
+}
+
+func newProviderWithCache(t *testing.T, handler rtFunc, cache CacheOptions) *Provider {
+	t.Helper()
 	cli := &http.Client{Transport: handler}
 	ctx := context.Background()
-	p, err := New(ctx, "us-east-1", CacheOptions{TTL: ttl},
+	p, err := New(ctx, "us-east-1", cache,
 		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider("AKID", "SECRET", "")),
 		config.WithHTTPClient(cli),
 	)
@@ -234,7 +241,8 @@ func TestProvider_Cache_Expires(t *testing.T) {
 		}
 		return jsonResp(404, nil, nil), nil
 	})
-	p := newProviderWithHTTP(t, handler, 200*time.Millisecond)
+	var clock atomic.Int64
+	p := newProviderWithCache(t, handler, CacheOptions{TTL: time.Minute, Now: func() time.Time { return time.Unix(0, clock.Load()) }})
 
 	// 1st
 	_, meta1, err := p.GetParameter(context.Background(), "/ttl", false)
@@ -248,8 +256,8 @@ func TestProvider_Cache_Expires(t *testing.T) {
 	require.EqualValues(t, 1, meta2.Version)
 	require.Equal(t, 1, call)
 
-	// 만료 대기
-	time.Sleep(250 * time.Millisecond)
+	// 만료
+	clock.Add(int64(time.Minute))
 
 	// 캐시 만료 후 재호출 → call 증가 및 버전 변화
 	_, meta3, err := p.GetParameter(context.Background(), "/ttl", false)
@@ -293,4 +301,22 @@ func TestProvider_CacheSizeIsConfigurableAndEvictionsAreCounted(t *testing.T) {
 
 	require.Equal(t, 2, p.cache.Len())
 	require.Equal(t, beforeExternal+2, value(external))
+}
+
+// 돌려준 값을 호출자가 고쳐도 캐시한 값은 그대로여야 한다.
+func TestProvider_ReturnedValueIsACopy(t *testing.T) {
+	handler := rtFunc(func(r *http.Request) (*http.Response, error) {
+		return jsonResp(200, map[string]any{
+			"Parameter": map[string]any{"Name": "/p", "Type": "String", "Value": "v", "Version": 1},
+		}, nil), nil
+	})
+	p := newProviderWithHTTP(t, handler, time.Minute)
+
+	v1, _, err := p.GetParameter(context.Background(), "/p", false)
+	require.NoError(t, err)
+	v1[0] = 'X'
+
+	v2, _, err := p.GetParameter(context.Background(), "/p", false)
+	require.NoError(t, err)
+	require.Equal(t, []byte("v"), v2)
 }
