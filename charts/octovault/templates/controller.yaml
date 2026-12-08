@@ -54,57 +54,9 @@ spec:
             {{- range .Values.controller.extraArgs }}
             - {{ . | quote }}
             {{- end }}
-          {{- /* Integer settings use octovault.intEnvFrom (see _helpers.tpl). A missing key (e.g. helm upgrade
-                 --reuse-values from a release that predates the setting) falls back to the chart default. */}}
+          {{- /* env 는 octovault.env 가 한 번에 만든다(차트 설정 + extraEnv, 이름당 하나). */}}
           env:
-            - name: MAX_WORKERS
-              value: {{ include "octovault.intEnvFrom" (list .Values.controller.env "MAX_WORKERS" 1) }}
-            - name: GIT_CRED_TTL
-              value: {{ .Values.controller.env.GIT_CRED_TTL | quote }}
-            - name: GIT_API_URL
-              value: {{ .Values.controller.env.GIT_API_URL | quote }}
-            - name: GIT_REF
-              value: {{ .Values.controller.env.GIT_REF | quote }}
-            - name: GIT_REVISION_FROM_COMMIT
-              value: {{ .Values.controller.env.GIT_REVISION_FROM_COMMIT | quote }}
-            {{- /* 비어 있으면 렌더링하지 않는다. extraEnv 로 같은 이름을 넣던 기존 설정과 중복되지 않도록. */}}
-            {{- with .Values.controller.env.GIT_SCHEMA_FILE }}
-            - name: GIT_SCHEMA_FILE
-              value: {{ . | quote }}
-            {{- end }}
-            - name: AWS_REGION
-              value: {{ .Values.controller.env.AWS_REGION | quote }}
-            - name: AWS_SM_TTL
-              value: {{ .Values.controller.env.AWS_SM_TTL | quote }}
-            - name: AWS_PS_TTL
-              value: {{ .Values.controller.env.AWS_PS_TTL | quote }}
-            - name: AWS_CACHE_MAX_ENTRIES
-              value: {{ include "octovault.intEnvFrom" (list .Values.controller.env "AWS_CACHE_MAX_ENTRIES" 1024) }}
-            {{- with (include "octovault.ncp" .) | fromYaml }}
-            {{- /* 꺼져 있으면 NCP env 를 하나도 렌더링하지 않는다(컨트롤러 기본값도 꺼짐). */}}
-            - name: NCP_SM_ENABLED
-              value: "true"
-            - name: NCP_SM_TTL
-              value: {{ .ttl | default "1m" | quote }}
-            - name: NCP_CACHE_MAX_ENTRIES
-              value: {{ include "octovault.intEnvFrom" (list . "cacheMaxEntries" 1024) }}
-            {{- if .useServerRole }}
-            - name: NCP_USE_SERVER_ROLE
-              value: "true"
-            {{- end }}
-            {{- with .credentials }}
-            {{- if .existingSecret }}
-            - name: NCLOUD_ACCESS_KEY_ID_FILE
-              value: {{ printf "%s/%s" (.mountPath | default "/var/run/secrets/ncp") (.accessKeyKey | default "accessKey") | quote }}
-            - name: NCLOUD_SECRET_KEY_FILE
-              value: {{ printf "%s/%s" (.mountPath | default "/var/run/secrets/ncp") (.secretKeyKey | default "secretKey") | quote }}
-            {{- end }}
-            {{- end }}
-            {{- end }}
-            {{- range .Values.controller.extraEnv }}
-            - name: {{ .name | quote }}
-              value: {{ .value | quote }}
-            {{- end }}
+            {{- include "octovault.env" . | nindent 12 }}
           ports:
             - name: healthz
               containerPort: {{ (trimPrefix ":" (.Values.controller.probes.healthz | default ":8081") | int) }}

@@ -23,11 +23,11 @@ const (
 )
 
 // render values 를 파일로 써서 helm template 에 넘기고, 출력과 에러를 돌려준다.
-func render(t *testing.T, values map[string]any, args ...string) (string, error) {
+func render(t *testing.T, values map[string]any) (string, error) {
 
 	t.Helper()
 
-	return renderDir(t, chartDir, values, args...)
+	return renderDir(t, chartDir, values)
 }
 
 // renderChart dir 의 차트를 기본 values 로 렌더링하고, 실패하면 테스트를 멈춘다.
@@ -41,7 +41,7 @@ func renderChart(t *testing.T, dir string) string {
 }
 
 // renderDir dir 의 차트를 helm template 으로 렌더링한다.
-func renderDir(t *testing.T, dir string, values map[string]any, args ...string) (string, error) {
+func renderDir(t *testing.T, dir string, values map[string]any) (string, error) {
 
 	t.Helper()
 	helm, err := exec.LookPath("helm")
@@ -62,7 +62,6 @@ func renderDir(t *testing.T, dir string, values map[string]any, args ...string) 
 		require.NoError(t, os.WriteFile(path, b, 0o600))
 		cmdArgs = append(cmdArgs, "--values", path)
 	}
-	cmdArgs = append(cmdArgs, args...)
 
 	out, err := exec.Command(helm, cmdArgs...).CombinedOutput()
 
@@ -70,10 +69,10 @@ func renderDir(t *testing.T, dir string, values map[string]any, args ...string) 
 }
 
 // mustRender 렌더링이 실패하면 테스트를 멈춘다.
-func mustRender(t *testing.T, values map[string]any, args ...string) string {
+func mustRender(t *testing.T, values map[string]any) string {
 
 	t.Helper()
-	out, err := render(t, values, args...)
+	out, err := render(t, values)
 	require.NoError(t, err, out)
 
 	return out
@@ -101,10 +100,10 @@ func document(t *testing.T, out, kind string) []byte {
 
 // deployment 렌더링 결과에서 컨트롤러 Deployment 를 엄격하게 디코딩한다. 모르는 필드나 타입이 맞지 않는 값은
 // API 서버가 거부하므로 여기서도 실패로 본다.
-func deployment(t *testing.T, values map[string]any, args ...string) *appsv1.Deployment {
+func deployment(t *testing.T, values map[string]any) *appsv1.Deployment {
 
 	t.Helper()
-	doc := document(t, mustRender(t, values, args...), "Deployment")
+	doc := document(t, mustRender(t, values), "Deployment")
 
 	var d appsv1.Deployment
 	require.NoError(t, yaml.UnmarshalStrict(doc, &d), string(doc))

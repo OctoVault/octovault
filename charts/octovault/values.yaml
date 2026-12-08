@@ -80,7 +80,6 @@ controller:
     # values.yaml 과 함께 조회할 스키마 파일명. 비우면 요청하지 않는다.
     # 스키마 검증기가 주입되기 전까지는 비워 둘 것. 현재 빌드에는 검증기가 없어 값을 넣어도
     # 무시된다(시작 로그에 안내). 검증기를 붙인 뒤 지정하면 폴링마다 요청이 1개 추가된다.
-    # extraEnv 에 GIT_SCHEMA_FILE 을 함께 넣으면 env 가 중복되므로 둘 중 하나만 쓸 것.
     GIT_SCHEMA_FILE: ""
     # Aws Secret Manager Configuration
     AWS_REGION: ""    # if empty, will use default region from aws sdk by itself (recommended)
@@ -97,7 +96,9 @@ controller:
     ttl: "1m"
     cacheMaxEntries: 1024
     # Pick exactly one credential source (static keys, Pod Identity, or Server Role). Flags must be true or false.
-    # While enabled, do not also set NCP_*/NCLOUD_* in extraEnv or use the volume name ncp-keys: rendering fails.
+    # While enabled, NCP_SM_ENABLED, NCLOUD_* or NCP_USE_SERVER_ROLE in extraEnv (they would turn NCP off or change
+    # the credential source) and the volume name ncp-keys fail rendering. Other NCP_* keys in extraEnv override the
+    # values here.
     credentials:
       # Static keys from an existing Secret, mounted as a volume (not subPath) so a key rotation is picked up
       # without a restart.
@@ -113,7 +114,12 @@ controller:
     # the same as AWS EC2 IMDS.
     useServerRole: false
 
-  extraEnv: []             # [{name: FOO, value: BAR}, ...]
+  # 추가 env. [{name: FOO, value: BAR}, {name: BAZ, valueFrom: {secretKeyRef: {...}}}, ...]
+  # 차트가 만드는 env(위 env, ncp) 뒤에 쓴 순서대로 붙는다. 같은 이름이 있으면 그 자리에서 대신한다
+  # (이름당 한 번만 렌더링, 마지막 값이 이긴다). 예: GIT_REF 를 Secret/ConfigMap 에서 읽게 할 수 있다.
+  # $(VAR) 참조는 참조하는 변수 뒤에 오도록 차트가 순서를 맞춘다(순환 참조는 렌더링 실패).
+  # 항목의 키는 name 과 value 또는 valueFrom 하나만 쓸 수 있다.
+  extraEnv: []
   extraVolumeMounts: []
   extraVolumes: []
 
