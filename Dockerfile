@@ -3,8 +3,8 @@
 # The builder runs on the build host's platform ($BUILDPLATFORM) and cross-compiles for the target
 # (CGO is off), so multi-arch builds do not run the Go toolchain under QEMU emulation.
 #
-# Base images are pinned by digest so a rebuild of the same commit uses the same bytes; Dependabot
-# (docker ecosystem) updates the digest. Keep the golang tag on the toolchain line of go.mod.
+# Base images are pinned by digest so a rebuild of the same commit uses the same bytes.
+# Keep the golang tag on the toolchain line of go.mod.
 FROM --platform=$BUILDPLATFORM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS builder
 ARG TARGETOS
 ARG TARGETARCH
