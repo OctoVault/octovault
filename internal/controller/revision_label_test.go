@@ -120,7 +120,7 @@ func TestOctoVault_CommitLookupFailure_UnchangedContent_KeepsRevision(t *testing
 
 	res, err := rec.Reconcile(ctx, req)
 	require.NoError(t, err)
-	assert.Equal(t, DefaultPollInterval, res.RequeueAfter)
+	assertRequeueAfter(t, DefaultPollInterval, res.RequeueAfter)
 
 	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: target, Namespace: req.Namespace}, &cm))
 	assert.Equal(t, "commit-sha", cm.Labels[LabelRevision], "blob SHA 로 바뀌면 안 된다")

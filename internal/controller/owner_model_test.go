@@ -305,7 +305,7 @@ func TestOctoVault_FieldOwnedByAnotherManager_IsTakenOverWithoutConflict(t *test
 	require.NoError(t, cl.Update(ctx, &cm, client.FieldOwner("kubectl-edit")))
 
 	res, updated := reconcileOwnership(t, rec, cl, ov)
-	assert.Equal(t, DefaultPollInterval, res.RequeueAfter)
+	assertRequeueAfter(t, DefaultPollInterval, res.RequeueAfter)
 	assert.Equal(t, octovaultv1alpha1.OVPhaseSynced, updated.Status.Phase)
 
 	require.NoError(t, cl.Get(ctx, key, &cm))

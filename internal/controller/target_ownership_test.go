@@ -97,7 +97,7 @@ func TestOctoVault_ExistingUnownedConfigMap_IsNotOverwritten(t *testing.T) {
 
 	assert.Equal(t, octovaultv1alpha1.OVPhaseFailed, updated.Status.Phase)
 	assert.Equal(t, "TargetNotOwned", updated.Status.Conditions[0].Reason)
-	assert.Equal(t, DefaultPollInterval, res.RequeueAfter, "must back off to poll interval, not hot-loop")
+	assertRequeueAfter(t, DefaultPollInterval, res.RequeueAfter, "must back off to poll interval, not hot-loop")
 
 	var cm corev1.ConfigMap
 	require.NoError(t, cl.Get(context.Background(), client.ObjectKey{Name: ownershipTarget, Namespace: ownershipNS}, &cm))

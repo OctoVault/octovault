@@ -135,7 +135,7 @@ func TestSettle(t *testing.T) {
 		recorded = nil
 		res, err := settle(context.Background(), ctrl.Result{}, permanentFailure("FetchFailed", "boom"), poll, recordFailure)
 		require.NoError(t, err, "returning the error would make controller-runtime drop the poll requeue")
-		assert.Equal(t, poll, res.RequeueAfter)
+		assertRequeueAfter(t, poll, res.RequeueAfter)
 		assert.Equal(t, []string{"FetchFailed: boom"}, recorded)
 	})
 
@@ -144,7 +144,7 @@ func TestSettle(t *testing.T) {
 		f := &syncFailure{reason: "RateLimited", msg: "wait", retryAfter: time.Minute}
 		res, err := settle(context.Background(), ctrl.Result{}, reconcile.TerminalError(f), poll, recordFailure)
 		require.NoError(t, err)
-		assert.Equal(t, time.Minute, res.RequeueAfter)
+		assertRequeueAfter(t, time.Minute, res.RequeueAfter)
 		assert.Equal(t, []string{"RateLimited: wait"}, recorded)
 	})
 
@@ -167,7 +167,7 @@ func TestSettle(t *testing.T) {
 		recorded = nil
 		res, err := settle(context.Background(), ctrl.Result{RequeueAfter: poll}, nil, poll, recordFailure)
 		require.NoError(t, err)
-		assert.Equal(t, poll, res.RequeueAfter)
+		assertRequeueAfter(t, poll, res.RequeueAfter)
 		assert.Empty(t, recorded)
 	})
 }
@@ -257,4 +257,28 @@ func TestPatchStatus_UsesOptimisticLock(t *testing.T) {
 	stale.Status.Phase = "Failed"
 	err := patchStatus(ctx, cl, before, &stale)
 	require.True(t, apierrors.IsConflict(err), "got %v", err)
+}
+
+// 다음 reconcile 까지의 시간은 객체마다 조금씩 어긋나야 한다. 모두 같은 주기로 돌면 같은 PAT 를 쓰는 OctoVault 들이
+// 매 주기 같은 순간에 GitHub 를 부른다. 리셋 시각보다 일찍 부르지 않도록 jitter 는 더하기만 한다.
+func TestSettle_JittersRequeue(t *testing.T) {
+
+	seen := map[time.Duration]bool{}
+	for range 50 {
+
+		res, err := settle(context.Background(), ctrl.Result{RequeueAfter: DefaultPollInterval}, nil, DefaultPollInterval, func(string, string) {})
+		require.NoError(t, err)
+		assertRequeueAfter(t, DefaultPollInterval, res.RequeueAfter)
+		seen[res.RequeueAfter] = true
+
+		limited := reconcile.TerminalError(&syncFailure{reason: "RateLimited", msg: "m", retryAfter: time.Minute})
+		res, err = settle(context.Background(), ctrl.Result{}, limited, DefaultPollInterval, func(string, string) {})
+		require.NoError(t, err)
+		assertRequeueAfter(t, time.Minute, res.RequeueAfter, "never earlier than the rate limit reset")
+	}
+
+	assert.Greater(t, len(seen), 1, "requeues must not all land on the same instant")
+
+	res, _ := settle(context.Background(), ctrl.Result{}, nil, DefaultPollInterval, func(string, string) {})
+	assert.Zero(t, res.RequeueAfter, "no requeue stays no requeue")
 }

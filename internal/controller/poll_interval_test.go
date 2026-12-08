@@ -56,7 +56,7 @@ func TestOctoVault_UnparsablePollInterval_IsLoggedOnce(t *testing.T) {
 	for range 3 {
 		res, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		require.NoError(t, err)
-		assert.Equal(t, DefaultPollInterval, res.RequeueAfter)
+		assertRequeueAfter(t, DefaultPollInterval, res.RequeueAfter)
 	}
 
 	assert.Len(t, lines, 1)

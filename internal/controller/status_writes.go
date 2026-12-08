@@ -16,6 +16,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/octovault/octovault/internal/apierr"
+	"k8s.io/apimachinery/pkg/util/wait"
 )
 
 // ErrorRetryBaseInterval reconcile 이 에러를 돌려줬을 때 처음 다시 시도하기까지의 시간.
@@ -146,6 +147,10 @@ func settle(ctx context.Context, res ctrl.Result, err error, poll time.Duration,
 	}
 
 	if !errors.Is(err, reconcile.TerminalError(nil)) {
+		if err == nil {
+
+			res.RequeueAfter = jittered(res.RequeueAfter)
+		}
 
 		return res, err
 	}
@@ -156,9 +161,29 @@ func settle(ctx context.Context, res ctrl.Result, err error, poll time.Duration,
 		retryAfter = f.retryAfter
 	}
 
+	retryAfter = jittered(retryAfter)
+
 	logf.FromContext(ctx).Error(err, "sync failed; retrying later", "retryAfter", retryAfter)
 
 	return ctrl.Result{RequeueAfter: retryAfter}, nil
+}
+
+// PollJitterFactor 다음 reconcile 까지의 시간에 더하는 무작위 비율의 상한(0~10%).
+//
+// 재시작이나 리더 교체 직후에는 모든 객체를 몇 초 안에 한꺼번에 reconcile 한다. 그 뒤로 정확히 같은 주기로
+// 다시 보면 같은 PAT 를 쓰는 OctoVault 들이 매 주기 같은 순간에 GitHub 와 외부 소스를 부르고, 그 버스트가
+// GitHub 의 secondary rate limit 을 부른다. 주기마다 조금씩 어긋나게 해 호출을 퍼뜨린다(Flux 의 interval jitter 와
+// 같은 방법). 더하기만 하므로 rate limit 리셋 시각보다 일찍 다시 부르지 않는다.
+const PollJitterFactor = 0.1
+
+// jittered d 에 0 이상 PollJitterFactor*d 미만의 무작위 시간을 더한다. 0 이하는 그대로 둔다(다시 보지 않음).
+func jittered(d time.Duration) time.Duration {
+	if d <= 0 {
+
+		return d
+	}
+
+	return wait.Jitter(d, PollJitterFactor)
 }
 
 // patchStatus status 서브리소스에 before 와의 차이만 merge patch 로 쓴다. resourceVersion 을 함께 보내
