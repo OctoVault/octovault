@@ -15,6 +15,7 @@ import (
 	"time"
 
 	sdkcred "github.com/NaverCloudPlatform/ncloud-sdk-go-v2/ncloud/credentials"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/octovault/octovault/internal/ncp/signer"
@@ -480,4 +481,57 @@ func TestRefreshTime_Bounds(t *testing.T) {
 
 	// 남은 시간이 갱신 구간보다 짧으면 RetryInterval 뒤로 잡는다.
 	require.Equal(t, now.Add(RetryInterval), refreshTime(now.Add(3*time.Minute), now))
+}
+
+// 쓸 키가 없을 때 실패는 backoff 동안 같은 에러로 돌려주고, 엔드포인트를 다시 부르지 않는다.
+// 간격은 FailureBackoffMin 부터 두 배씩 늘고, 성공하면 처음으로 돌아간다.
+func TestExpiringKeys_FailuresBackOffWithoutAKey(t *testing.T) {
+
+	clk := &clock{t: time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)}
+	boom := errors.New("metadata unavailable")
+	fp := &fakeProvider{
+		errs:   []error{boom, boom, boom},
+		values: []sdkcred.Value{{AccessKey: "A", SecretKey: "S", Expiration: clk.now().Add(time.Hour)}},
+	}
+	c := newExpiring(fp, clk)
+	key := func() error {
+
+		_, err := c.Key(context.Background())
+		return err
+	}
+
+	require.ErrorIs(t, key(), boom)
+	for range 5 {
+		require.ErrorIs(t, key(), boom)
+	}
+	require.Equal(t, 1, fp.callCount(), "failures are not retried before the backoff ends")
+
+	clk.add(FailureBackoffMin)
+	require.ErrorIs(t, key(), boom)
+	require.Equal(t, 2, fp.callCount())
+
+	clk.add(FailureBackoffMin) // 두 번째 실패 뒤에는 두 배를 기다린다.
+	require.ErrorIs(t, key(), boom)
+	require.Equal(t, 2, fp.callCount())
+
+	clk.add(FailureBackoffMin)
+	require.ErrorIs(t, key(), boom)
+	require.Equal(t, 3, fp.callCount())
+
+	clk.add(4 * FailureBackoffMin)
+	require.NoError(t, key())
+	require.Equal(t, 4, fp.callCount())
+	c.mu.Lock()
+	assert.Zero(t, c.failures)
+	assert.NoError(t, c.lastErr)
+	c.mu.Unlock()
+}
+
+func TestFailureBackoff(t *testing.T) {
+
+	assert.Equal(t, FailureBackoffMin, failureBackoff(1))
+	assert.Equal(t, 2*FailureBackoffMin, failureBackoff(2))
+	assert.Equal(t, 8*FailureBackoffMin, failureBackoff(4))
+	assert.Equal(t, RetryInterval, failureBackoff(5))
+	assert.Equal(t, RetryInterval, failureBackoff(1000))
 }
