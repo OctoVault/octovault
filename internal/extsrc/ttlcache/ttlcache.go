@@ -7,6 +7,7 @@ package ttlcache
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -35,6 +36,16 @@ type Cache[V any] struct {
 	group       singleflight.Group
 	now         func() time.Time
 	onEvict     func(n int)
+
+	// flights 진행 중인 load. Delete 가 진행 중인 load 를 무효로 표시할 수 있게 key 마다 하나를 둔다.
+	// load 가 끝나면 지우므로 동시에 도는 load 수만큼만 남는다.
+	mu      sync.Mutex
+	flights map[string]*flight
+}
+
+// flight 진행 중인 load 하나. stale 이면 Delete 이후에 끝난 것이므로 결과를 저장하지 않는다.
+type flight struct {
+	stale bool
 }
 
 // Option Cache 생성 옵션.
@@ -81,6 +92,7 @@ func New[V any](ttl time.Duration, opts ...Option[V]) *Cache[V] {
 		ttl:         ttl,
 		loadTimeout: DefaultLoadTimeout,
 		now:         time.Now,
+		flights:     map[string]*flight{},
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -127,13 +139,16 @@ func (c *Cache[V]) Get(ctx context.Context, key string, load func(context.Contex
 			return cached, nil
 		}
 
+		f := c.begin(key)
+		defer c.end(key, f)
+
 		lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.loadTimeout)
 		defer cancel()
 
 		loaded, err := load(lctx)
 		if err == nil {
 
-			c.store(key, loaded)
+			c.storeUnlessStale(key, f, loaded)
 		}
 
 		return loaded, err
@@ -171,8 +186,57 @@ func (c *Cache[V]) store(key string, v V) {
 }
 
 // Delete key 의 항목을 지운다. 캐시한 값이 틀렸다는 것을 알았을 때(예: 가리키던 대상이 사라짐) 쓴다.
+//
+// 진행 중인 load 도 무효로 만든다. 그 load 는 Delete 전에 시작했으므로 같은 틀린 값을 읽었을 수 있다.
+// 그 결과는 저장하지 않고(이미 기다리던 호출자에게만 돌아간다), Delete 뒤의 Get 은 그 load 에 합류하지
+// 않고 새로 읽는다(singleflight.Forget).
 func (c *Cache[V]) Delete(key string) {
+
+	c.mu.Lock()
+	if f, ok := c.flights[key]; ok {
+
+		f.stale = true
+		delete(c.flights, key)
+	}
+	c.group.Forget(key)
 	c.entries.DropIf(key, func(entry[V]) bool { return true })
+	c.mu.Unlock()
+}
+
+// begin key 의 load 를 진행 중으로 등록한다.
+func (c *Cache[V]) begin(key string) *flight {
+
+	f := &flight{}
+	c.mu.Lock()
+	c.flights[key] = f
+	c.mu.Unlock()
+
+	return f
+}
+
+// end load 가 끝났다. Delete 뒤에 같은 key 의 새 load 가 등록됐으면 그것은 남긴다.
+func (c *Cache[V]) end(key string, f *flight) {
+
+	c.mu.Lock()
+	if c.flights[key] == f {
+
+		delete(c.flights, key)
+	}
+	c.mu.Unlock()
+}
+
+// storeUnlessStale load 가 끝날 때까지 Delete 되지 않았으면 저장한다. 확인과 저장을 Delete 와 같은 잠금
+// 안에서 해, 확인한 직후 Delete 가 끼어들어 지운 뒤 틀린 값이 저장되는 일이 없게 한다.
+func (c *Cache[V]) storeUnlessStale(key string, f *flight, v V) {
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if f.stale {
+
+		return
+	}
+
+	c.store(key, v)
 }
 
 // Len 현재 항목 수.
