@@ -493,10 +493,34 @@ func responseError(resp *http.Response) error {
 
 	case redirect.IsRedirect(code):
 		// Location 은 담지 않는다. 다른 호스트의 주소가 status 메시지에 남지 않게 한다.
+		if httpsUpgrade(resp) {
+
+			// http 로 설정한 API 가 같은 호스트의 https 로 보낸다. 설정을 고치면 풀리므로 무엇을 고칠지 알려 준다.
+			return &AccessDeniedError{StatusCode: code, Message: fmt.Sprintf(
+				"%d redirect not followed: the GitHub API redirects to https on the same host; set GIT_API_URL to https", code)}
+		}
+
 		return &AccessDeniedError{StatusCode: code,
 			Message: fmt.Sprintf("%d redirect not followed: only redirects within the GitHub API origin are followed", code)}
 
 	default:
 		return &AccessDeniedError{StatusCode: code, Message: fmt.Sprintf("%d unexpected: GitHub rejected the request", code)}
 	}
+}
+
+// httpsUpgrade resp 가 http 요청을 같은 호스트의 https 로 보내는 리다이렉트인지.
+func httpsUpgrade(resp *http.Response) bool {
+
+	if resp.Request == nil || resp.Request.URL == nil || resp.Request.URL.Scheme != "http" {
+
+		return false
+	}
+
+	loc, err := resp.Location()
+	if err != nil {
+
+		return false
+	}
+
+	return loc.Scheme == "https" && strings.EqualFold(loc.Hostname(), resp.Request.URL.Hostname())
 }

@@ -262,7 +262,7 @@
               "description": "Removed: the controller no longer reads it. Accepted and not rendered, so helm upgrade --reuse-values from an older release still renders."
             }
           },
-          "additionalProperties": false
+          "$comment": "No additionalProperties: false. The template rejects unknown keys and names where each one goes (controller.tenancy, controller.ncp or controller.extraEnv); the schema would reject them first with a message that does not."
         },
         "ncp": {
           "type": "object",

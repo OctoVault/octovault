@@ -273,6 +273,34 @@ func TestAPIClient_DoesNotFollowRedirectToAnotherOrigin(t *testing.T) {
 	}
 }
 
+// http 로 설정한 API 가 같은 호스트의 https 로 보내면 따라가지 않되, 무엇을 고칠지(GIT_API_URL) 알려 준다.
+func TestAPIClient_HTTPSUpgradeNamesTheFix(t *testing.T) {
+
+	stub := &stubRT{t: t}
+	stub.handler = func(r *http.Request) (*http.Response, error) {
+		if r.URL.Scheme == "http" {
+
+			resp := jsonResp(http.StatusMovedPermanently, nil)
+			resp.Header.Set("Location", "https://ghe.corp"+r.URL.RequestURI())
+			resp.Request = r // http.Transport 처럼 응답에 요청을 단다(Location 을 그 URL 기준으로 푼다).
+
+			return resp, nil
+		}
+
+		return jsonResp(http.StatusOK, []any{}), nil
+	}
+
+	c := NewAccessChecker(AccessOptions{BaseURL: "http://ghe.corp/api/v3", HTTPClient: &http.Client{Transport: stub}})
+
+	err := checkErr(c.CheckAccess(context.Background(), "github.com/acme", "secret-token"))
+	require.True(t, IsAccessDenied(err), "got %v", err)
+	require.Contains(t, err.Error(), "set GIT_API_URL to https")
+	for _, r := range stub.requests {
+
+		require.Equal(t, "http", r.URL.Scheme, "followed the redirect")
+	}
+}
+
 // 다른 origin 의 응답 본문은 values 로 쓰이지 않는다. https 에서 http 로 내려간 뒤 경로 위의 공격자가 돌려준
 // 내용이 ConfigMap/Secret 에 들어가는 경우다.
 func TestFetcher_IgnoresBodyBehindCrossOriginRedirect(t *testing.T) {

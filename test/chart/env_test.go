@@ -310,6 +310,20 @@ func TestEnv_IntegerSettings(t *testing.T) {
 		"controller.env.MAX_WORKERS", "non-integer value 1.5")
 }
 
+// assertTemplateRejected 스키마 검증을 켜고(Helm 기본) 끄고 모두, 템플릿의 메시지로 거절되는지 본다. 스키마가
+// 먼저 거절하면 사용자는 넣을 곳을 알려 주는 메시지를 보지 못한다.
+func assertTemplateRejected(t *testing.T, values map[string]any, msg string) {
+
+	t.Helper()
+	for name, r := range map[string]func(*testing.T, map[string]any) (string, error){
+		"schema": render, "no schema": renderNoSchema,
+	} {
+		out, err := r(t, values)
+		require.Error(t, err, "%s: accepted %v: %s", name, values, out)
+		assert.Contains(t, out, msg, name)
+	}
+}
+
 // controller.env 는 차트가 아는 키만 받는다. 다른 키는 조용히 버리지도, 그대로 렌더링하지도 않고 넣을 곳을
 // 알려 주며 실패한다. 버리면 켰다고 믿은 설정(REQUIRE_ALLOWED_NAMESPACES)이 꺼진 채 배포되고, 그대로 렌더링하면
 // extraEnv 에 붙은 검사를 비켜 가는 두 번째 길이 된다.
@@ -326,7 +340,7 @@ func TestEnv_RejectsUnknownKeys(t *testing.T) {
 	for name, owner := range owners {
 		t.Run(name, func(t *testing.T) {
 
-			assertRejected(t, ctrlEnv(name, "x"), "controller.env",
+			assertTemplateRejected(t, ctrlEnv(name, "x"),
 				fmt.Sprintf("controller.env has the unknown key %q; set it through %s", name, owner))
 		})
 	}
@@ -339,13 +353,13 @@ func TestEnv_NCPCredentialSourceCannotComeFromEnv(t *testing.T) {
 	for _, name := range []string{"NCLOUD_ACCESS_KEY_ID", "NCLOUD_SECRET_KEY", "NCP_USE_SERVER_ROLE", "NCP_SM_ENABLED"} {
 		t.Run(name, func(t *testing.T) {
 
-			assertRejected(t, map[string]any{
+			assertTemplateRejected(t, map[string]any{
 				"serviceAccount": map[string]any{"name": "ov"},
 				"controller": map[string]any{
 					"ncp": map[string]any{"enabled": true, "podIdentity": true},
 					"env": map[string]any{name: "x"},
 				},
-			}, "controller.env", fmt.Sprintf("controller.env has the unknown key %q", name))
+			}, fmt.Sprintf("controller.env has the unknown key %q", name))
 		})
 	}
 }
