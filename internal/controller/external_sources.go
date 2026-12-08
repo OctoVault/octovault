@@ -93,7 +93,8 @@ func resolveConfigMapItem(key string, it valuesItem) (string, *syncFailure) {
 
 // resolveSecretItem Secret 항목 하나의 값을 정한다. Text 는 values.yaml 의 값을 그대로 쓰고, 외부 소스
 // 타입은 resolveExternalItem 으로 가져온다. 외부 소스가 아니면 ref 는 nil 이다.
-func (r *OctoVaultReconciler) resolveSecretItem(ctx context.Context, key string, it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *syncFailure) {
+func (r *OctoVaultReconciler) resolveSecretItem(ctx context.Context, key string,
+	it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *syncFailure) {
 
 	if isTextType(it.Type) {
 		if f := unsupportedField(key, it, textField); f != nil {
@@ -108,7 +109,8 @@ func (r *OctoVaultReconciler) resolveSecretItem(ctx context.Context, key string,
 }
 
 // resolveExternalItem 외부 소스 항목을 컨트롤러의 Registry 로 푼다(resolveExternal).
-func (r *OctoVaultReconciler) resolveExternalItem(ctx context.Context, key string, it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *syncFailure) {
+func (r *OctoVaultReconciler) resolveExternalItem(ctx context.Context, key string,
+	it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *syncFailure) {
 
 	return resolveExternal(ctx, r.externalSources(), key, it)
 }
@@ -118,12 +120,14 @@ func (r *OctoVaultReconciler) resolveExternalItem(ctx context.Context, key strin
 // → status.externalRefs 항목. 입력 검사는 모두 middleware 와 조회보다 먼저 한다. 그래서 정책은 정규화한 값을
 // 보고, 잘못된 입력은 정책 거부나 조회 실패가 아니라 InvalidData 로 알린다.
 // provider 마다 다른 것(reason, 메시지, stage/jsonKey 규칙, 조회)은 extsrc.Spec 과 extsrc.Source 에만 있다.
-func resolveExternal(ctx context.Context, sources *extsrc.Registry, key string, it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *syncFailure) {
+func resolveExternal(ctx context.Context, sources *extsrc.Registry, key string,
+	it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *syncFailure) {
 
 	spec, src, ok := sources.Lookup(it.Type)
 	if !ok {
 
-		return nil, nil, &syncFailure{reason: octovaultv1alpha1.ReasonUnsupportedDataType, msg: fmt.Sprintf("unsupported data.type %q for key %q", it.Type, key)}
+		return nil, nil, &syncFailure{reason: octovaultv1alpha1.ReasonUnsupportedDataType,
+			msg: fmt.Sprintf("unsupported data.type %q for key %q", it.Type, key)}
 	}
 	accepts := func(field string) bool { return field == fieldName || spec.Accepts(extsrc.Field(field)) }
 	if f := unsupportedField(key, it, accepts); f != nil {
@@ -166,7 +170,8 @@ func resolveExternal(ctx context.Context, sources *extsrc.Registry, key string, 
 	}
 	if err != nil {
 
-		return nil, nil, externalFailure(spec.Reasons.FetchFailed, fmt.Sprintf("failed to fetch from %s %q: %v", spec.FetchSubject, name, err), err)
+		return nil, nil, externalFailure(spec.Reasons.FetchFailed,
+			fmt.Sprintf("failed to fetch from %s %q: %v", spec.FetchSubject, name, err), err)
 	}
 
 	val := v.Data
@@ -174,7 +179,8 @@ func resolveExternal(ctx context.Context, sources *extsrc.Registry, key string, 
 
 		if val, err = jsonkey.Extract(val, jk); err != nil {
 
-			return nil, nil, &syncFailure{reason: spec.Reasons.JSONKeyFailed, msg: fmt.Sprintf("%s %q jsonKey=%q: %v", spec.JSONKeySubject, name, jk, err)}
+			return nil, nil, &syncFailure{reason: spec.Reasons.JSONKeyFailed,
+				msg: fmt.Sprintf("%s %q jsonKey=%q: %v", spec.JSONKeySubject, name, jk, err)}
 		}
 	}
 
@@ -208,7 +214,11 @@ var (
 	awsSecretsManagerSpec = extsrc.Spec{
 		Provider: extsrc.ProviderAwsSecretsManager,
 		Types:    []string{"AwsSecretManager"},
-		Reasons:  extsrc.Reasons{NotConfigured: octovaultv1alpha1.ReasonAwsNotConfigured, FetchFailed: octovaultv1alpha1.ReasonAwsSecretFetchFailed, JSONKeyFailed: octovaultv1alpha1.ReasonAWSSecretJSONKeyError},
+		Reasons: extsrc.Reasons{
+			NotConfigured: octovaultv1alpha1.ReasonAwsNotConfigured,
+			FetchFailed:   octovaultv1alpha1.ReasonAwsSecretFetchFailed,
+			JSONKeyFailed: octovaultv1alpha1.ReasonAWSSecretJSONKeyError,
+		},
 		NotConfiguredMessage: func(string) string {
 			return "AwsSecretManager type requires controller to be configured with AWS provider"
 		},
@@ -223,7 +233,11 @@ var (
 	awsParameterStoreSpec = extsrc.Spec{
 		Provider: extsrc.ProviderAwsParameterStore,
 		Types:    []string{"AwsParameterStore", "ParameterStore", "SSM"},
-		Reasons:  extsrc.Reasons{NotConfigured: octovaultv1alpha1.ReasonExternalSourceUnavailable, FetchFailed: octovaultv1alpha1.ReasonExternalSourceFetchFailed, JSONKeyFailed: octovaultv1alpha1.ReasonExternalJSONExtractFailed},
+		Reasons: extsrc.Reasons{
+			NotConfigured: octovaultv1alpha1.ReasonExternalSourceUnavailable,
+			FetchFailed:   octovaultv1alpha1.ReasonExternalSourceFetchFailed,
+			JSONKeyFailed: octovaultv1alpha1.ReasonExternalJSONExtractFailed,
+		},
 		NotConfiguredMessage: func(key string) string {
 			return fmt.Sprintf("AwsParameterStore provider unavailable for %q", key)
 		},
@@ -240,9 +254,14 @@ var (
 		Types:          []string{"NcpSecretManager"},
 		Fields:         []extsrc.Field{extsrc.FieldJSONKey, extsrc.FieldStage},
 		NormalizeStage: ncpsm.NormalizeStage,
-		Reasons:        extsrc.Reasons{NotConfigured: octovaultv1alpha1.ReasonNcpNotConfigured, FetchFailed: octovaultv1alpha1.ReasonNcpSecretFetchFailed, JSONKeyFailed: octovaultv1alpha1.ReasonNcpSecretJSONKeyError},
+		Reasons: extsrc.Reasons{
+			NotConfigured: octovaultv1alpha1.ReasonNcpNotConfigured,
+			FetchFailed:   octovaultv1alpha1.ReasonNcpSecretFetchFailed,
+			JSONKeyFailed: octovaultv1alpha1.ReasonNcpSecretJSONKeyError,
+		},
 		NotConfiguredMessage: func(string) string {
-			return "NcpSecretManager type requires the controller to be configured with NCP Secret Manager (NCP_SM_ENABLED=true and credentials)"
+			return "NcpSecretManager type requires the controller to be configured with NCP Secret Manager " +
+				"(NCP_SM_ENABLED=true and credentials)"
 		},
 		MissingNameMessage: func(key string) string {
 			return fmt.Sprintf("Secret data item %q missing 'name' (secret name or id) for NcpSecretManager", key)

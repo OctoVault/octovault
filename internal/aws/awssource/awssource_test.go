@@ -102,14 +102,16 @@ func TestSource_CountsRequestsBehindTheCache(t *testing.T) {
 	value := func(result string) float64 {
 
 		var m dto.Metric
-		require.NoError(t, ovmetrics.ExternalRequestsTotal.WithLabelValues(extsrc.ProviderAwsSecretsManager, ovmetrics.OperationGet, result).Write(&m))
+		require.NoError(t, ovmetrics.ExternalRequestsTotal.WithLabelValues(extsrc.ProviderAwsSecretsManager,
+			ovmetrics.OperationGet, result).Write(&m))
 
 		return m.GetCounter().GetValue()
 	}
 	samples := func() uint64 {
 
 		var m dto.Metric
-		h := ovmetrics.ExternalRequestDuration.WithLabelValues(extsrc.ProviderAwsSecretsManager, ovmetrics.OperationGet).(prometheus.Metric)
+		h := ovmetrics.ExternalRequestDuration.WithLabelValues(extsrc.ProviderAwsSecretsManager,
+			ovmetrics.OperationGet).(prometheus.Metric)
 		require.NoError(t, h.Write(&m))
 
 		return m.GetHistogram().GetSampleCount()
@@ -122,7 +124,8 @@ func TestSource_CountsRequestsBehindTheCache(t *testing.T) {
 		_, err := s.Fetch(context.Background(), extsrc.Ref{Name: "n"})
 		require.NoError(t, err)
 	}
-	throttled := New(ttlcache.Config{TTL: time.Minute}, testAPI(&calls, &smithy.GenericAPIError{Code: "ThrottlingException"}, plainValue))
+	throttled := New(ttlcache.Config{TTL: time.Minute},
+		testAPI(&calls, &smithy.GenericAPIError{Code: "ThrottlingException"}, plainValue))
 	_, err := throttled.Fetch(context.Background(), extsrc.Ref{Name: "n"})
 	require.Error(t, err)
 

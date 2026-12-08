@@ -88,7 +88,8 @@ func TestExtract_TopLevelKeyFirst(t *testing.T) {
 	cases := []struct {
 		name, value, key, want string
 	}{
-		{"flat key containing a dot wins over the path", `{"db.password":"flat","db":{"password":"nested"}}`, "db.password", "flat"},
+		{"flat key containing a dot wins over the path", `{"db.password":"flat","db":{"password":"nested"}}`,
+			"db.password", "flat"},
 		{"dot path fallback", `{"db":{"password":"nested"}}`, "db.password", "nested"},
 		{"flat key with dash", `{"test-key":"test-value"}`, "test-key", "test-value"},
 		{"non-string value is JSON", `{"n.x":{"a":1}}`, "n.x", `{"a":1}`},

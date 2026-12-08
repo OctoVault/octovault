@@ -113,7 +113,8 @@ func (f *fakeNCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	want := key.Signature(r.Method, r.URL.RequestURI(), r.Header.Get(signer.HeaderTimestamp))
 	if r.Header.Get(signer.HeaderAccessKey) != testAK || r.Header.Get(signer.HeaderSignature) != want {
 
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": map[string]any{"errorCode": "200", "message": "Authentication Failed"}})
+		writeJSON(w, http.StatusUnauthorized,
+			map[string]any{"error": map[string]any{"errorCode": "200", "message": "Authentication Failed"}})
 		return
 	}
 
@@ -154,7 +155,8 @@ func (f *fakeNCP) serveSecret(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"code": "SUCCESS", "data": detail})
 	default:
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": map[string]any{"errorCode": "300", "message": "Not Found Exception"}})
+		writeJSON(w, http.StatusNotFound,
+			map[string]any{"error": map[string]any{"errorCode": "300", "message": "Not Found Exception"}})
 	}
 }
 
@@ -176,7 +178,8 @@ func (f *fakeNCP) serveList(w http.ResponseWriter, r *http.Request) {
 	total := (len(f.list) + perPage - 1) / perPage
 	start := min((page-1)*perPage, len(f.list))
 	end := min(start+perPage, len(f.list))
-	data := map[string]any{"totalPageNo": total, "currentPageNo": page, "totalCount": len(f.list), "secretList": f.list[start:end]}
+	data := map[string]any{"totalPageNo": total, "currentPageNo": page, "totalCount": len(f.list),
+		"secretList": f.list[start:end]}
 	if f.omitTotals {
 
 		delete(data, "totalPageNo")
@@ -213,7 +216,8 @@ func newTestProvider(t *testing.T, f *fakeNCP, opts ...Option) *Provider {
 	t.Cleanup(srv.Close)
 
 	base := []Option{WithHTTPClient(srv.Client())}
-	p, err := New(srv.URL+"/secretmanager", staticKeys{key: signer.Key{AccessKey: testAK, SecretKey: testSK}}, append(base, opts...)...)
+	p, err := New(srv.URL+"/secretmanager", staticKeys{key: signer.Key{AccessKey: testAK, SecretKey: testSK}},
+		append(base, opts...)...)
 	require.NoError(t, err)
 
 	return p
@@ -269,8 +273,10 @@ func TestFetch_VersionFromDetail(t *testing.T) {
 		want    string
 		wantErr string
 	}{
-		{name: "updateDate", detail: map[string]any{"updateDate": 1753159021411, "registerDate": 1753065580243}, want: "2025-07-22T04:37:01.411Z"},
-		{name: "registerDate when never updated", detail: map[string]any{"registerDate": 1753065580243}, want: "2025-07-21T02:39:40.243Z"},
+		{name: "updateDate", detail: map[string]any{"updateDate": 1753159021411, "registerDate": 1753065580243},
+			want: "2025-07-22T04:37:01.411Z"},
+		{name: "registerDate when never updated", detail: map[string]any{"registerDate": 1753065580243},
+			want: "2025-07-21T02:39:40.243Z"},
 		{name: "neither", detail: map[string]any{"secretId": "x"}, wantErr: "neither updateDate nor registerDate"},
 	}
 	for _, tc := range cases {
@@ -347,7 +353,8 @@ func TestFetch_RejectsUnsafeIDsWithoutCalling(t *testing.T) {
 	f := &fakeNCP{chain: map[string]any{"active": "v"}}
 	p := newTestProvider(t, f)
 
-	for _, id := range []string{"", "ab", "1abc", "prod-db-password", "../x", "a/b", "a?b", "a%2Fb", "abc/def/ghij/klmn", strings.Repeat("a", 129)} {
+	for _, id := range []string{"", "ab", "1abc", "prod-db-password", "../x", "a/b", "a?b", "a%2Fb",
+		"abc/def/ghij/klmn", strings.Repeat("a", 129)} {
 		_, err := p.Fetch(context.Background(), extsrc.Ref{Name: id})
 		require.ErrorContains(t, err, "neither a secret name nor a secret id", id)
 	}
@@ -492,7 +499,8 @@ func TestCacheEvictionsAreCounted(t *testing.T) {
 	}
 	before := value()
 
-	for _, id := range []string{testSecretID[:20] + "a1", testSecretID[:20] + "b2", testSecretID[:20] + "c3", testSecretID[:20] + "d4"} {
+	for _, id := range []string{testSecretID[:20] + "a1", testSecretID[:20] + "b2", testSecretID[:20] + "c3",
+		testSecretID[:20] + "d4"} {
 		_, err := p.Fetch(context.Background(), extsrc.Ref{Name: id})
 		require.NoError(t, err)
 	}
@@ -504,7 +512,8 @@ func TestCacheEvictionsAreCounted(t *testing.T) {
 func TestNew_RejectsUnsafeEndpoints(t *testing.T) {
 
 	keys := staticKeys{key: signer.Key{AccessKey: "a", SecretKey: "s"}}
-	for _, ep := range []string{"http://ocapi-kr.ncloud.com/secretmanager", "ocapi-kr.ncloud.com", "https://h/p?x=1", "https://u:p@h/p", ""} {
+	for _, ep := range []string{"http://ocapi-kr.ncloud.com/secretmanager", "ocapi-kr.ncloud.com", "https://h/p?x=1",
+		"https://u:p@h/p", ""} {
 		_, err := New(ep, keys)
 		require.Error(t, err, ep)
 	}
@@ -639,7 +648,8 @@ func TestFetch_EscapesThePathOnce(t *testing.T) {
 	f.handle = func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.EscapedPath(), "/values") {
 
-			writeJSON(w, http.StatusOK, map[string]any{"code": "SUCCESS", "data": map[string]any{"decryptedSecretChain": f.chain}})
+			writeJSON(w, http.StatusOK,
+				map[string]any{"code": "SUCCESS", "data": map[string]any{"decryptedSecretChain": f.chain}})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"code": "SUCCESS", "data": map[string]any{"updateDate": testUpdateDate}})
@@ -659,7 +669,8 @@ func TestFetch_EscapesThePathOnce(t *testing.T) {
 func TestCachesUseTheProviderClock(t *testing.T) {
 
 	now := time.Unix(1_800_000_000, 0)
-	f := &fakeNCP{chain: map[string]any{"active": "v"}, list: []map[string]any{{"secretId": testSecretID, "secretName": "db-pass", "secretStatus": statusEnabled}}}
+	f := &fakeNCP{chain: map[string]any{"active": "v"},
+		list: []map[string]any{{"secretId": testSecretID, "secretName": "db-pass", "secretStatus": statusEnabled}}}
 	p := newTestProvider(t, f, WithCache(ttlcache.Config{TTL: time.Minute}), WithClock(func() time.Time { return now }))
 
 	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: "db-pass"})

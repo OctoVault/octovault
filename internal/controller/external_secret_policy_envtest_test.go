@@ -36,9 +36,11 @@ var _ = Describe("OctoRepository externalSecrets allowlist", func() {
 			err := k8sClient.Create(ctx, &octovaultv1alpha1.OctoRepository{
 				ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("orepo-pattern-%d", i)},
 				Spec: octovaultv1alpha1.OctoRepositorySpec{
-					Organization:    "github.com/test-org",
-					CredentialsRef:  octovaultv1alpha1.NamespacedObjectRef{Name: "cred", Namespace: "default"},
-					ExternalSecrets: &octovaultv1alpha1.ExternalSecretsAllowlist{AwsParameterStore: rulesFor(anyNamespace, tc.pattern)},
+					Organization:   "github.com/test-org",
+					CredentialsRef: octovaultv1alpha1.NamespacedObjectRef{Name: "cred", Namespace: "default"},
+					ExternalSecrets: &octovaultv1alpha1.ExternalSecretsAllowlist{
+						AwsParameterStore: rulesFor(anyNamespace, tc.pattern),
+					},
 				},
 			})
 			if tc.ok {
@@ -58,14 +60,16 @@ var _ = Describe("OctoRepository externalSecrets allowlist", func() {
 			rules []octovaultv1alpha1.ExternalSecretRule
 			ok    bool
 		}{
-			{"namespace names and *", []octovaultv1alpha1.ExternalSecretRule{rule("team-a/*", "team-a", "*"), rule("team-b/*", "team-b")}, true},
+			{"namespace names and *", []octovaultv1alpha1.ExternalSecretRule{rule("team-a/*", "team-a", "*"),
+				rule("team-b/*", "team-b")}, true},
 			{"namespaces missing", []octovaultv1alpha1.ExternalSecretRule{rule("team-a/*")}, false},
 			{"namespaces empty", []octovaultv1alpha1.ExternalSecretRule{{Pattern: "team-a/*", Namespaces: []string{}}}, false},
 			{"namespace glob", []octovaultv1alpha1.ExternalSecretRule{rule("team-a/*", "team-*")}, false},
 			{"namespace in upper case", []octovaultv1alpha1.ExternalSecretRule{rule("team-a/*", "Team-A")}, false},
 			{"empty namespace", []octovaultv1alpha1.ExternalSecretRule{rule("team-a/*", "")}, false},
 			{"duplicate namespace", []octovaultv1alpha1.ExternalSecretRule{rule("team-a/*", "team-a", "team-a")}, false},
-			{"duplicate pattern", []octovaultv1alpha1.ExternalSecretRule{rule("team-a/*", "team-a"), rule("team-a/*", "team-b")}, false},
+			{"duplicate pattern",
+				[]octovaultv1alpha1.ExternalSecretRule{rule("team-a/*", "team-a"), rule("team-a/*", "team-b")}, false},
 		} {
 			err := k8sClient.Create(ctx, &octovaultv1alpha1.OctoRepository{
 				ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("orepo-rule-%d", i)},
@@ -106,7 +110,8 @@ var _ = Describe("OctoRepository externalSecrets allowlist", func() {
 			Recorder: events.NewFakeRecorder(100),
 			AwsSM:    sm,
 			Git: &staticFetcher{rev: "rev1", files: map[string][]byte{valuesPath: []byte(
-				"metadata:\n  type: Secret\nspec:\n  data:\n    - key: DB\n      type: AwsSecretManager\n      name: team-a/db\n")}},
+				"metadata:\n  type: Secret\nspec:\n  data:\n    - key: DB\n" +
+					"      type: AwsSecretManager\n      name: team-a/db\n")}},
 		}
 		reconcileIn := func(ns string) octovaultv1alpha1.OctoVault {
 			ov := octoVault(ns, orepo.Name, valuesPath, "target")

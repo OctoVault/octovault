@@ -53,12 +53,16 @@ func TestNew_SelectsExactlyOneSource(t *testing.T) {
 		want    Source
 		wantErr string
 	}{
-		{name: "nothing, and server role is not a default", cfg: Config{Getenv: envOf(nil)}, wantErr: ErrNotConfigured.Error()},
-		{name: "env", cfg: Config{Getenv: envOf(map[string]string{"NCLOUD_ACCESS_KEY_ID": "a", "NCLOUD_SECRET_KEY": "s"})}, want: SourceEnv},
+		{name: "nothing, and server role is not a default", cfg: Config{Getenv: envOf(nil)},
+			wantErr: ErrNotConfigured.Error()},
+		{name: "env",
+			cfg:  Config{Getenv: envOf(map[string]string{"NCLOUD_ACCESS_KEY_ID": "a", "NCLOUD_SECRET_KEY": "s"})},
+			want: SourceEnv},
 		{name: "file", cfg: Config{AccessKeyFile: akf, SecretKeyFile: skf, Getenv: envOf(nil)}, want: SourceFile},
 		{name: "env and file are ambiguous", cfg: Config{AccessKeyFile: akf, SecretKeyFile: skf,
 			Getenv: envOf(map[string]string{"NCLOUD_ACCESS_KEY_ID": "a"})}, wantErr: "both environment keys and key files"},
-		{name: "half a file pair", cfg: Config{AccessKeyFile: akf, Getenv: envOf(nil)}, wantErr: "both the access key file and the secret key file"},
+		{name: "half a file pair", cfg: Config{AccessKeyFile: akf, Getenv: envOf(nil)},
+			wantErr: "both the access key file and the secret key file"},
 		{name: "static keys win over pod identity", cfg: Config{Getenv: envOf(map[string]string{
 			"NCLOUD_ACCESS_KEY_ID": "a", "NCLOUD_SECRET_KEY": "s", "NCLOUD_POD_IDENTITY_TOKEN_FILE": "/t"})}, want: SourceEnv},
 		{name: "pod identity", cfg: Config{Getenv: envOf(map[string]string{
@@ -235,7 +239,8 @@ func TestFileSource_BrokenFileIsAnErrorNotTheOldKey(t *testing.T) {
 func TestFileSource_RecoversWhenFileAppearsLater(t *testing.T) {
 
 	dir := t.TempDir()
-	c, err := New(Config{AccessKeyFile: filepath.Join(dir, "ak"), SecretKeyFile: filepath.Join(dir, "sk"), Getenv: envOf(nil)})
+	c, err := New(Config{AccessKeyFile: filepath.Join(dir, "ak"), SecretKeyFile: filepath.Join(dir, "sk"),
+		Getenv: envOf(nil)})
 	require.NoError(t, err)
 
 	_, err = c.Key(context.Background())
@@ -395,7 +400,8 @@ func TestExpiringKeys_WaitRespectsContext(t *testing.T) {
 	clk := &clock{t: time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)}
 	release := make(chan struct{})
 	defer close(release)
-	fp := &fakeProvider{block: release, values: []sdkcred.Value{{AccessKey: "A", SecretKey: "S", Expiration: clk.now().Add(time.Hour)}}}
+	fp := &fakeProvider{block: release,
+		values: []sdkcred.Value{{AccessKey: "A", SecretKey: "S", Expiration: clk.now().Add(time.Hour)}}}
 	c := newExpiring(fp, clk)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
@@ -548,7 +554,8 @@ func TestExpiringKeys_EndpointFailureIsTemporaryWithAStableSummary(t *testing.T)
 
 	clk := &clock{t: time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)}
 	reset := func(port int) error {
-		return fmt.Errorf("pod identity exchange request failed: read tcp 10.0.3.7:%d->10.0.0.1:443: connection reset by peer", port)
+		return fmt.Errorf("pod identity exchange request failed: read tcp 10.0.3.7:%d->10.0.0.1:443: connection "+
+			"reset by peer", port)
 	}
 	fp := &fakeProvider{errs: []error{reset(51234), reset(51235)}}
 	c := newExpiring(fp, clk)
@@ -580,7 +587,8 @@ func TestExpiringKeys_InvalidKeyIsPermanent(t *testing.T) {
 func TestFileSource_FailureIsPermanent(t *testing.T) {
 
 	dir := t.TempDir()
-	c, err := New(Config{AccessKeyFile: filepath.Join(dir, "ak"), SecretKeyFile: filepath.Join(dir, "sk"), Getenv: envOf(nil)})
+	c, err := New(Config{AccessKeyFile: filepath.Join(dir, "ak"), SecretKeyFile: filepath.Join(dir, "sk"),
+		Getenv: envOf(nil)})
 	require.NoError(t, err)
 
 	_, err = c.Key(context.Background())
@@ -667,7 +675,8 @@ func TestExpiringKeys_InvalidateIsIdempotentPerKey(t *testing.T) {
 	k1, err := c.Key(context.Background())
 	require.NoError(t, err)
 	require.True(t, c.Invalidate(k1))
-	require.True(t, c.Invalidate(k1), "a second rejection of the same key before the refresh: the next key is still a new one")
+	require.True(t, c.Invalidate(k1),
+		"a second rejection of the same key before the refresh: the next key is still a new one")
 
 	k2, err := c.Key(context.Background())
 	require.NoError(t, err)

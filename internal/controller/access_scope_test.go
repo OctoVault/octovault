@@ -50,5 +50,6 @@ func TestOctoRepository_PublicOnlyToken_IsFlagged(t *testing.T) {
 	assert.Equal(t, "AccessibleLimitedToPublic", ready.Reason)
 	assert.Contains(t, got.Status.Message, `lacks the "repo" scope`)
 
-	assert.Positive(t, countEvents(drainEvents(r.Recorder), "Warning AccessibleLimitedToPublic"), "a Warning event must be emitted")
+	assert.Positive(t, countEvents(drainEvents(r.Recorder), "Warning AccessibleLimitedToPublic"),
+		"a Warning event must be emitted")
 }

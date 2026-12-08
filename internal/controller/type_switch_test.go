@@ -90,7 +90,8 @@ func failDeletes(t *testing.T, rec *OctoVaultReconciler, cl client.Client, kind 
 		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 			if *failing && reflect.TypeOf(obj) == reflect.TypeOf(kind) {
 
-				return apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, obj.GetName(), errors.New("no delete permission"))
+				return apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, obj.GetName(),
+					errors.New("no delete permission"))
 			}
 
 			return c.Delete(ctx, obj, opts...)
@@ -274,7 +275,8 @@ type blindSecretCache struct {
 	cache.Cache
 }
 
-func (blindSecretCache) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+func (blindSecretCache) Get(ctx context.Context, key client.ObjectKey, obj client.Object,
+	opts ...client.GetOption) error {
 	return apierrors.NewNotFound(schema.GroupResource{Resource: "secrets"}, key.Name)
 }
 
@@ -305,7 +307,8 @@ func TestOctoVault_TypeSwitch_SecretMissingFromMetadataCacheIsStillCleaned(t *te
 
 	require.NoError(t, cl.Get(ctx, target, &corev1.ConfigMap{}))
 	err = cl.Get(ctx, target, &corev1.Secret{})
-	assert.True(t, err != nil && client.IgnoreNotFound(err) == nil, "the previous Secret must be deleted even if the metadata cache cannot see it")
+	assert.True(t, err != nil && client.IgnoreNotFound(err) == nil,
+		"the previous Secret must be deleted even if the metadata cache cannot see it")
 }
 
 // 남은 대상이 있을 법한지는 종류와 상관없는 규칙이다: 이전 출력이 그 종류였거나 지난 정리가 실패했다.
@@ -333,7 +336,8 @@ type metadataSecretCache struct {
 	gets int
 }
 
-func (c *metadataSecretCache) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+func (c *metadataSecretCache) Get(ctx context.Context, key client.ObjectKey, obj client.Object,
+	opts ...client.GetOption) error {
 
 	c.gets++
 

@@ -309,7 +309,8 @@ func fileContent(cr contentRequest, cb contentsBody) (resource, error) {
 	// ConfigMap/Secret 자체가 1MiB 를 넘을 수 없으므로 다른 API 로 받아올 이유가 없다.
 	if strings.EqualFold(strings.TrimSpace(c.Encoding), "none") || (c.Content == "" && c.Size > 0) {
 
-		return resource{}, fmt.Errorf("file is %d bytes: GitHub's contents API does not return files over 1MB inline, and a ConfigMap or Secret cannot exceed 1MiB", c.Size)
+		return resource{}, fmt.Errorf("file is %d bytes: GitHub's contents API does not return files over 1MB "+
+			"inline, and a ConfigMap or Secret cannot exceed 1MiB", c.Size)
 	}
 
 	if strings.ToLower(strings.TrimSpace(c.Encoding)) != "base64" {
@@ -351,14 +352,15 @@ func (f *Fetcher) fetchLatestCommitSHA(ctx context.Context, cr commitRequest) (s
 
 	u += "?" + v.Encode()
 
-	res, err := fetchResource(ctx, f, contentRequest{url: u, token: cr.token, kind: kindCommits}, func(commits []commitResp) (resource, error) {
-		if len(commits) == 0 || commits[0].SHA == "" {
+	res, err := fetchResource(ctx, f, contentRequest{url: u, token: cr.token, kind: kindCommits},
+		func(commits []commitResp) (resource, error) {
+			if len(commits) == 0 || commits[0].SHA == "" {
 
-			return resource{}, fmt.Errorf("no commit found for path %q", cr.path)
-		}
+				return resource{}, fmt.Errorf("no commit found for path %q", cr.path)
+			}
 
-		return resource{sha: commits[0].SHA}, nil
-	})
+			return resource{sha: commits[0].SHA}, nil
+		})
 	if err != nil {
 
 		return "", err
@@ -375,7 +377,8 @@ func (f *Fetcher) fetchLatestCommitSHA(ctx context.Context, cr commitRequest) (s
 // 그동안 쓸 내용이 없다. 다시 304 면 그 에러를 돌려준다.
 //
 // 돌려주는 내용은 캐시한 것의 사본이다. 호출자가 고쳐도 다음 304 에 돌려줄 내용은 바뀌지 않는다.
-func fetchResource[B any](ctx context.Context, f *Fetcher, cr contentRequest, interpret func(B) (resource, error)) (resource, error) {
+func fetchResource[B any](ctx context.Context, f *Fetcher, cr contentRequest,
+	interpret func(B) (resource, error)) (resource, error) {
 
 	key := fingerprintOf(cr.token).scopedKey(cr.url)
 
@@ -397,7 +400,8 @@ func fetchResource[B any](ctx context.Context, f *Fetcher, cr contentRequest, in
 }
 
 // request 요청 하나. cond 가 있으면 그 ETag 로 조건부로 보내고, 304 에는 그 결과를 돌려준다.
-func request[B any](ctx context.Context, f *Fetcher, cr contentRequest, key string, cond *etagEntry, interpret func(B) (resource, error)) (resource, error) {
+func request[B any](ctx context.Context, f *Fetcher, cr contentRequest, key string, cond *etagEntry,
+	interpret func(B) (resource, error)) (resource, error) {
 
 	req, err := newRequest(ctx, cr.url, cr.kind, cr.token)
 	if err != nil {

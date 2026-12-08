@@ -24,7 +24,8 @@ func TestUpsertReadyCondition_DoesNotMutateInput(t *testing.T) {
 func TestUpsertReadyCondition_KeepsTransitionTimeWhenUnchanged(t *testing.T) {
 
 	then := metav1.NewTime(metav1.Now().Add(-3600e9))
-	prev := []metav1.Condition{{Type: CondReady, Status: metav1.ConditionTrue, Reason: "Synced", Message: "ok", LastTransitionTime: then}}
+	prev := []metav1.Condition{{Type: CondReady, Status: metav1.ConditionTrue, Reason: "Synced", Message: "ok",
+		LastTransitionTime: then}}
 
 	next := upsertReadyCondition(prev, 1, metav1.ConditionTrue, "Synced", "ok")
 
@@ -34,7 +35,8 @@ func TestUpsertReadyCondition_KeepsTransitionTimeWhenUnchanged(t *testing.T) {
 func TestUpsertReadyCondition_TransitionTimeFollowsStatusOnly(t *testing.T) {
 
 	then := metav1.NewTime(metav1.Now().Add(-3600e9))
-	prev := []metav1.Condition{{Type: CondReady, Status: metav1.ConditionFalse, Reason: "FetchFailed", Message: "a", LastTransitionTime: then}}
+	prev := []metav1.Condition{{Type: CondReady, Status: metav1.ConditionFalse, Reason: "FetchFailed", Message: "a",
+		LastTransitionTime: then}}
 
 	sameStatus := upsertReadyCondition(prev, 1, metav1.ConditionFalse, "RateLimited", "b")
 	assert.Equal(t, then, sameStatus[0].LastTransitionTime, "a reason/message change is not a transition")

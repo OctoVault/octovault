@@ -92,7 +92,8 @@ var _ = Describe("target Server-Side Apply", func() {
 	})
 
 	It("keeps labels and annotations added by other field managers", func() {
-		setValues("rev1", "metadata:\n  type: ConfigMap\n  labels:\n    team: alpha\nspec:\n  data:\n    - key: foo\n      value: bar\n")
+		setValues("rev1", "metadata:\n  type: ConfigMap\n  labels:\n    team: alpha\nspec:\n  data:\n    - key: "+
+			"foo\n      value: bar\n")
 		reconcileOK()
 
 		cm := getConfigMap()
@@ -101,7 +102,8 @@ var _ = Describe("target Server-Side Apply", func() {
 		patched.Annotations = map[string]string{"example.com/note": "kept"}
 		Expect(k8sClient.Patch(ctx, patched, client.MergeFrom(cm), client.FieldOwner("kubectl-label"))).To(Succeed())
 
-		setValues("rev2", "metadata:\n  type: ConfigMap\n  labels:\n    team: beta\nspec:\n  data:\n    - key: foo\n      value: baz\n")
+		setValues("rev2", "metadata:\n  type: ConfigMap\n  labels:\n    team: beta\nspec:\n  data:\n    - key: foo\n "+
+			"     value: baz\n")
 		reconcileOK()
 
 		cm = getConfigMap()
@@ -112,7 +114,8 @@ var _ = Describe("target Server-Side Apply", func() {
 	})
 
 	It("prunes keys it no longer declares, including on the first apply after Create", func() {
-		setValues("rev1", "metadata:\n  type: ConfigMap\n  labels:\n    version: v1\n  annotations:\n    release: first\nspec:\n  data:\n    - key: a\n      value: \"1\"\n    - key: b\n      value: \"2\"\n")
+		setValues("rev1", "metadata:\n  type: ConfigMap\n  labels:\n    version: v1\n  annotations:\n    release: "+
+			"first\nspec:\n  data:\n    - key: a\n      value: \"1\"\n    - key: b\n      value: \"2\"\n")
 		reconcileOK()
 
 		setValues("rev2", "metadata:\n  type: ConfigMap\nspec:\n  data:\n    - key: a\n      value: \"1\"\n")
@@ -151,7 +154,8 @@ var _ = Describe("target Server-Side Apply", func() {
 		Expect(cm.UID).To(Equal(legacy.UID), "the existing object is updated, not replaced")
 		Expect(managers(cm)).NotTo(ContainElement("manager/Update"))
 		Expect(managers(cm)).To(ContainElement(FieldOwner + "/Apply"))
-		Expect(cm.Labels).NotTo(HaveKey("legacy"), "keys the old version wrote and values.yaml no longer declares are removed")
+		Expect(cm.Labels).NotTo(HaveKey("legacy"),
+			"keys the old version wrote and values.yaml no longer declares are removed")
 		Expect(cm.Data).To(Equal(map[string]string{"foo": "bar"}))
 		Expect(cm.Annotations).To(HaveKeyWithValue(AnnoOVOwnerUID, string(live.UID)))
 	})
@@ -179,7 +183,8 @@ var _ = Describe("target Server-Side Apply", func() {
 		applied.SetName(targetKey.Name)
 		applied.SetNamespace(targetKey.Namespace)
 		applied.SetAnnotations(map[string]string{AnnoOVOwnerUID: string(live.UID)})
-		Expect(k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(applied), client.FieldOwner(FieldOwner), client.ForceOwnership)).To(Succeed())
+		Expect(k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(applied), client.FieldOwner(FieldOwner),
+			client.ForceOwnership)).To(Succeed())
 		Expect(managers(getConfigMap())).To(ConsistOf(legacyFieldManager+"/Update", FieldOwner+"/Apply"))
 
 		setValues("rev1", "metadata:\n  type: ConfigMap\nspec:\n  data:\n    - key: foo\n      value: bar\n")
@@ -187,7 +192,8 @@ var _ = Describe("target Server-Side Apply", func() {
 
 		cm := getConfigMap()
 		Expect(cm.Data).To(Equal(map[string]string{"foo": "bar"}))
-		Expect(cm.Labels).To(HaveKeyWithValue("other-controller", "yes"), "fields of another manager named manager are not pruned")
+		Expect(cm.Labels).To(HaveKeyWithValue("other-controller", "yes"),
+			"fields of another manager named manager are not pruned")
 		Expect(managers(cm)).To(ContainElement(legacyFieldManager + "/Update"))
 	})
 
@@ -204,7 +210,8 @@ var _ = Describe("target Server-Side Apply", func() {
 
 		err := k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(other.DeepCopy()), client.FieldOwner("other"))
 		Expect(apierrors.IsConflict(err)).To(BeTrue(), "OctoVault owns data.foo: %v", err)
-		Expect(k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(other.DeepCopy()), client.FieldOwner("other"), client.ForceOwnership)).To(Succeed())
+		Expect(k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(other.DeepCopy()),
+			client.FieldOwner("other"), client.ForceOwnership)).To(Succeed())
 		Expect(getConfigMap().Data).To(HaveKeyWithValue("foo", "other"))
 
 		reconcileOK()
@@ -268,13 +275,15 @@ var _ = Describe("target Server-Side Apply", func() {
 	})
 
 	It("does not send a write for a target that did not change", func() {
-		setValues("rev1", "metadata:\n  type: Secret\n  labels:\n    team: alpha\nspec:\n  data:\n    - key: token\n      value: s3cr3t\n")
+		setValues("rev1", "metadata:\n  type: Secret\n  labels:\n    team: alpha\nspec:\n  data:\n    - key: token\n "+
+			"     value: s3cr3t\n")
 		reconcileOK()
 		reconcileOK()
 
 		var writes atomic.Int32
 		rec.Client = interceptor.NewClient(watchClient(), interceptor.Funcs{
-			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch,
+				opts ...client.PatchOption) error {
 				switch obj.(type) {
 				case *octovaultv1alpha1.OctoVault:
 				default:
@@ -291,7 +300,8 @@ var _ = Describe("target Server-Side Apply", func() {
 
 	// Create 가 남긴 Update 소유는 선언이 바뀔 때 옮긴다. 바뀐 것이 없는 다음 reconcile 은 쓰지 않는다.
 	It("does not write a target right after creating it", func() {
-		setValues("rev1", "metadata:\n  type: Secret\n  labels:\n    team: alpha\nspec:\n  data:\n    - key: token\n      value: s3cr3t\n")
+		setValues("rev1", "metadata:\n  type: Secret\n  labels:\n    team: alpha\nspec:\n  data:\n    - key: token\n "+
+			"     value: s3cr3t\n")
 		reconcileOK()
 
 		var writes atomic.Int32
@@ -302,7 +312,8 @@ var _ = Describe("target Server-Side Apply", func() {
 			}
 		}
 		rec.Client = interceptor.NewClient(watchClient(), interceptor.Funcs{
-			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch,
+				opts ...client.PatchOption) error {
 				count(obj)
 				return c.Patch(ctx, obj, patch, opts...)
 			},
@@ -310,7 +321,8 @@ var _ = Describe("target Server-Side Apply", func() {
 				count(obj)
 				return c.Update(ctx, obj, opts...)
 			},
-			Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+			Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration,
+				opts ...client.ApplyOption) error {
 				writes.Add(1)
 				return c.Apply(ctx, obj, opts...)
 			},
@@ -341,7 +353,8 @@ var _ = Describe("target Server-Side Apply", func() {
 
 		setValues("rev2", "metadata:\n  type: ConfigMap\nspec:\n  data:\n    - key: foo\n      value: baz\n")
 		rec.Client = interceptor.NewClient(watchClient(), interceptor.Funcs{
-			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object,
+				opts ...client.GetOption) error {
 				if cm, ok := obj.(*corev1.ConfigMap); ok && key == targetKey {
 
 					stale.DeepCopyInto(cm)
@@ -352,7 +365,8 @@ var _ = Describe("target Server-Side Apply", func() {
 			},
 		})
 		_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ov)})
-		Expect(apierrors.IsConflict(err)).To(BeTrue(), "the apply carries the resourceVersion the ownership was decided on: %v", err)
+		Expect(apierrors.IsConflict(err)).To(BeTrue(),
+			"the apply carries the resourceVersion the ownership was decided on: %v", err)
 
 		cm := getConfigMap()
 		Expect(cm.Data).To(Equal(map[string]string{"mine": "yes"}))
@@ -385,7 +399,8 @@ var _ = Describe("target Server-Side Apply", func() {
 		reconcileOK()
 
 		cm = getConfigMap()
-		Expect(cm.Labels).To(HaveKeyWithValue("velero.io/restore-name", "r1"), "only fields OctoVault declares are taken over")
+		Expect(cm.Labels).To(HaveKeyWithValue("velero.io/restore-name", "r1"),
+			"only fields OctoVault declares are taken over")
 		Expect(cm.Data).To(Equal(map[string]string{"foo": "baz"}))
 	})
 })

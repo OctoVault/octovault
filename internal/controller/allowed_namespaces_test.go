@@ -19,14 +19,16 @@ import (
 // OctoRepository.spec.allowedNamespaces 가 설정되면 목록에 없는 네임스페이스의
 // OctoVault 는 자격증명을 쓸 수 없어야 한다.
 
-func reconcileWithAllowedNamespaces(t *testing.T, ovNS string, allowed []string) (octovaultv1alpha1.OctoVault, client.Client) {
+func reconcileWithAllowedNamespaces(t *testing.T, ovNS string,
+	allowed []string) (octovaultv1alpha1.OctoVault, client.Client) {
 	t.Helper()
 
 	return reconcileWithNamespacePolicy(t, ovNS, allowed, false)
 }
 
 // reconcileWithNamespacePolicy requireList 는 컨트롤러의 --require-allowed-namespaces 다.
-func reconcileWithNamespacePolicy(t *testing.T, ovNS string, allowed []string, requireList bool) (octovaultv1alpha1.OctoVault, client.Client) {
+func reconcileWithNamespacePolicy(t *testing.T, ovNS string, allowed []string,
+	requireList bool) (octovaultv1alpha1.OctoVault, client.Client) {
 	t.Helper()
 
 	const path = "values/allowed.yaml"
@@ -94,7 +96,8 @@ func TestOctoVault_AllowedNamespaces_RejectsBeforeReadingCredentials(t *testing.
 		}),
 		withValues(path, sampleConfigMapYAML),
 		withInterceptor(interceptor.Funcs{
-			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object,
+				opts ...client.GetOption) error {
 				if _, ok := obj.(*corev1.Secret); ok {
 
 					secretReads++

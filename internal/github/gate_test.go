@@ -184,14 +184,16 @@ func TestTokenGate_CollectEmitsOneSeriesPerSharedLabel(t *testing.T) {
 
 	require.Nil(t, g.observe(requestMeta{kind: "test-gate", token: "a", fp: a}, usageResp(4000, reset), nil))
 	require.Nil(t, g.observe(requestMeta{kind: "test-gate", token: "b", fp: b}, usageResp(7, reset.Add(time.Minute)), nil))
-	require.Nil(t, g.observe(requestMeta{kind: "test-gate", token: "c", fp: fingerprintOf("c")}, usageResp(4990, reset), nil))
+	require.Nil(t,
+		g.observe(requestMeta{kind: "test-gate", token: "c", fp: fingerprintOf("c")}, usageResp(4990, reset), nil))
 
 	out := collected(t, g)
 	require.Equal(t, 1, strings.Count(out, "octovault_github_rate_limit_remaining credential="+a.label()+" "), out)
 	require.Contains(t, out, "octovault_github_rate_limit_remaining credential="+a.label()+" resource=core 7\n")
 	require.Contains(t, out, "octovault_github_rate_limit_reset_timestamp_seconds credential="+a.label()+" resource=core "+
 		strconv.FormatInt(reset.Add(time.Minute).Unix(), 10)+"\n")
-	require.Contains(t, out, "octovault_github_rate_limit_remaining credential="+fingerprintOf("c").label()+" resource=core 4990\n")
+	require.Contains(t, out,
+		"octovault_github_rate_limit_remaining credential="+fingerprintOf("c").label()+" resource=core 4990\n")
 	require.Contains(t, out, "octovault_github_rate_limit_label_collisions 1\n")
 
 	// 겹치지 않으면 0 이다.

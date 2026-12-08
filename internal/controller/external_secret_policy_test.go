@@ -53,6 +53,11 @@ func rulesFor(ns []string, patterns ...string) []octovaultv1alpha1.ExternalSecre
 	return rules
 }
 
+// ncpAllowlist 모든 네임스페이스에 patterns 를 허용하는 NcpSecretManager 목록.
+func ncpAllowlist(patterns ...string) *octovaultv1alpha1.ExternalSecretsAllowlist {
+	return &octovaultv1alpha1.ExternalSecretsAllowlist{NcpSecretManager: rulesFor(anyNamespace, patterns...)}
+}
+
 // anyNamespace "*": OctoRepository 가 허용한 모든 네임스페이스에 적용되는 항목. 패턴만 보는 테스트에서 쓴다.
 var anyNamespace = []string{octovaultv1alpha1.AllNamespaces}
 
@@ -86,8 +91,10 @@ func TestSecretNameMatches(t *testing.T) {
 		{"db-[", "db-[", false},
 		{"pre[fix/**", "pre[fix/x", false},
 		{"a*/**", "abc/x", false},
-		{"arn:aws:secretsmanager:*:*:secret:prod/**", "arn:aws:secretsmanager:ap-northeast-2:123:secret:prod/db-AbCdEf", false},
-		{"arn:aws:secretsmanager:ap-northeast-2:123:secret:prod/**", "arn:aws:secretsmanager:ap-northeast-2:123:secret:prod/db-AbCdEf", true},
+		{"arn:aws:secretsmanager:*:*:secret:prod/**",
+			"arn:aws:secretsmanager:ap-northeast-2:123:secret:prod/db-AbCdEf", false},
+		{"arn:aws:secretsmanager:ap-northeast-2:123:secret:prod/**",
+			"arn:aws:secretsmanager:ap-northeast-2:123:secret:prod/db-AbCdEf", true},
 		{"arn:aws:secretsmanager:*:*:secret:prod/*", "arn:aws:secretsmanager:ap-northeast-2:123:secret:prod/db-AbCdEf", true},
 	}
 	for _, tc := range cases {
@@ -109,24 +116,29 @@ func TestExternalSecretAllowlist(t *testing.T) {
 		msg         string
 	}{
 		{name: "default: no allowlist allows all", secret: "anything", allowed: true},
-		{name: "default: empty provider list allows all", list: &octovaultv1alpha1.ExternalSecretsAllowlist{NcpSecretManager: rulesFor(anyNamespace, "x")}, secret: "anything", allowed: true},
+		{name: "default: empty provider list allows all", list: ncpAllowlist("x"), secret: "anything", allowed: true},
 		{name: "listed by glob", list: list, secret: "team-a/db", allowed: true},
 		{name: "listed by prefix", list: list, secret: "shared/x/y", allowed: true},
 		{name: "not listed", list: list, secret: "team-b/db",
-			msg: `data item "K": the AwsSecretsManager reference is not allowed for namespace "team-a" by OctoRepository "repo" (spec.externalSecrets.awsSecretsManager)`},
+			msg: `data item "K": the AwsSecretsManager reference is not allowed for namespace "team-a" by ` +
+				`OctoRepository "repo" (spec.externalSecrets.awsSecretsManager)`},
 		{name: "glob does not cross /", list: list, secret: "team-a/x/y", msg: "is not allowed for namespace"},
 		{name: "strict: no allowlist denies", requireList: true, secret: "team-a/db",
-			msg: `data item "K": OctoRepository "repo" has no spec.externalSecrets.awsSecretsManager allowlist and the controller requires one (--require-external-secret-allowlist)`},
-		{name: "strict: other provider's list does not count", requireList: true,
-			list: &octovaultv1alpha1.ExternalSecretsAllowlist{NcpSecretManager: rulesFor(anyNamespace, "**")}, secret: "team-a/db", msg: "has no spec.externalSecrets.awsSecretsManager"},
+			msg: `data item "K": OctoRepository "repo" has no spec.externalSecrets.awsSecretsManager allowlist and ` +
+				`the controller requires one (--require-external-secret-allowlist)`},
+		{name: "strict: other provider's list does not count", requireList: true, list: ncpAllowlist("**"),
+			secret: "team-a/db", msg: "has no spec.externalSecrets.awsSecretsManager"},
 		{name: "strict: listed", requireList: true, list: list, secret: "team-a/db", allowed: true},
-		{name: "strict: ** allows all", requireList: true, list: &octovaultv1alpha1.ExternalSecretsAllowlist{AwsSecretsManager: rulesFor(anyNamespace, "**")}, secret: "a/b/c", allowed: true},
+		{name: "strict: ** allows all", requireList: true,
+			list:   &octovaultv1alpha1.ExternalSecretsAllowlist{AwsSecretsManager: rulesFor(anyNamespace, "**")},
+			secret: "a/b/c", allowed: true},
 	}
 	for _, tc := range cases {
 
 		sm := nameEchoSource("v1")
 		rec := &OctoVaultReconciler{AwsSM: sm}
-		val, ref, f := rec.resolveSecretItem(allowlistCtx(tc.list, tc.requireList), "K", valuesItem{Type: "AwsSecretManager", Name: tc.secret})
+		val, ref, f := rec.resolveSecretItem(allowlistCtx(tc.list, tc.requireList), "K",
+			valuesItem{Type: "AwsSecretManager", Name: tc.secret})
 
 		if tc.allowed {
 
@@ -154,7 +166,7 @@ func TestExternalSecretAllowlist_NcpMatchesWrittenNameOrID(t *testing.T) {
 		ncpTestSecretID: {"active": "v"},
 	})
 	rec := &OctoVaultReconciler{NcpSM: ncp}
-	ctx := allowlistCtx(&octovaultv1alpha1.ExternalSecretsAllowlist{NcpSecretManager: rulesFor(anyNamespace, "team-a-*")}, true)
+	ctx := allowlistCtx(ncpAllowlist("team-a-*"), true)
 
 	_, _, f := rec.resolveSecretItem(ctx, "K", valuesItem{Type: "NcpSecretManager", Name: " team-a-db "})
 	require.Nil(t, f)
@@ -214,10 +226,12 @@ spec:
 		calls       []string
 	}{
 		{name: "default without allowlist syncs everything", synced: true, calls: []string{"team-a/db", "team-b/db"}},
-		{name: "allowlist denies the other team's secret", list: &octovaultv1alpha1.ExternalSecretsAllowlist{AwsSecretsManager: rulesFor(anyNamespace, "team-a/*")},
+		{name: "allowlist denies the other team's secret",
+			list:  &octovaultv1alpha1.ExternalSecretsAllowlist{AwsSecretsManager: rulesFor(anyNamespace, "team-a/*")},
 			calls: []string{"team-a/db"}},
 		{name: "strict without allowlist fetches nothing", requireList: true},
-		{name: "strict with ** syncs everything", requireList: true, list: &octovaultv1alpha1.ExternalSecretsAllowlist{AwsSecretsManager: rulesFor(anyNamespace, "**")},
+		{name: "strict with ** syncs everything", requireList: true,
+			list:   &octovaultv1alpha1.ExternalSecretsAllowlist{AwsSecretsManager: rulesFor(anyNamespace, "**")},
 			synced: true, calls: []string{"team-a/db", "team-b/db"}},
 	} {
 
@@ -269,7 +283,8 @@ func TestExternalSecretAllowlist_ParameterStoreSecretsManagerReference(t *testin
 		{"plain parameter", "/team-b/db", true},
 		{"other team's secret", "/aws/reference/secretsmanager/team-b/db", false},
 		{"other team's secret, different case", "/AWS/Reference/SecretsManager/team-b/db", false},
-		{"other team's secret by ARN", "arn:aws:ssm:ap-northeast-2:123456789012:parameter/aws/reference/secretsmanager/team-b/db", false},
+		{"other team's secret by ARN",
+			"arn:aws:ssm:ap-northeast-2:123456789012:parameter/aws/reference/secretsmanager/team-b/db", false},
 		{"own secret", "/aws/reference/secretsmanager/team-a/db", true},
 	}
 	for _, tc := range cases {
@@ -299,15 +314,16 @@ func TestExternalSecretAllowlist_NcpIDNeedsExactEntry(t *testing.T) {
 	rec := &OctoVaultReconciler{NcpSM: ncp}
 	item := valuesItem{Type: "NcpSecretManager", Name: ncpTestSecretID}
 
-	for _, pattern := range []string{ncpTestSecretID[:1] + "*", ncpTestSecretID[:4] + "**", ncpTestSecretID[:1] + "**", "*"} {
+	patterns := []string{ncpTestSecretID[:1] + "*", ncpTestSecretID[:4] + "**", ncpTestSecretID[:1] + "**", "*"}
+	for _, pattern := range patterns {
 
-		_, _, f := rec.resolveSecretItem(allowlistCtx(&octovaultv1alpha1.ExternalSecretsAllowlist{NcpSecretManager: rulesFor(anyNamespace, pattern)}, true), "K", item)
+		_, _, f := rec.resolveSecretItem(allowlistCtx(ncpAllowlist(pattern), true), "K", item)
 		require.NotNil(t, f, pattern)
 		assert.Equal(t, octovaultv1alpha1.ReasonExternalSecretNotAllowed, f.reason, pattern)
 	}
 	assert.Empty(t, ncp.refs)
 
-	_, _, f := rec.resolveSecretItem(allowlistCtx(&octovaultv1alpha1.ExternalSecretsAllowlist{NcpSecretManager: rulesFor(anyNamespace, ncpTestSecretID)}, true), "K", item)
+	_, _, f := rec.resolveSecretItem(allowlistCtx(ncpAllowlist(ncpTestSecretID), true), "K", item)
 	require.Nil(t, f)
 	assert.Len(t, ncp.refs, 1)
 }
@@ -330,8 +346,8 @@ func TestExternalSecretAllowlist_DoubleStarAllowsEveryProvider(t *testing.T) {
 
 	ncp := stagedSource("", map[string]map[string]string{ncpTestSecretID: {"active": "v"}})
 	rec := &OctoVaultReconciler{NcpSM: ncp}
-	_, _, f := rec.resolveSecretItem(allowlistCtx(&octovaultv1alpha1.ExternalSecretsAllowlist{NcpSecretManager: rulesFor(anyNamespace, "**")}, true),
-		"K", valuesItem{Type: "NcpSecretManager", Name: ncpTestSecretID})
+	_, _, f := rec.resolveSecretItem(allowlistCtx(ncpAllowlist("**"), true), "K",
+		valuesItem{Type: "NcpSecretManager", Name: ncpTestSecretID})
 	require.Nil(t, f)
 	assert.Len(t, ncp.refs, 1)
 }
@@ -372,24 +388,31 @@ func TestExternalSecretAllowlist_Namespaces(t *testing.T) {
 		msg         string
 	}{
 		{name: "entry for the namespace", ns: "team-a", rules: rulesFor(teamA, "team-a/*"), allowed: true},
-		{name: "entry listing several namespaces", ns: "team-a", rules: rulesFor([]string{"team-b", "team-a"}, "team-a/*"), allowed: true},
+		{name: "entry listing several namespaces", ns: "team-a",
+			rules: rulesFor([]string{"team-b", "team-a"}, "team-a/*"), allowed: true},
 		{name: "* applies to every namespace", ns: "team-b", rules: rulesFor(anyNamespace, "team-a/*"), allowed: true},
 		{name: "another namespace's entry does not apply", ns: "team-b", rules: rulesFor(teamA, "team-a/*"),
-			msg: `data item "K": OctoRepository "repo" has no spec.externalSecrets.awsSecretsManager entry for namespace "team-b"`},
-		{name: "strict: another namespace's entry does not apply", ns: "team-b", rules: rulesFor(teamA, "team-a/*"), requireList: true,
-			msg: `has no spec.externalSecrets.awsSecretsManager entry for namespace "team-b"`},
+			msg: `data item "K": OctoRepository "repo" has no spec.externalSecrets.awsSecretsManager entry for ` +
+				`namespace "team-b"`},
+		{name: "strict: another namespace's entry does not apply", ns: "team-b", rules: rulesFor(teamA, "team-a/*"),
+			requireList: true,
+			msg:         `has no spec.externalSecrets.awsSecretsManager entry for namespace "team-b"`},
 		{name: "matching pattern only in another namespace's entry", ns: "team-b",
 			rules: append(rulesFor(teamA, "team-a/*"), rulesFor([]string{"team-b"}, "team-b/*")...),
-			msg:   `data item "K": the AwsSecretsManager reference is not allowed for namespace "team-b" by OctoRepository "repo" (spec.externalSecrets.awsSecretsManager)`},
-		{name: "own entry next to another namespace's", ns: "team-b", rules: append(rulesFor(teamA, "team-b/*"), rulesFor([]string{"team-b"}, "team-a/*")...), allowed: true},
-		{name: "entry without namespaces applies nowhere", ns: "team-a", rules: rulesFor(nil, "team-a/*"), msg: `entry for namespace "team-a"`},
+			msg: `data item "K": the AwsSecretsManager reference is not allowed for namespace "team-b" by ` +
+				`OctoRepository "repo" (spec.externalSecrets.awsSecretsManager)`},
+		{name: "own entry next to another namespace's", ns: "team-b",
+			rules: append(rulesFor(teamA, "team-b/*"), rulesFor([]string{"team-b"}, "team-a/*")...), allowed: true},
+		{name: "entry without namespaces applies nowhere", ns: "team-a", rules: rulesFor(nil, "team-a/*"),
+			msg: `entry for namespace "team-a"`},
 	}
 	for _, tc := range cases {
 
 		sm := nameEchoSource("v1")
 		rec := &OctoVaultReconciler{AwsSM: sm}
 		list := &octovaultv1alpha1.ExternalSecretsAllowlist{AwsSecretsManager: tc.rules}
-		_, _, f := rec.resolveSecretItem(allowlistCtxIn(tc.ns, list, tc.requireList), "K", valuesItem{Type: "AwsSecretManager", Name: "team-a/db"})
+		_, _, f := rec.resolveSecretItem(allowlistCtxIn(tc.ns, list, tc.requireList), "K",
+			valuesItem{Type: "AwsSecretManager", Name: "team-a/db"})
 
 		if tc.allowed {
 
@@ -434,7 +457,8 @@ func TestAllowedBy_ARN(t *testing.T) {
 	}
 	for _, tc := range cases {
 
-		assert.Equal(t, tc.want, allowedBy(extsrc.ProviderAwsSecretsManager, tc.pattern, tc.name), "%q ~ %q", tc.pattern, tc.name)
+		assert.Equal(t, tc.want, allowedBy(extsrc.ProviderAwsSecretsManager, tc.pattern, tc.name), "%q ~ %q",
+			tc.pattern, tc.name)
 	}
 }
 

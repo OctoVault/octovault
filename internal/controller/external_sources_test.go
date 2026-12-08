@@ -141,11 +141,13 @@ func TestOctoVault_NcpSecretManager_SyncsValuesAndStatus(t *testing.T) {
 	}})
 	rec.NcpSM = ncp
 
-	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}})
+	_, err := rec.Reconcile(ctx,
+		reconcile.Request{NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}})
 	require.NoError(t, err)
 
 	// stage 를 생략하면 active 로 넘긴다.
-	assert.Equal(t, [][2]string{{ncpTestSecretID, "active"}, {ncpTestSecretID, "active"}, {ncpTestSecretID, "previous"}}, ncp.stages())
+	assert.Equal(t, [][2]string{{ncpTestSecretID, "active"}, {ncpTestSecretID, "active"},
+		{ncpTestSecretID, "previous"}}, ncp.stages())
 
 	var sec corev1.Secret
 	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: ov.Spec.TargetName, Namespace: ov.Namespace}, &sec))
@@ -159,7 +161,8 @@ func TestOctoVault_NcpSecretManager_SyncsValuesAndStatus(t *testing.T) {
 	require.Len(t, updated.Status.ExternalRefs, 3)
 	// 사용자에게 보이는 값이므로 상수가 아니라 문자열로 고정한다.
 	assert.Equal(t, octovaultv1alpha1.ExternalRefStatus{
-		Provider: "NcpSecretManager", Name: ncpTestSecretID, VersionID: "2025-07-22T04:37:01.411Z", VersionStages: []string{"PREVIOUS"}, Key: "OLD",
+		Provider: "NcpSecretManager", Name: ncpTestSecretID, VersionID: "2025-07-22T04:37:01.411Z",
+		VersionStages: []string{"PREVIOUS"}, Key: "OLD",
 	}, updated.Status.ExternalRefs[2])
 	assert.Contains(t, updated.Status.ExternalRefsSummary, "TEST_KEY="+ncpTestSecretID+"@2025-07-22T04:37:01.411Z[ACTIVE]")
 }
@@ -223,7 +226,8 @@ spec:
 	ncp := stagedSource("", map[string]map[string]string{ncpTestSecretID: {"active": "secret"}})
 	rec.NcpSM = ncp
 
-	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}})
+	_, err := rec.Reconcile(ctx,
+		reconcile.Request{NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}})
 	require.NoError(t, err)
 
 	var updated octovaultv1alpha1.OctoVault
@@ -235,7 +239,8 @@ spec:
 	assert.Empty(t, ncp.refs)
 
 	var cm corev1.ConfigMap
-	assert.True(t, apierrors.IsNotFound(cl.Get(ctx, client.ObjectKey{Name: ov.Spec.TargetName, Namespace: ov.Namespace}, &cm)))
+	assert.True(t,
+		apierrors.IsNotFound(cl.Get(ctx, client.ObjectKey{Name: ov.Spec.TargetName, Namespace: ov.Namespace}, &cm)))
 }
 
 // ConfigMap 은 평문이므로 외부 시크릿 소스를 받지 않는다. 예전에는 빈 값으로 조용히 써졌다.
@@ -275,7 +280,8 @@ func TestOctoVault_NcpSecretManager_NotConfigured(t *testing.T) {
 	fx := newFixture(t, withValues(path, ncpSecretYAML))
 	rec, cl, ov := fx.rec, fx.cl, fx.ov
 
-	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}})
+	_, err := rec.Reconcile(ctx,
+		reconcile.Request{NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}})
 	require.NoError(t, err)
 
 	var updated octovaultv1alpha1.OctoVault
@@ -312,36 +318,51 @@ func TestResolveSecretItem(t *testing.T) {
 		{name: "unsupported type", rec: &OctoVaultReconciler{}, it: valuesItem{Type: "Vault"},
 			wantReason: "UnsupportedDataType", wantMsg: `unsupported data.type "Vault"`},
 
-		{name: "aws sm", rec: &OctoVaultReconciler{AwsSM: staticSource(extsrc.Value{Data: []byte(`{"a":"b"}`), VersionID: "v1", VersionStages: []string{"AWSPREVIOUS", "AWSCURRENT"}}, nil)},
+		{name: "aws sm", rec: &OctoVaultReconciler{AwsSM: staticSource(extsrc.Value{Data: []byte(`{"a":"b"}`),
+			VersionID: "v1", VersionStages: []string{"AWSPREVIOUS", "AWSCURRENT"}}, nil)},
 			it: valuesItem{Type: "AwsSecretManager", Name: "prod/x", JSONKey: "a"}, wantVal: "b",
-			wantRef: &octovaultv1alpha1.ExternalRefStatus{Provider: "AwsSecretsManager", Name: "prod/x", VersionID: "v1", VersionStages: []string{"AWSCURRENT", "AWSPREVIOUS"}, Key: "K"}},
+			wantRef: &octovaultv1alpha1.ExternalRefStatus{Provider: "AwsSecretsManager", Name: "prod/x",
+				VersionID: "v1", VersionStages: []string{"AWSCURRENT", "AWSPREVIOUS"}, Key: "K"}},
 		{name: "aws sm not configured", rec: &OctoVaultReconciler{}, it: valuesItem{Type: "AwsSecretManager", Name: "x"},
 			wantReason: "AwsNotConfigured"},
-		{name: "aws sm rejects stage", rec: &OctoVaultReconciler{AwsSM: textSource("v")}, it: valuesItem{Type: "AwsSecretManager", Name: "x", Stage: "active"},
+		{name: "aws sm rejects stage", rec: &OctoVaultReconciler{AwsSM: textSource("v")},
+			it:         valuesItem{Type: "AwsSecretManager", Name: "x", Stage: "active"},
 			wantReason: "InvalidData", wantMsg: "stage is not supported for data.type AwsSecretManager"},
-		{name: "aws sm rejects withDecryption", rec: &OctoVaultReconciler{AwsSM: textSource("v")}, it: valuesItem{Type: "AwsSecretManager", Name: "x", WithDecryption: new(false)},
+		{name: "aws sm rejects withDecryption", rec: &OctoVaultReconciler{AwsSM: textSource("v")},
+			it:         valuesItem{Type: "AwsSecretManager", Name: "x", WithDecryption: new(false)},
 			wantReason: "InvalidData", wantMsg: "withDecryption is not supported for data.type AwsSecretManager"},
-		{name: "aws sm rejects value", rec: &OctoVaultReconciler{AwsSM: textSource("v")}, it: valuesItem{Type: "AwsSecretManager", Name: "x", Value: "ignored"},
+		{name: "aws sm rejects value", rec: &OctoVaultReconciler{AwsSM: textSource("v")},
+			it:         valuesItem{Type: "AwsSecretManager", Name: "x", Value: "ignored"},
 			wantReason: "InvalidData", wantMsg: "value is not supported for data.type AwsSecretManager"},
-		{name: "ncp rejects withDecryption", rec: &OctoVaultReconciler{NcpSM: stagedSource("", nil)}, it: valuesItem{Type: "NcpSecretManager", Name: "id1", WithDecryption: new(true)},
+		{name: "ncp rejects withDecryption", rec: &OctoVaultReconciler{NcpSM: stagedSource("", nil)},
+			it:         valuesItem{Type: "NcpSecretManager", Name: "id1", WithDecryption: new(true)},
 			wantReason: "InvalidData", wantMsg: "withDecryption is not supported", noCall: true},
-		{name: "aws sm fetch error", rec: &OctoVaultReconciler{AwsSM: errSource(fetchErr)}, it: valuesItem{Type: "AwsSecretManager", Name: "x"},
+		{name: "aws sm fetch error", rec: &OctoVaultReconciler{AwsSM: errSource(fetchErr)},
+			it:         valuesItem{Type: "AwsSecretManager", Name: "x"},
 			wantReason: "AwsSecretFetchFailed", wantMsg: "boom"},
 
-		{name: "ncp missing name", rec: &OctoVaultReconciler{NcpSM: stagedSource("", nil)}, it: valuesItem{Type: "NcpSecretManager"},
+		{name: "ncp missing name", rec: &OctoVaultReconciler{NcpSM: stagedSource("", nil)},
+			it:         valuesItem{Type: "NcpSecretManager"},
 			wantReason: "InvalidData", wantMsg: "missing 'name'", noCall: true},
-		{name: "ncp invalid stage is rejected before calling", rec: &OctoVaultReconciler{NcpSM: stagedSource("", nil)}, it: valuesItem{Type: "NcpSecretManager", Name: "id1", Stage: "latest"},
+		{name: "ncp invalid stage is rejected before calling", rec: &OctoVaultReconciler{NcpSM: stagedSource("", nil)},
+			it:         valuesItem{Type: "NcpSecretManager", Name: "id1", Stage: "latest"},
 			wantReason: "InvalidData", wantMsg: "unsupported stage", noCall: true},
-		{name: "ncp fetch error", rec: &OctoVaultReconciler{NcpSM: errSource(fetchErr)}, it: valuesItem{Type: "ncpsecretmanager", Name: "id1"},
+		{name: "ncp fetch error", rec: &OctoVaultReconciler{NcpSM: errSource(fetchErr)},
+			it:         valuesItem{Type: "ncpsecretmanager", Name: "id1"},
 			wantReason: "NcpSecretFetchFailed", wantMsg: "boom"},
-		{name: "ncp jsonKey error", rec: &OctoVaultReconciler{NcpSM: stagedSource("", map[string]map[string]string{"id1": {"active": `{"a":"b"}`}})},
-			it: valuesItem{Type: "NcpSecretManager", Name: "id1", JSONKey: "missing"}, wantReason: "NcpSecretJSONKeyError"},
-		{name: "ncp stage is case-insensitive", rec: &OctoVaultReconciler{NcpSM: stagedSource("v9", map[string]map[string]string{"id1": {"pending": "p"}})},
-			it: valuesItem{Type: "NcpSecretManager", Name: "id1", Stage: "PENDING"}, wantVal: "p",
-			wantRef: &octovaultv1alpha1.ExternalRefStatus{Provider: "NcpSecretManager", Name: "id1", VersionID: "v9", VersionStages: []string{"PENDING"}, Key: "K"}},
-		{name: "ncp blank stage is active", rec: &OctoVaultReconciler{NcpSM: stagedSource("", map[string]map[string]string{"id1": {"active": "a"}})},
-			it: valuesItem{Type: "NcpSecretManager", Name: "id1", Stage: "  "}, wantVal: "a",
-			wantRef: &octovaultv1alpha1.ExternalRefStatus{Provider: "NcpSecretManager", Name: "id1", VersionStages: []string{"ACTIVE"}, Key: "K"}},
+		{name: "ncp jsonKey error",
+			rec: &OctoVaultReconciler{NcpSM: stagedSource("", map[string]map[string]string{"id1": {"active": `{"a":"b"}`}})},
+			it:  valuesItem{Type: "NcpSecretManager", Name: "id1", JSONKey: "missing"}, wantReason: "NcpSecretJSONKeyError"},
+		{name: "ncp stage is case-insensitive",
+			rec: &OctoVaultReconciler{NcpSM: stagedSource("v9", map[string]map[string]string{"id1": {"pending": "p"}})},
+			it:  valuesItem{Type: "NcpSecretManager", Name: "id1", Stage: "PENDING"}, wantVal: "p",
+			wantRef: &octovaultv1alpha1.ExternalRefStatus{Provider: "NcpSecretManager", Name: "id1", VersionID: "v9",
+				VersionStages: []string{"PENDING"}, Key: "K"}},
+		{name: "ncp blank stage is active",
+			rec: &OctoVaultReconciler{NcpSM: stagedSource("", map[string]map[string]string{"id1": {"active": "a"}})},
+			it:  valuesItem{Type: "NcpSecretManager", Name: "id1", Stage: "  "}, wantVal: "a",
+			wantRef: &octovaultv1alpha1.ExternalRefStatus{Provider: "NcpSecretManager", Name: "id1",
+				VersionStages: []string{"ACTIVE"}, Key: "K"}},
 	}
 	for _, tc := range cases {
 		val, ref, f := tc.rec.resolveSecretItem(ctx, "K", tc.it)

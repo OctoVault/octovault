@@ -40,8 +40,10 @@ func TestClassify_SummaryIsTheErrorCodeOnly(t *testing.T) {
 		return "User: arn:aws:sts::123456789012:assumed-role/octovault/" + session +
 			" is not authorized to perform: secretsmanager:GetSecretValue"
 	}
-	a := Classify(sdkError(400, "req-1", &smithy.GenericAPIError{Code: "AccessDeniedException", Message: msg("1700000000")}))
-	b := Classify(sdkError(400, "req-2", &smithy.GenericAPIError{Code: "AccessDeniedException", Message: msg("1700003600")}))
+	a := Classify(sdkError(400, "req-1",
+		&smithy.GenericAPIError{Code: "AccessDeniedException", Message: msg("1700000000")}))
+	b := Classify(sdkError(400, "req-2",
+		&smithy.GenericAPIError{Code: "AccessDeniedException", Message: msg("1700003600")}))
 
 	assert.Equal(t, "AccessDeniedException", a.Error())
 	assert.Equal(t, a.Error(), b.Error())
@@ -54,7 +56,8 @@ func TestClassify_SummaryIsTheErrorCodeOnly(t *testing.T) {
 
 func TestClassify_Temporary(t *testing.T) {
 
-	throttled := Classify(sdkError(400, "r", &smithy.GenericAPIError{Code: "ThrottlingException", Message: "Rate exceeded"}))
+	throttled := Classify(sdkError(400, "r",
+		&smithy.GenericAPIError{Code: "ThrottlingException", Message: "Rate exceeded"}))
 	assert.True(t, apierr.IsTemporary(throttled))
 
 	unavailable := Classify(sdkError(503, "r", errors.New("service unavailable")))

@@ -45,7 +45,8 @@ func TestOctoVault_ParameterStore_WithDecryption_IsPassedThrough(t *testing.T) {
 	ps := nameEchoSource("7")
 	rec.AwsPS = ps
 
-	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}})
+	_, err := rec.Reconcile(ctx,
+		reconcile.Request{NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}})
 	require.NoError(t, err)
 
 	withDecryption := map[string]bool{}

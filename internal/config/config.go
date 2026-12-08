@@ -213,7 +213,8 @@ func (e *envReader) apiURL(key string) *url.URL {
 	if u.Scheme != "https" || u.Opaque != "" || u.Hostname() == "" || u.User != nil ||
 		u.RawQuery != "" || u.ForceQuery || strings.Contains(v, "#") {
 
-		e.fail(key, u.Redacted(), "an https URL with a host and no credentials, query or fragment, such as https://ghe.example.com/api/v3")
+		e.fail(key, u.Redacted(),
+			"an https URL with a host and no credentials, query or fragment, such as https://ghe.example.com/api/v3")
 		return nil
 	}
 

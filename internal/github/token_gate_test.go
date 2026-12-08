@@ -35,7 +35,8 @@ func TestTokenGate_SharesRejectedToken(t *testing.T) {
 	require.ErrorAs(t, err, new(*AccessDeniedError), "got %v", err)
 	require.Len(t, stub.requests, 1)
 
-	require.ErrorAs(t, checkErr(c.CheckAccess(context.Background(), "github.com/acme", "revoked")), new(*AccessDeniedError))
+	require.ErrorAs(t, checkErr(c.CheckAccess(context.Background(), "github.com/acme", "revoked")),
+		new(*AccessDeniedError))
 	_, _, err = f.Fetch(context.Background(), src, "revoked")
 	require.ErrorAs(t, err, new(*AccessDeniedError), "got %v", err)
 	require.Len(t, stub.requests, 1, "the rejected token is not sent again")

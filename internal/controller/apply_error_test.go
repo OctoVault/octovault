@@ -85,7 +85,8 @@ func TestOctoVault_ApplyError_PermanentBacksOff_TransientRetries(t *testing.T) {
 			field.ErrorList{field.TooLong(field.NewPath("data"), "", 1048576)})},
 		// 403 은 RBAC 뿐 아니라 quota 초과, 네임스페이스 준비 전 같은 저절로 풀리는 상태에서도 난다.
 		{name: "Forbidden", err: apierrors.NewForbidden(gr, "target", errors.New("no create permission"))},
-		{name: "ForbiddenQuota", err: apierrors.NewForbidden(gr, "target", errors.New("exceeded quota: q, requested: configmaps=1, used: configmaps=10, limited: configmaps=10"))},
+		{name: "ForbiddenQuota", err: apierrors.NewForbidden(gr, "target",
+			errors.New("exceeded quota: q, requested: configmaps=1, used: configmaps=10, limited: configmaps=10"))},
 		{name: "BadRequest", permanent: true, err: apierrors.NewBadRequest("bad")},
 		{name: "TooLarge", permanent: true, err: apierrors.NewRequestEntityTooLargeError("too large")},
 		{name: "ServerTimeout", err: apierrors.NewServerTimeout(gr, "create", 1)},
@@ -181,7 +182,8 @@ func TestOctoVault_ApplyError_NonConflictResetsConflictCount(t *testing.T) {
 	next = conflict
 	_, err = rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 	require.Error(t, err)
-	assert.NotContains(t, readyMessage(), "cannot be fulfilled", "the conflict after a non-conflict failure is the first of a new run")
+	assert.NotContains(t, readyMessage(), "cannot be fulfilled",
+		"the conflict after a non-conflict failure is the first of a new run")
 }
 
 // 대상 쓰기의 conflict 가 계속되면(다른 주체가 대상을 계속 고침) 조용한 재시도를 멈추고 ApplyFailed 로 드러낸다.
@@ -196,10 +198,12 @@ func TestOctoVault_ApplyError_PersistentConflictBecomesApplyFailed(t *testing.T)
 	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 	require.NoError(t, err)
 
-	rec.Git = &staticFetcher{files: map[string][]byte{path: []byte("metadata:\n  type: ConfigMap\nspec:\n  data:\n    - key: k\n      value: changed\n")}, rev: "rev2"}
+	changedValues := []byte("metadata:\n  type: ConfigMap\nspec:\n  data:\n    - key: k\n      value: changed\n")
+	rec.Git = &staticFetcher{files: map[string][]byte{path: changedValues}, rev: "rev2"}
 	conflict := apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, "target", errors.New("modified"))
 	rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
-		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch,
+			opts ...client.PatchOption) error {
 			if _, ok := obj.(*octovaultv1alpha1.OctoVault); ok {
 
 				return c.Patch(ctx, obj, patch, opts...)

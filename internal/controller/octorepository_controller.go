@@ -127,7 +127,8 @@ func (r *OctoRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 }
 
 // sync 자격증명을 검증하고 orepo.Status 를 고친다(기록은 Reconcile 이 한다). 실패는 에러로 알린다(settle).
-func (r *OctoRepositoryReconciler) sync(ctx context.Context, orepo *octovaultv1alpha1.OctoRepository) (ctrl.Result, error) {
+func (r *OctoRepositoryReconciler) sync(ctx context.Context,
+	orepo *octovaultv1alpha1.OctoRepository) (ctrl.Result, error) {
 
 	if err := validateOrganization(orepo); err != nil {
 
@@ -172,7 +173,8 @@ func ownerOf(o *octovaultv1alpha1.OctoRepository) string {
 	return owner
 }
 
-func (r *OctoRepositoryReconciler) checkAccess(ctx context.Context, o *octovaultv1alpha1.OctoRepository, pwd string) (ghclient.AccessResult, error) {
+func (r *OctoRepositoryReconciler) checkAccess(ctx context.Context, o *octovaultv1alpha1.OctoRepository,
+	pwd string) (ghclient.AccessResult, error) {
 
 	access, err := r.Checker.CheckAccess(ctx, o.Spec.Organization, pwd)
 	if err == nil {
@@ -240,14 +242,17 @@ func (r *OctoRepositoryReconciler) setSynced(o *octovaultv1alpha1.OctoRepository
 	// 프로브는 토큰이 유효하고 owner 가 보인다는 것까지만 확인한다. 개별 저장소 접근은
 	// 각 OctoVault 의 fetch 에서 드러나므로, 메시지가 그 이상을 약속하지 않게 한다.
 	reason := octovaultv1alpha1.ReasonAccessible
-	o.Status.Message = fmt.Sprintf("organization %q is accessible (token is valid; repository access is checked by each OctoVault)", org)
+	o.Status.Message = fmt.Sprintf("organization %q is accessible (token is valid; repository access is checked by "+
+		"each OctoVault)", org)
 	if access.result.LimitedToPublic {
 
 		reason = octovaultv1alpha1.ReasonAccessibleLimitedToPublic
-		o.Status.Message = fmt.Sprintf("organization %q is accessible, but the token lacks the \"repo\" scope: only public repositories can be read", org)
+		o.Status.Message = fmt.Sprintf("organization %q is accessible, but the token lacks the \"repo\" scope: only "+
+			"public repositories can be read", org)
 	}
 
-	o.Status.Conditions = upsertReadyCondition(o.Status.Conditions, o.Generation, metav1.ConditionTrue, reason, o.Status.Message)
+	o.Status.Conditions = upsertReadyCondition(o.Status.Conditions, o.Generation, metav1.ConditionTrue, reason,
+		o.Status.Message)
 }
 
 // writeStatus reconcile 이 계산한 상태가 before 와 다르면 한 번 기록하고(statusRules.write), 검증 결과가
@@ -261,7 +266,8 @@ func (r *OctoRepositoryReconciler) writeStatus(ctx context.Context, before, o *o
 		case ready.Status != metav1.ConditionTrue, ready.Reason == octovaultv1alpha1.ReasonAccessibleLimitedToPublic:
 			r.Recorder.Eventf(o, nil, corev1.EventTypeWarning, ready.Reason, ActionCheckAccess, "%s", ready.Message)
 		default:
-			r.Recorder.Eventf(o, nil, corev1.EventTypeNormal, octovaultv1alpha1.ReasonAccessible, ActionCheckAccess, "organization %s is accessible; secret=%s", ownerOf(o), o.Status.SyncedSecretName)
+			r.Recorder.Eventf(o, nil, corev1.EventTypeNormal, octovaultv1alpha1.ReasonAccessible, ActionCheckAccess,
+				"organization %s is accessible; secret=%s", ownerOf(o), o.Status.SyncedSecretName)
 		}
 	})
 }
@@ -272,7 +278,8 @@ func (r *OctoRepositoryReconciler) setupWithManager(mgr ctrl.Manager) error {
 	r.Recorder = limitEventNotes(r.Recorder)
 
 	// 자격증명 Secret -> OctoRepository (IndexCredentialsRef). 반응할 변경은 credentialsSecretEvents 를 본다.
-	mapSecretToOrepo := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+	mapSecretToOrepo := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context,
+		obj client.Object) []reconcile.Request {
 
 		secret := client.ObjectKeyFromObject(obj)
 		names, err := octoRepositoriesUsing(ctx, r.Client, secret)

@@ -192,7 +192,8 @@ func (r *OctoVaultReconciler) finalize(ctx context.Context, ov *octovaultv1alpha
 			return fmt.Errorf("release targets (keeping the finalizer): %w", err)
 		}
 
-		if err := r.patchFinalizers(ctx, ov, func(obj client.Object) { controllerutil.RemoveFinalizer(obj, FinalizerOV) }); err != nil {
+		if err := r.patchFinalizers(ctx, ov,
+			func(obj client.Object) { controllerutil.RemoveFinalizer(obj, FinalizerOV) }); err != nil {
 
 			return fmt.Errorf("remove finalizer: %w", err)
 		}
@@ -211,7 +212,8 @@ func (r *OctoVaultReconciler) ensureFinalizer(ctx context.Context, ov *octovault
 		return nil
 	}
 
-	if err := r.patchFinalizers(ctx, ov, func(obj client.Object) { controllerutil.AddFinalizer(obj, FinalizerOV) }); err != nil {
+	if err := r.patchFinalizers(ctx, ov,
+		func(obj client.Object) { controllerutil.AddFinalizer(obj, FinalizerOV) }); err != nil {
 
 		return fmt.Errorf("add finalizer: %w", err)
 	}
@@ -226,7 +228,8 @@ func (r *OctoVaultReconciler) ensureFinalizer(ctx context.Context, ov *octovault
 //     octovaults 에는 update 권한이 필요 없다.
 //   - resourceVersion 을 함께 보낸다(optimistic lock). merge patch 는 리스트를 통째로 바꾸므로, 그사이 다른 주체가
 //     붙인 파이널라이저를 낡은 목록으로 덮지 않고 conflict 로 실패해 다시 읽는다.
-func (r *OctoVaultReconciler) patchFinalizers(ctx context.Context, ov *octovaultv1alpha1.OctoVault, mutate func(client.Object)) error {
+func (r *OctoVaultReconciler) patchFinalizers(ctx context.Context, ov *octovaultv1alpha1.OctoVault,
+	mutate func(client.Object)) error {
 
 	before := ov.DeepCopy()
 	mutate(ov)
@@ -238,7 +241,8 @@ func (r *OctoVaultReconciler) patchFinalizers(ctx context.Context, ov *octovault
 //
 // 에러로 실패를 알린다. syncFailure 는 상태에 남고, reconcile.TerminalError 로 감싼 실패는 poll 주기에,
 // 그 밖의 에러는 rate limiter 간격으로 다시 시도한다(settle).
-func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.OctoVault, poll time.Duration) (ctrl.Result, error) {
+func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.OctoVault,
+	poll time.Duration) (ctrl.Result, error) {
 
 	// spec 만으로 알 수 있는 실패는 어떤 호출(Kubernetes, GitHub, 외부 소스)보다 먼저 본다. 고칠 때까지 poll 마다
 	// 호출을 쓰지 않게 한다.
@@ -261,7 +265,8 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 
 	// values.yaml 이 참조하는 외부 시크릿은 이 OctoRepository 의 허용 목록 가운데 OctoVault 의 네임스페이스에
 	// 적용되는 항목 안에서만 조회한다.
-	ctx = withExternalSecretPolicy(ctx, newExternalSecretPolicy(access.orepo, ov.Namespace, r.RequireExternalSecretAllowlist))
+	ctx = withExternalSecretPolicy(ctx,
+		newExternalSecretPolicy(access.orepo, ov.Namespace, r.RequireExternalSecretAllowlist))
 
 	// 2) Fetch values.yaml
 	valuesYAML, rev, err := r.tryFetch(ctx, access)
@@ -311,7 +316,8 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 
 			cause := kubeCause(err)
 			staleErrs = append(staleErrs, cause)
-			staleMsgs = append(staleMsgs, fmt.Sprintf("the previous %s %s/%s: %v", stale.name(), targetNS, ov.Spec.TargetName, cause))
+			staleMsgs = append(staleMsgs,
+				fmt.Sprintf("the previous %s %s/%s: %v", stale.name(), targetNS, ov.Spec.TargetName, cause))
 		}
 	}
 
@@ -341,7 +347,8 @@ func validateTargetNamespace(ov *octovaultv1alpha1.OctoVault) error {
 	if ns := ov.Spec.TargetNamespace; ns != "" && ns != ov.Namespace {
 
 		return permanentFailure(octovaultv1alpha1.ReasonInvalidTargetNamespace,
-			fmt.Sprintf("targetNamespace %q must match OctoVault namespace %q: cross-namespace targets are not supported; remove spec.targetNamespace", ns, ov.Namespace))
+			fmt.Sprintf("targetNamespace %q must match OctoVault namespace %q: cross-namespace targets are not "+
+				"supported; remove spec.targetNamespace", ns, ov.Namespace))
 	}
 
 	return nil
@@ -362,7 +369,8 @@ func (r *OctoVaultReconciler) loadRepoAccess(ctx context.Context, ov *octovaultv
 	if err := r.Get(ctx, types.NamespacedName{Name: ov.Spec.OctoRepositoryRef.Name}, &orepo); err != nil {
 		if apierrors.IsNotFound(err) {
 
-			return repoAccess{}, permanentFailure(octovaultv1alpha1.ReasonOctoRepositoryNotFound, fmt.Sprintf("no OctoRepository %q", ov.Spec.OctoRepositoryRef.Name))
+			return repoAccess{}, permanentFailure(octovaultv1alpha1.ReasonOctoRepositoryNotFound,
+				fmt.Sprintf("no OctoRepository %q", ov.Spec.OctoRepositoryRef.Name))
 		}
 
 		return repoAccess{}, fmt.Errorf("failed to get OctoRepository %q: %w", ov.Spec.OctoRepositoryRef.Name, err)
@@ -372,7 +380,8 @@ func (r *OctoVaultReconciler) loadRepoAccess(ctx context.Context, ov *octovaultv
 	// 다른 팀의 토큰으로 private repo 를 읽는 경로가 된다.
 	if !namespaceAllowed(orepo.Spec.AllowedNamespaces, ov.Namespace, r.RequireAllowedNamespaces) {
 
-		return repoAccess{}, permanentFailure(octovaultv1alpha1.ReasonNamespaceNotAllowed, namespaceNotAllowedMessage(&orepo, ov.Namespace))
+		return repoAccess{}, permanentFailure(octovaultv1alpha1.ReasonNamespaceNotAllowed,
+			namespaceNotAllowedMessage(&orepo, ov.Namespace))
 	}
 
 	// 사용자가 적은 저장소와 실제로 읽는 저장소가 같아야 한다. "owner/repo" 의 owner 가 조직과 다르거나 경로에
@@ -404,10 +413,12 @@ func contentRefFailure(orepo *octovaultv1alpha1.OctoRepository, err error) error
 	if errors.As(err, &mismatch) {
 
 		return permanentFailure(octovaultv1alpha1.ReasonRepositoryOwnerMismatch,
-			fmt.Sprintf("repository owner %q does not match OctoRepository organization %q", mismatch.RepositoryOwner, orepo.Spec.Organization))
+			fmt.Sprintf("repository owner %q does not match OctoRepository organization %q", mismatch.RepositoryOwner,
+				orepo.Spec.Organization))
 	}
 
-	return permanentFailure(octovaultv1alpha1.ReasonInvalidRepositoryReference, fmt.Sprintf("OctoRepository %q: %v", orepo.Name, err))
+	return permanentFailure(octovaultv1alpha1.ReasonInvalidRepositoryReference,
+		fmt.Sprintf("OctoRepository %q: %v", orepo.Name, err))
 }
 
 // tryFetch values.yaml 을 받는다. 실패는 poll 주기에(rate limit 이면 GitHub 이 알려준 리셋 시각에) 다시 본다.
@@ -442,7 +453,8 @@ func (r *OctoVaultReconciler) tryFetch(ctx context.Context, access repoAccess) (
 		}
 
 		// 네트워크 오류, 타임아웃, 5xx 는 Ready=Unknown 으로 남긴다. 어느 쪽이든 poll 주기에 다시 본다.
-		return nil, gitRevision{}, reconcile.TerminalError(externalFailure(octovaultv1alpha1.ReasonFetchFailed, fmt.Sprintf("failed to fetch values: %v", err), err))
+		return nil, gitRevision{}, reconcile.TerminalError(externalFailure(octovaultv1alpha1.ReasonFetchFailed,
+			fmt.Sprintf("failed to fetch values: %v", err), err))
 	}
 
 	return valuesYAML, gitRevision{value: rev}, nil
@@ -458,13 +470,15 @@ func (r *OctoVaultReconciler) tryFetch(ctx context.Context, access repoAccess) (
 //
 // 비교는 대상의 data-hash 어노테이션으로 한다. 해시를 status 에 두면 대상(Secret)을 읽을 수 없고 OctoVault 만
 // 읽을 수 있는 사용자에게 값의 해시가 드러나, 짧거나 짐작할 수 있는 값은 대입으로 알아낼 수 있다.
-func (r *OctoVaultReconciler) revisionFor(ov *octovaultv1alpha1.OctoVault, rev gitRevision, previous metav1.Object, dataHash string) string {
+func (r *OctoVaultReconciler) revisionFor(ov *octovaultv1alpha1.OctoVault, rev gitRevision, previous metav1.Object,
+	dataHash string) string {
 	if rev.lookupErr == nil {
 
 		return rev.value
 	}
 
-	if previous == nil || ov.Status.ObservedRef != r.effectiveRef(ov) || previous.GetAnnotations()[AnnoDataHash] != dataHash {
+	if previous == nil || ov.Status.ObservedRef != r.effectiveRef(ov) ||
+		previous.GetAnnotations()[AnnoDataHash] != dataHash {
 
 		return RevisionUnresolved
 	}
@@ -503,8 +517,8 @@ type warning struct {
 
 // warnOnce 같은 OctoVault 의 같은 v 는 한 번만 로그와 Warning 이벤트로 알린다. slot 은 objectState 에서 이 경고의
 // 기록을 고른다(warnChanged). v 가 비면 알릴 것이 없다는 뜻이고 기록을 지운다. w 는 알릴 때만 부른다.
-func (r *OctoVaultReconciler) warnOnce(ctx context.Context, ov *octovaultv1alpha1.OctoVault, slot func(*objectState) *string,
-	v string, w func() warning) {
+func (r *OctoVaultReconciler) warnOnce(ctx context.Context, ov *octovaultv1alpha1.OctoVault,
+	slot func(*objectState) *string, v string, w func() warning) {
 
 	warn := false
 	r.state(ov, func(s *objectState) { warn = warnChanged(slot(s), v) })
@@ -535,7 +549,8 @@ func namespaceNotAllowedMessage(orepo *octovaultv1alpha1.OctoRepository, ns stri
 	if len(orepo.Spec.AllowedNamespaces) == 0 {
 
 		return fmt.Sprintf("OctoRepository %q has no allowedNamespaces and the controller requires them "+
-			"(--require-allowed-namespaces): add %q, or %q to allow every namespace", orepo.Name, ns, octovaultv1alpha1.AllNamespaces)
+			"(--require-allowed-namespaces): add %q, or %q to allow every namespace", orepo.Name, ns,
+			octovaultv1alpha1.AllNamespaces)
 	}
 
 	return fmt.Sprintf("OctoRepository %q does not allow namespace %q", orepo.Name, ns)

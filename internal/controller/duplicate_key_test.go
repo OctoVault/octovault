@@ -32,8 +32,10 @@ func TestValidateDataKeys(t *testing.T) {
 		{name: "empty", items: []valuesItem{{Key: "a"}, {Key: "  "}}, wantMsg: "data[1].key must be non-empty"},
 		{name: "space inside", items: []valuesItem{{Key: "my key"}}, wantMsg: `data[0].key "my key" is not a valid key`},
 		{name: "slash", items: []valuesItem{{Key: "a/b"}}, wantMsg: `data[0].key "a/b" is not a valid key`},
-		{name: "duplicate", items: []valuesItem{{Key: "a"}, {Key: "a"}}, wantMsg: `duplicate data.key "a": data[0].key "a" and data[1].key "a"`},
-		{name: "duplicate after trim", items: []valuesItem{{Key: "a"}, {Key: "b"}, {Key: " a "}}, wantMsg: `duplicate data.key "a": data[0].key "a" and data[2].key " a "`},
+		{name: "duplicate", items: []valuesItem{{Key: "a"}, {Key: "a"}},
+			wantMsg: `duplicate data.key "a": data[0].key "a" and data[1].key "a"`},
+		{name: "duplicate after trim", items: []valuesItem{{Key: "a"}, {Key: "b"}, {Key: " a "}},
+			wantMsg: `duplicate data.key "a": data[0].key "a" and data[2].key " a "`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

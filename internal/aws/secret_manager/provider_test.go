@@ -283,7 +283,8 @@ func TestCacheExpiry(t *testing.T) {
 		},
 	}
 	var clock atomic.Int64
-	p := newTestProvider(t, fh, ttlcache.Config{TTL: time.Minute, Now: func() time.Time { return time.Unix(0, clock.Load()) }})
+	p := newTestProvider(t, fh,
+		ttlcache.Config{TTL: time.Minute, Now: func() time.Time { return time.Unix(0, clock.Load()) }})
 
 	// 1회 호출 → 네트워크
 	if _, err := p.Fetch(context.Background(), extsrc.Ref{Name: "ttl/secret"}); err != nil {

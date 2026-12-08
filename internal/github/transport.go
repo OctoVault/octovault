@@ -174,7 +174,8 @@ func (t *authTransport) sendsTokenTo(req *http.Request) bool {
 
 // errTooLarge 기본 미디어 타입으로 1MB 를 넘는 파일을 요청하면 GitHub 는 403 과 code "too_large" 를 돌려준다.
 // 권한 문제로 보고하면 원인을 찾기 어렵다. 파일 내용을 받는 요청에서만 확인한다(request).
-var errTooLarge = errors.New("file is larger than 1MB: GitHub's contents API does not return it inline, and a ConfigMap or Secret cannot exceed 1MiB")
+var errTooLarge = errors.New("file is larger than 1MB: GitHub's contents API does not return it inline, and a " +
+	"ConfigMap or Secret cannot exceed 1MiB")
 
 // isTooLarge 403 바디가 too_large 인지. 읽은 바디는 되돌려 놓는다.
 func isTooLarge(resp *http.Response) bool {
@@ -185,8 +186,9 @@ func isTooLarge(resp *http.Response) bool {
 // responseError 성공이 아닌 응답을 분류한다. Fetcher 와 AccessChecker 가 공유하는 단일 분류기다.
 //
 // rate limit 인 403/429 는 apiClient.do 가 이미 RateLimitError 로 바꿨으므로 여기 오는 403 은 권한 문제다.
-// 일시적인 상태 코드(apierr.TemporaryStatus: 408, 429, 5xx)는 일시적 실패(apierr.Error, Temporary)다. 따라가지 않은 리다이렉트(다른 origin 이거나 너무 많은
-// 리다이렉트)도 거절로 다룬다. 그 밖의 코드(401, 403, 404, 400, 410, 422, 451 등)는 같은 요청을 다시 보내도 결과가 같으므로 확정적인 거절(AccessDeniedError)이고, 404 는
+// 일시적인 상태 코드(apierr.TemporaryStatus: 408, 429, 5xx)는 일시적 실패(apierr.Error, Temporary)다.
+// 따라가지 않은 리다이렉트(다른 origin 이거나 너무 많은 리다이렉트)도 거절로 다룬다. 그 밖의 코드(401, 403, 404,
+// 400, 410, 422, 451 등)는 같은 요청을 다시 보내도 결과가 같으므로 확정적인 거절(AccessDeniedError)이고, 404 는
 // errors.Is(err, errNotFound) 로도 알 수 있다.
 func responseError(resp *http.Response) error {
 

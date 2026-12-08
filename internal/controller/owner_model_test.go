@@ -34,7 +34,8 @@ func getTarget(t *testing.T, cl client.Client, obj client.Object) {
 
 func TestOctoVault_NewTarget_HasOwnerUIDAndNoOwnerReference(t *testing.T) {
 
-	fx := newFixture(t, withNamespace(ownershipNS), withValues(ownershipPath, sampleConfigMapYAML), withObjects(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: ownershipNS}}))
+	fx := newFixture(t, withNamespace(ownershipNS), withValues(ownershipPath, sampleConfigMapYAML),
+		withObjects(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: ownershipNS}}))
 	rec, cl, ov := fx.rec, fx.cl, fx.ov
 
 	_, updated := reconcileOwnership(t, rec, cl, ov)
@@ -56,7 +57,8 @@ func TestOctoVault_LegacyOwnerReference_IsMigrated(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name: ownershipTarget, Namespace: ownershipNS,
 			OwnerReferences: []metav1.OwnerReference{
-				{APIVersion: octovaultv1alpha1.GroupVersion.String(), Kind: "OctoVault", Name: fixtureOVName, UID: types.UID("ov-uid"), Controller: &ctrlTrue},
+				{APIVersion: octovaultv1alpha1.GroupVersion.String(), Kind: "OctoVault", Name: fixtureOVName,
+					UID: types.UID("ov-uid"), Controller: &ctrlTrue},
 				{APIVersion: "v1", Kind: "Unrelated", Name: "keep", UID: types.UID("unrelated-uid")},
 			},
 		},
@@ -118,7 +120,8 @@ func TestOctoVault_StaleOwnerUID_IsAdoptedOnlyWithAdopt(t *testing.T) {
 	_, updated := reconcileOwnership(t, rec, cl, ov)
 	assert.Equal(t, "TargetNotOwned", updated.Status.Conditions[0].Reason, "the name alone is not enough")
 
-	fx = newFixture(t, withNamespace(ownershipNS), withValues(ownershipPath, sampleSecretYAML), withObjects(stale(map[string]string{AnnoOVAdopt: "true"})))
+	fx = newFixture(t, withNamespace(ownershipNS), withValues(ownershipPath, sampleSecretYAML),
+		withObjects(stale(map[string]string{AnnoOVAdopt: "true"})))
 	rec, cl, ov = fx.rec, fx.cl, fx.ov
 	_, updated = reconcileOwnership(t, rec, cl, ov)
 	require.Equal(t, octovaultv1alpha1.OVPhaseSynced, updated.Status.Phase)
@@ -138,7 +141,8 @@ func TestMapTargetToOctoVault(t *testing.T) {
 	ctx := context.Background()
 
 	target := func(labels, annotations map[string]string) *metav1.PartialObjectMetadata {
-		return &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: "t", Namespace: "ns", Labels: labels, Annotations: annotations}}
+		return &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: "t", Namespace: "ns", Labels: labels,
+			Annotations: annotations}}
 	}
 	names := func(obj client.Object) []string {
 		reqs := rec.mapTargetToOctoVault(ctx, obj)
@@ -150,12 +154,15 @@ func TestMapTargetToOctoVault(t *testing.T) {
 		return out
 	}
 
-	assert.Equal(t, []string{"short"}, names(target(map[string]string{LabelOVOwnerNS: "ns", LabelOVOwnerName: "short"}, nil)))
-	assert.Equal(t, []string{longName}, names(target(map[string]string{LabelOVOwnerNS: "ns", LabelOVOwnerName: labelSafe(longName)}, nil)),
+	assert.Equal(t, []string{"short"},
+		names(target(map[string]string{LabelOVOwnerNS: "ns", LabelOVOwnerName: "short"}, nil)))
+	assert.Equal(t, []string{longName},
+		names(target(map[string]string{LabelOVOwnerNS: "ns", LabelOVOwnerName: labelSafe(longName)}, nil)),
 		"a hashed owner-name label still maps to the long-named OctoVault")
 	assert.Equal(t, []string{"short"}, names(target(nil, map[string]string{AnnoOVOwnerFull: "ns/short"})),
 		"falls back to the owner annotation when labels are gone")
-	assert.Empty(t, names(target(map[string]string{LabelOVOwnerNS: "ns", LabelOVOwnerName: "short"}, map[string]string{AnnoOVOwnerUID: "someone-else"})),
+	assert.Empty(t, names(target(map[string]string{LabelOVOwnerNS: "ns", LabelOVOwnerName: "short"},
+		map[string]string{AnnoOVOwnerUID: "someone-else"})),
 		"a different owner UID does not map")
 	assert.Empty(t, names(target(nil, nil)), "objects without owner traces are ignored")
 
@@ -178,14 +185,16 @@ func TestMapTargetToOctoVault_AdoptWakesClaimants(t *testing.T) {
 		return &octovaultv1alpha1.OctoVault{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ns", UID: types.UID(uid)},
 			Spec: octovaultv1alpha1.OctoVaultSpec{TargetName: target}}
 	}
-	other := &octovaultv1alpha1.OctoVault{ObjectMeta: metav1.ObjectMeta{Name: "elsewhere", Namespace: "other-ns", UID: "elsewhere-uid"},
+	other := &octovaultv1alpha1.OctoVault{ObjectMeta: metav1.ObjectMeta{Name: "elsewhere", Namespace: "other-ns",
+		UID: "elsewhere-uid"},
 		Spec: octovaultv1alpha1.OctoVaultSpec{TargetName: "t"}}
 	rec := &OctoVaultReconciler{Client: newFakeClient(t,
 		ov("owner", "owner-uid", "t"), ov("waiting", "waiting-uid", "t"), ov("unrelated", "unrelated-uid", "u"), other)}
 	ctx := context.Background()
 
 	names := func(labels, annotations map[string]string) []string {
-		obj := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: "t", Namespace: "ns", Labels: labels, Annotations: annotations}}
+		obj := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: "t", Namespace: "ns", Labels: labels,
+			Annotations: annotations}}
 		reqs := rec.mapTargetToOctoVault(ctx, obj)
 		out := make([]string, 0, len(reqs))
 		for _, r := range reqs {
@@ -197,8 +206,10 @@ func TestMapTargetToOctoVault_AdoptWakesClaimants(t *testing.T) {
 	}
 	owned := map[string]string{LabelOVOwnerNS: "ns", LabelOVOwnerName: "owner"}
 
-	assert.Equal(t, []string{"owner"}, names(owned, map[string]string{AnnoOVOwnerUID: "owner-uid"}), "without ownership inputs only the owner is woken")
-	assert.Equal(t, []string{"owner", "waiting"}, names(owned, map[string]string{AnnoOVOwnerUID: "owner-uid", AnnoOVAdopt: AdoptTrue}),
+	assert.Equal(t, []string{"owner"}, names(owned, map[string]string{AnnoOVOwnerUID: "owner-uid"}),
+		"without ownership inputs only the owner is woken")
+	assert.Equal(t, []string{"owner", "waiting"},
+		names(owned, map[string]string{AnnoOVOwnerUID: "owner-uid", AnnoOVAdopt: AdoptTrue}),
 		"adopt concerns every OctoVault whose targetName matches")
 	assert.Equal(t, []string{"owner", "waiting"}, names(nil, map[string]string{AnnoOVAdopt: AdoptTrue}),
 		"a released target has no owner marks; adopt still reaches the OctoVaults that want it")
@@ -210,7 +221,9 @@ func TestMapTargetToOctoVault_AdoptWakesClaimants(t *testing.T) {
 func TestTargetChanged_OwnerUID(t *testing.T) {
 
 	base := func() *metav1.PartialObjectMetadata {
-		return &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{AnnoOVOwnerUID: "ov"}}}
+		return &metav1.PartialObjectMetadata{
+			ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{AnnoOVOwnerUID: "ov"}},
+		}
 	}
 
 	removed := base()
@@ -230,7 +243,8 @@ func TestOctoVault_LegacyOwnerReferences_AreMigratedEvenWhenSyncFails(t *testing
 			Name: name, Namespace: ownershipNS,
 			Labels: map[string]string{LabelOVOwnerNS: ownershipNS, LabelOVOwnerName: fixtureOVName},
 			OwnerReferences: []metav1.OwnerReference{
-				{APIVersion: octovaultv1alpha1.GroupVersion.String(), Kind: "OctoVault", Name: fixtureOVName, UID: types.UID("ov-uid"), Controller: &ctrlTrue},
+				{APIVersion: octovaultv1alpha1.GroupVersion.String(), Kind: "OctoVault", Name: fixtureOVName,
+					UID: types.UID("ov-uid"), Controller: &ctrlTrue},
 			},
 		}
 	}
@@ -264,7 +278,8 @@ func TestOctoVault_LegacyOwnerReferenceMigration_DoesNotRereadListedConfigMaps(t
 		Name: "previous-target-name", Namespace: ownershipNS,
 		Labels: map[string]string{LabelOVOwnerNS: ownershipNS, LabelOVOwnerName: fixtureOVName},
 		OwnerReferences: []metav1.OwnerReference{
-			{APIVersion: octovaultv1alpha1.GroupVersion.String(), Kind: "OctoVault", Name: fixtureOVName, UID: types.UID("ov-uid"), Controller: &ctrlTrue},
+			{APIVersion: octovaultv1alpha1.GroupVersion.String(), Kind: "OctoVault", Name: fixtureOVName,
+				UID: types.UID("ov-uid"), Controller: &ctrlTrue},
 		},
 	}}
 	fx := newFixture(t, withNamespace(ownershipNS), withValues(ownershipPath, invalidTypeYAML), withObjects(legacyCM))
@@ -272,7 +287,8 @@ func TestOctoVault_LegacyOwnerReferenceMigration_DoesNotRereadListedConfigMaps(t
 
 	gets := 0
 	rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object,
+			opts ...client.GetOption) error {
 			if _, ok := obj.(*corev1.ConfigMap); ok && key.Name == legacyCM.Name {
 
 				gets++
@@ -297,7 +313,8 @@ type listCountingCache struct {
 	lists *int
 }
 
-func (c listCountingCache) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+func (c listCountingCache) Get(ctx context.Context, key client.ObjectKey, obj client.Object,
+	opts ...client.GetOption) error {
 	return c.src.Get(ctx, key, obj, opts...)
 }
 
@@ -311,7 +328,8 @@ func (c listCountingCache) List(ctx context.Context, list client.ObjectList, opt
 // poll 마다 하는 대상 목록 조회(이름을 바꾸기 전 대상 찾기)는 두 종류 모두 그 캐시에서만 하고 API 서버를 부르지 않는다.
 func TestOctoVault_LegacyOwnerReferenceMigration_RunsOnce(t *testing.T) {
 
-	fx := newFixture(t, withNamespace(ownershipNS), withValues(ownershipPath, sampleConfigMapYAML), withObjects(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: ownershipNS}}))
+	fx := newFixture(t, withNamespace(ownershipNS), withValues(ownershipPath, sampleConfigMapYAML),
+		withObjects(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: ownershipNS}}))
 	rec, cl, ov := fx.rec, fx.cl, fx.ov
 
 	apiLists, cacheLists := 0, 0
@@ -333,14 +351,16 @@ func TestOctoVault_LegacyOwnerReferenceMigration_RunsOnce(t *testing.T) {
 	}
 
 	assert.Zero(t, apiLists)
-	assert.Equal(t, (1+polls)*len(targetKinds), cacheLists, "one migration scan, then one renamed-target check per poll, per kind")
+	assert.Equal(t, (1+polls)*len(targetKinds), cacheLists,
+		"one migration scan, then one renamed-target check per poll, per kind")
 }
 
 // 다른 field manager 가 대상의 data 를 고쳐도 apply 는 conflict 없이 되돌린다(ForceOwnership). 예전에는 Get 과
 // Update 사이에 대상이 바뀌면 conflict 가 나 재시도해야 했다.
 func TestOctoVault_FieldOwnedByAnotherManager_IsTakenOverWithoutConflict(t *testing.T) {
 
-	fx := newFixture(t, withNamespace(ownershipNS), withValues(ownershipPath, sampleConfigMapYAML), withObjects(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: ownershipNS}}))
+	fx := newFixture(t, withNamespace(ownershipNS), withValues(ownershipPath, sampleConfigMapYAML),
+		withObjects(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: ownershipNS}}))
 	rec, cl, ov := fx.rec, fx.cl, fx.ov
 
 	_, synced := reconcileOwnership(t, rec, cl, ov)
@@ -427,7 +447,8 @@ func TestOctoVault_StrippedOwnerUID_IsRecoveredFromStatus(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 
-			fx := newFixture(t, withNamespace(ownershipNS), withValues(ownershipPath, sampleConfigMapYAML), withObjects(stripped(tc.objUID)))
+			fx := newFixture(t, withNamespace(ownershipNS), withValues(ownershipPath, sampleConfigMapYAML),
+				withObjects(stripped(tc.objUID)))
 			rec, cl, ov := fx.rec, fx.cl, fx.ov
 			ov.Status.TargetUID = targetObjUID
 			require.NoError(t, cl.Status().Update(context.Background(), ov))
@@ -479,7 +500,8 @@ func TestOctoVault_TargetAdoptedAway_IsNotReclaimedThroughTargetUID(t *testing.T
 		},
 		Data: map[string]string{"keep": "me"},
 	}
-	fx := newFixture(t, withNamespace(ownershipNS), withValues(ownershipPath, sampleConfigMapYAML), withObjects(adoptedAway))
+	fx := newFixture(t, withNamespace(ownershipNS), withValues(ownershipPath, sampleConfigMapYAML),
+		withObjects(adoptedAway))
 	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	ov.Status.TargetUID = targetObjUID
 	require.NoError(t, cl.Status().Update(context.Background(), ov))
@@ -519,13 +541,16 @@ func TestReleaseTarget_UsesOwnedBy(t *testing.T) {
 		Annotations: map[string]string{AnnoOVOwnerFull: "ns/ov", AnnoOVRetainedBy: "ns/ov", AnnoOVRetainedFromUID: "ov-uid"}}
 	require.True(t, releaseTarget(releasedEarlier, ov))
 	assert.Empty(t, releasedEarlier.Labels)
-	assert.Equal(t, map[string]string{AnnoOVRetainedBy: "ns/ov", AnnoOVRetainedFromUID: "ov-uid"}, releasedEarlier.Annotations)
+	assert.Equal(t, map[string]string{AnnoOVRetainedBy: "ns/ov", AnnoOVRetainedFromUID: "ov-uid"},
+		releasedEarlier.Annotations)
 
 	for name, obj := range map[string]*metav1.ObjectMeta{
-		"another OctoVault's owner-uid":     {UID: targetObjUID, Labels: labels("ov"), Annotations: map[string]string{AnnoOVOwnerUID: "b-uid"}},
+		"another OctoVault's owner-uid": {UID: targetObjUID, Labels: labels("ov"),
+			Annotations: map[string]string{AnnoOVOwnerUID: "b-uid"}},
 		"labels point at another OctoVault": {UID: targetObjUID, Labels: labels("ov-b")},
 		"a different object":                {UID: "other", Labels: labels("ov")},
-		"released by another OctoVault":     {UID: "other", Labels: labels("ov"), Annotations: map[string]string{AnnoOVRetainedFromUID: "b-uid"}},
+		"released by another OctoVault": {UID: "other", Labels: labels("ov"),
+			Annotations: map[string]string{AnnoOVRetainedFromUID: "b-uid"}},
 	} {
 		assert.False(t, releaseTarget(obj, ov), name)
 		assert.NotContains(t, obj.Annotations, AnnoOVRetainedBy, name)

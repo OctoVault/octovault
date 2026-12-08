@@ -40,7 +40,8 @@ type noteLimitedRecorder struct {
 	events.EventRecorder
 }
 
-func (r noteLimitedRecorder) Eventf(regarding, related runtime.Object, eventtype, reason, action, note string, args ...any) {
+func (r noteLimitedRecorder) Eventf(regarding, related runtime.Object, eventtype, reason, action, note string,
+	args ...any) {
 
 	r.EventRecorder.Eventf(regarding, related, eventtype, reason, action, "%s",
 		truncateBytes(fmt.Sprintf(note, args...), MaxEventNoteBytes))
@@ -100,7 +101,8 @@ func truncate(msg string, limit int) string {
 // 바뀌어, 이전/다음 상태를 비교하는 statusEqual 류가 변경을 감지하지 못한다.
 // Kubernetes 관례대로 LastTransitionTime 은 Status 가 바뀔 때만 갱신한다(meta.SetStatusCondition).
 // Reason/Message 만 바뀐 것(예: Failed 사유 변경)은 전이가 아니다.
-func upsertReadyCondition(conds []metav1.Condition, generation int64, status metav1.ConditionStatus, reason, msg string) []metav1.Condition {
+func upsertReadyCondition(conds []metav1.Condition, generation int64, status metav1.ConditionStatus,
+	reason, msg string) []metav1.Condition {
 
 	out := slices.Clone(conds)
 	meta.SetStatusCondition(&out, metav1.Condition{

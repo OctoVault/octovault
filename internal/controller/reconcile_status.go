@@ -119,7 +119,8 @@ func (k statusRules[S, P]) normalize(s *S) *[]metav1.Condition {
 // observedGeneration 만 바뀐 기록(결과가 같은 spec 변경, 업그레이드 뒤 첫 기록)은 새 결과가 아니므로 이벤트를
 // 남기지 않는다. 매 poll 마다 남기면 객체 수에 비례해 의미 없는 이벤트가 쌓이고, 기록하지 못한 상태를 이벤트로
 // 알리면 상태와 이벤트가 서로 다른 말을 하게 되므로 기록에 실패하면 이벤트를 남기지 않는다.
-func (k statusRules[S, P]) write(ctx context.Context, c client.Client, before, obj client.Object, prev, next S, announce func(ready *metav1.Condition)) error {
+func (k statusRules[S, P]) write(ctx context.Context, c client.Client, before, obj client.Object, prev, next S,
+	announce func(ready *metav1.Condition)) error {
 	if k.equal(prev, next) {
 
 		return nil

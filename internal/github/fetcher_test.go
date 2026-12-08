@@ -127,7 +127,8 @@ func TestFetcher_Fetch_PerCallRef_CommitWins(t *testing.T) {
 		return jsonResp(http.StatusNotFound, nil), nil
 	}
 
-	values, rev, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/" + owner, Repository: repo, Path: valuesPath, Ref: perRef}), token)
+	values, rev, err := f.Fetch(ctx, mustContentRef(t,
+		ContentSpec{Organization: "github.com/" + owner, Repository: repo, Path: valuesPath, Ref: perRef}), token)
 	require.NoError(t, err)
 	require.Equal(t, []byte("k: v\n"), values)
 	require.Equal(t, commitSHA, rev) // commit sha가 우선
@@ -184,7 +185,8 @@ func TestFetcher_Fetch_CommitLookupFailure_ReturnsContentWithoutRevision(t *test
 		}
 	}
 
-	values, rev, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/" + owner, Repository: repo, Path: valuesPath, Ref: ""}), token)
+	values, rev, err := f.Fetch(ctx, mustContentRef(t,
+		ContentSpec{Organization: "github.com/" + owner, Repository: repo, Path: valuesPath, Ref: ""}), token)
 	_, ok := errors.AsType[*RevisionLookupError](err)
 	require.True(t, ok, "got %v", err)
 	require.Equal(t, []byte("foo: bar\n"), values, "받은 내용은 그대로 돌려줘야 한다")
@@ -203,12 +205,14 @@ func TestFetcher_Fetch_NoCommitForPath_ReturnsContentWithoutRevision(t *testing.
 			return jsonResp(http.StatusOK, []commitResp{}), nil
 		}
 
-		return jsonResp(http.StatusOK, contentResp{Encoding: "base64", Content: b64WithNewline("a: 1"), SHA: "blob", Path: contentsPath(r)}), nil
+		return jsonResp(http.StatusOK,
+			contentResp{Encoding: "base64", Content: b64WithNewline("a: 1"), SHA: "blob", Path: contentsPath(r)}), nil
 	}
 
 	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}, RevisionFromCommit: true})
 
-	values, rev, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
+	values, rev, err := f.Fetch(ctx, mustContentRef(t,
+		ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
 	_, ok := errors.AsType[*RevisionLookupError](err)
 	require.True(t, ok, "got %v", err)
 	require.ErrorContains(t, err, "no commit found")
@@ -230,7 +234,8 @@ func TestFetcher_Fetch_404_OnValues(t *testing.T) {
 		return jsonResp(http.StatusOK, nil), nil
 	}
 
-	_, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/org", Repository: "repo", Path: "values.yaml", Ref: ""}), "t")
+	_, _, err := f.Fetch(ctx, mustContentRef(t,
+		ContentSpec{Organization: "github.com/org", Repository: "repo", Path: "values.yaml", Ref: ""}), "t")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "fetch values.yaml failed")
 	require.Contains(t, err.Error(), "404 not found")
@@ -271,7 +276,8 @@ func TestFetcher_Fetch_DefaultRefUsed_WhenPerCallEmpty(t *testing.T) {
 		}
 	}
 
-	v, rev, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/x", Repository: "y", Path: "values.yaml", Ref: ""}), "tok")
+	v, rev, err := f.Fetch(ctx, mustContentRef(t,
+		ContentSpec{Organization: "github.com/x", Repository: "y", Path: "values.yaml", Ref: ""}), "tok")
 	require.NoError(t, err)
 	require.Equal(t, []byte("a: 1\n"), v)
 	require.Equal(t, "c1", rev)
@@ -309,7 +315,8 @@ func TestFetcher_Fetch_PathEscaping(t *testing.T) {
 		return jsonResp(http.StatusNotFound, nil), nil
 	}
 
-	v, rev, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/octovault", Repository: "octovault", Path: "/" + fp, Ref: "main"}), "")
+	v, rev, err := f.Fetch(ctx, mustContentRef(t,
+		ContentSpec{Organization: "github.com/octovault", Repository: "octovault", Path: "/" + fp, Ref: "main"}), "")
 	require.NoError(t, err)
 	require.Equal(t, []byte("ok\n"), v)
 	require.Equal(t, "c1", rev)
@@ -388,7 +395,8 @@ func TestFetcher_fetchContentBase64_NotAFile(t *testing.T) {
 				return jsonResp(http.StatusOK, tc.resp), nil
 			}
 
-			_, _, err := f.fetchContentBase64(ctx, contentRequest{url: "https://api.github.com/" + tc.name, token: "tok", kind: "contents"})
+			_, _, err := f.fetchContentBase64(ctx,
+				contentRequest{url: "https://api.github.com/" + tc.name, token: "tok", kind: "contents"})
 			require.ErrorContains(t, err, tc.want)
 		})
 	}
@@ -403,15 +411,17 @@ func TestFetcher_Fetch_TooLargeForbiddenIsNotAPermissionError(t *testing.T) {
 
 	stub.handler = func(r *http.Request) (*http.Response, error) {
 		resp := jsonResp(http.StatusForbidden, map[string]any{
-			"message": "This API returns blobs up to 1 MB in size. The requested blob is too large to fetch via the API, but you can use the Git Data API to request blobs up to 100 MB in size.",
-			"errors":  []map[string]string{{"resource": "Blob", "field": "data", "code": "too_large"}},
+			"message": "This API returns blobs up to 1 MB in size. The requested blob is too large to fetch via the " +
+				"API, but you can use the Git Data API to request blobs up to 100 MB in size.",
+			"errors": []map[string]string{{"resource": "Blob", "field": "data", "code": "too_large"}},
 		})
 		resp.Header.Set("X-RateLimit-Remaining", "4999")
 
 		return resp, nil
 	}
 
-	_, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "big.yaml", Ref: ""}), "tok")
+	_, _, err := f.Fetch(ctx, mustContentRef(t,
+		ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "big.yaml", Ref: ""}), "tok")
 	require.ErrorContains(t, err, "larger than 1MB")
 	require.NotContains(t, err.Error(), "lacks access")
 }

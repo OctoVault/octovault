@@ -161,7 +161,8 @@ func permanentFailure(reason, msg string) error {
 // 동기화한 그대로이므로 일시적 실패다(Ready=Unknown).
 func rateLimited(msg string, err error, after time.Duration) error {
 
-	return reconcile.TerminalError(&syncFailure{reason: octovaultv1alpha1.ReasonRateLimited, msg: msg, retryAfter: after, err: err, temporary: true})
+	return reconcile.TerminalError(&syncFailure{reason: octovaultv1alpha1.ReasonRateLimited, msg: msg,
+		retryAfter: after, err: err, temporary: true})
 }
 
 // tokenBusy GitHub 요청을 같은 토큰의 차례를 기다리다 보내지 않았다(github.ErrTokenBusy). 상태를 바꾸지 않고
@@ -253,7 +254,8 @@ func kubeCause(err error) error {
 // 바뀌기 전에는 다시 보지 않는다. 이 실패들은 대부분 Git 의 values.yaml, 외부 시크릿, RBAC 처럼 객체 밖에서
 // 고쳐지므로 poll 주기로 다시 봐야 한다. 그래서 TerminalError 는 "백오프로 재시도하지 않는다"는 표시로만 쓰고
 // 여기서 poll 요청으로 바꾼다.
-func settle(ctx context.Context, res ctrl.Result, err error, poll time.Duration, record func(*syncFailure)) (ctrl.Result, error) {
+func settle(ctx context.Context, res ctrl.Result, err error, poll time.Duration,
+	record func(*syncFailure)) (ctrl.Result, error) {
 
 	var f *syncFailure
 	var silent silentRetry
@@ -317,7 +319,8 @@ func jittered(d time.Duration) time.Duration {
 // (optimistic lock) 그사이 객체가 바뀌었으면 conflict 로 실패한다. 오래된 캐시로 계산한 상태가 더 새 상태를
 // 덮지 않게 하고, 실제로 바뀌지 않은 상태에 대해 이벤트를 남기지 않게 한다.
 func patchStatus(ctx context.Context, c client.Client, before, obj client.Object) error {
-	if err := c.Status().Patch(ctx, obj, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+	if err := c.Status().Patch(ctx, obj,
+		client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
 
 		return fmt.Errorf("failed to update status: %w", err)
 	}

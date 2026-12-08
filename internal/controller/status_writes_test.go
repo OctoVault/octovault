@@ -122,7 +122,8 @@ func TestControllerOptions_UseTheRateLimiter(t *testing.T) {
 	for range 20 {
 		last = repoOpts.RateLimiter.When(req)
 	}
-	assert.Equal(t, DefaultCredentialRecheckInterval, last, "OctoRepository retries never wait longer than its recheck interval")
+	assert.Equal(t, DefaultCredentialRecheckInterval, last,
+		"OctoRepository retries never wait longer than its recheck interval")
 }
 
 func TestSettle(t *testing.T) {
@@ -151,7 +152,8 @@ func TestSettle(t *testing.T) {
 	t.Run("transient failures are recorded and returned", func(t *testing.T) {
 		recorded = nil
 		cause := apierrors.NewInternalError(errors.New("etcd"))
-		_, err := settle(context.Background(), ctrl.Result{}, &syncFailure{reason: "ApplyFailed", msg: "x", err: cause}, poll, recordFailure)
+		_, err := settle(context.Background(), ctrl.Result{}, &syncFailure{reason: "ApplyFailed", msg: "x", err: cause},
+			poll, recordFailure)
 		require.ErrorIs(t, err, cause)
 		assert.Equal(t, []string{"ApplyFailed: x"}, recorded)
 	})
@@ -170,7 +172,8 @@ func TestSettle(t *testing.T) {
 	t.Run("network errors are summarized so the message stays the same between attempts", func(t *testing.T) {
 		var got *syncFailure
 		dialErr := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connect: connection refused")}
-		_, err := settle(context.Background(), ctrl.Result{}, fmt.Errorf("get configmap: %w", dialErr), poll, func(f *syncFailure) { got = f })
+		_, err := settle(context.Background(), ctrl.Result{}, fmt.Errorf("get configmap: %w", dialErr), poll,
+			func(f *syncFailure) { got = f })
 		require.Error(t, err)
 		require.NotNil(t, got)
 		assert.Equal(t, "kubernetes API request failed: network error", got.msg)
@@ -214,12 +217,14 @@ func TestOctoVault_StatusWriteFailure_IsReturned(t *testing.T) {
 			recorder := events.NewFakeRecorder(64)
 			rec.Recorder = recorder
 			rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
-				SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object,
+					patch client.Patch, opts ...client.SubResourcePatchOption) error {
 					return tc.err
 				},
 			})
 
-			res, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}})
+			res, err := rec.Reconcile(ctx,
+				reconcile.Request{NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}})
 			require.ErrorIs(t, err, tc.err)
 			assert.Zero(t, res)
 			assert.Zero(t, countSynced(drainEvents(recorder)), "no event may claim a status that was not written")
@@ -236,7 +241,8 @@ func TestOctoRepository_NonConflictStatusWriteFailure_IsReturned(t *testing.T) {
 		withOrganization("github.com/octovault"),
 		withChecker(deniedChecker{}),
 		withInterceptor(interceptor.Funcs{
-			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object,
+				patch client.Patch, opts ...client.SubResourcePatchOption) error {
 				return errForbidden
 			},
 		}),
@@ -273,7 +279,8 @@ func TestSettle_JittersRequeue(t *testing.T) {
 	seen := map[time.Duration]bool{}
 	for range 50 {
 
-		res, err := settle(context.Background(), ctrl.Result{RequeueAfter: DefaultPollInterval}, nil, DefaultPollInterval, func(*syncFailure) {})
+		res, err := settle(context.Background(), ctrl.Result{RequeueAfter: DefaultPollInterval}, nil,
+			DefaultPollInterval, func(*syncFailure) {})
 		require.NoError(t, err)
 		assertRequeueAfter(t, DefaultPollInterval, res.RequeueAfter)
 		seen[res.RequeueAfter] = true

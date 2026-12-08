@@ -235,7 +235,8 @@ func NewTokenGate(now func() time.Time) *TokenGate {
 		now = time.Now
 	}
 
-	return &TokenGate{now: now, slotWait: maxSlotWait, tokens: map[tokenFingerprint]*tokenState{}, lanes: map[tokenFingerprint]*lane{}}
+	return &TokenGate{now: now, slotWait: maxSlotWait, tokens: map[tokenFingerprint]*tokenState{},
+		lanes: map[tokenFingerprint]*lane{}}
 }
 
 // unauthorizedError 401 의 분류. 실제 401 응답(responseError)과 기억한 401(admit)이 같은 값을 쓴다.
@@ -578,14 +579,17 @@ func (g *TokenGate) Collect(ch chan<- prometheus.Metric) {
 
 	for key, snap := range picked {
 
-		ch <- prometheus.MustNewConstMetric(ovmetrics.RateLimitRemainingDesc, prometheus.GaugeValue, float64(snap.Remaining), key.resource, key.cred)
+		ch <- prometheus.MustNewConstMetric(ovmetrics.RateLimitRemainingDesc, prometheus.GaugeValue,
+			float64(snap.Remaining), key.resource, key.cred)
 		if snap.Limit > 0 {
 
-			ch <- prometheus.MustNewConstMetric(ovmetrics.RateLimitTotalDesc, prometheus.GaugeValue, float64(snap.Limit), key.resource, key.cred)
+			ch <- prometheus.MustNewConstMetric(ovmetrics.RateLimitTotalDesc, prometheus.GaugeValue,
+				float64(snap.Limit), key.resource, key.cred)
 		}
 		if !snap.Reset.IsZero() {
 
-			ch <- prometheus.MustNewConstMetric(ovmetrics.RateLimitResetDesc, prometheus.GaugeValue, float64(snap.Reset.Unix()), key.resource, key.cred)
+			ch <- prometheus.MustNewConstMetric(ovmetrics.RateLimitResetDesc, prometheus.GaugeValue,
+				float64(snap.Reset.Unix()), key.resource, key.cred)
 		}
 	}
 

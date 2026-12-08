@@ -19,10 +19,13 @@ func TestRepositoryToken_RequiresOptInLabel(t *testing.T) {
 
 	orepo := &octovaultv1alpha1.OctoRepository{
 		ObjectMeta: metav1.ObjectMeta{Name: "orepo"},
-		Spec:       octovaultv1alpha1.OctoRepositorySpec{CredentialsRef: octovaultv1alpha1.NamespacedObjectRef{Name: "pat", Namespace: "team-a"}},
+		Spec: octovaultv1alpha1.OctoRepositorySpec{
+			CredentialsRef: octovaultv1alpha1.NamespacedObjectRef{Name: "pat", Namespace: "team-a"},
+		},
 	}
 	secret := func(labels map[string]string) *corev1.Secret {
-		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "pat", Namespace: "team-a", Labels: labels}, Data: map[string][]byte{"password": []byte("tok")}}
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "pat", Namespace: "team-a", Labels: labels},
+			Data: map[string][]byte{"password": []byte("tok")}}
 	}
 
 	for name, tc := range map[string]struct {

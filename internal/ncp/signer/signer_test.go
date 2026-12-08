@@ -18,7 +18,8 @@ func TestSignature_Golden(t *testing.T) {
 		name, method, uri, want string
 	}{
 		{"list", http.MethodGet, "/api/v1/secrets", "Nxjx0bnhlFp7Bq5YsMkLcihRrDln96pJ1zGG7HagyMg="},
-		{"ocapi prefix", http.MethodGet, "/secretmanager/api/v1/secrets/abc123/values", "wa63/HgOrDL8c0bgLTJnNBWpYvbuiRF168FYvaIfT50="},
+		{"ocapi prefix", http.MethodGet, "/secretmanager/api/v1/secrets/abc123/values",
+			"wa63/HgOrDL8c0bgLTJnNBWpYvbuiRF168FYvaIfT50="},
 		{"query", http.MethodGet, "/api/v1/secrets?pageNo=2", "yFasnzmn+QdrIccgSLyWQ9ruZZUaC9Os4XKvDxxyUJI="},
 	}
 	for _, tc := range cases {
@@ -29,7 +30,8 @@ func TestSignature_Golden(t *testing.T) {
 // 서명 대상은 호스트를 뺀 경로 전체다. 엔드포인트의 경로 접두사(/secretmanager)와 쿼리가 들어가야 한다.
 func TestSign_UsesFullRequestURI(t *testing.T) {
 
-	req, err := http.NewRequest(http.MethodGet, "https://ocapi-kr.ncloud.com/secretmanager/api/v1/secrets/abc123/values", nil)
+	req, err := http.NewRequest(http.MethodGet,
+		"https://ocapi-kr.ncloud.com/secretmanager/api/v1/secrets/abc123/values", nil)
 	require.NoError(t, err)
 
 	key := Key{AccessKey: "AKTEST", SecretKey: "SKTEST"}

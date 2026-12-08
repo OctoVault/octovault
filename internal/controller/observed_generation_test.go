@@ -163,7 +163,8 @@ func TestOctoRepository_ObservedGeneration_TransientAndGenerationOnly(t *testing
 		withOrganization("github.com/octovault"),
 		withRepository(func(r *octovaultv1alpha1.OctoRepository) { r.Generation = 4 }),
 		withInterceptor(interceptor.Funcs{
-			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object,
+				opts ...client.GetOption) error {
 				if _, ok := obj.(*corev1.Secret); ok && failSecret {
 
 					return apierrors.NewInternalError(errors.New("etcd unavailable"))
@@ -198,7 +199,8 @@ func TestOctoRepository_ObservedGeneration_TransientAndGenerationOnly(t *testing
 
 	var got octovaultv1alpha1.OctoRepository
 	require.NoError(t, cl.Get(ctx, req.NamespacedName, &got))
-	assert.Equal(t, gen-1, got.Status.ObservedGeneration, "a transient Secret read failure must not claim the new generation")
+	assert.Equal(t, gen-1, got.Status.ObservedGeneration,
+		"a transient Secret read failure must not claim the new generation")
 	ready := meta.FindStatusCondition(got.Status.Conditions, CondReady)
 	require.NotNil(t, ready)
 	assert.Equal(t, metav1.ConditionUnknown, ready.Status, "the failure is visible in the status, not only in the logs")
@@ -211,5 +213,6 @@ func TestOctoRepository_ObservedGeneration_TransientAndGenerationOnly(t *testing
 	require.NoError(t, err)
 	require.NoError(t, cl.Get(ctx, req.NamespacedName, &got))
 	assert.Equal(t, gen, got.Status.ObservedGeneration)
-	assert.Equal(t, 1, countEvents(drainEvents(r.Recorder), "Normal Accessible"), "recovering from the failure is a new result")
+	assert.Equal(t, 1, countEvents(drainEvents(r.Recorder), "Normal Accessible"),
+		"recovering from the failure is a new result")
 }

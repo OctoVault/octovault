@@ -16,7 +16,8 @@ func targetSecretDataHash(t *testing.T, cl client.Client, ov *octovaultv1alpha1.
 	t.Helper()
 
 	var sec corev1.Secret
-	require.NoError(t, cl.Get(context.Background(), client.ObjectKey{Namespace: ov.Namespace, Name: ov.Spec.TargetName}, &sec))
+	require.NoError(t,
+		cl.Get(context.Background(), client.ObjectKey{Namespace: ov.Namespace, Name: ov.Spec.TargetName}, &sec))
 
 	return sec.Annotations[AnnoDataHash]
 }

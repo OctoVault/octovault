@@ -44,7 +44,8 @@ func TestCredentialsSecretEvents(t *testing.T) {
 	assert.False(t, update(secret(true, "a", nil), secret(true, "a", nil)), "a resync")
 	assert.False(t, update(secret(true, "a", nil), secret(true, "a", map[string]string{"x": "y"})),
 		"a metadata-only write does not change the token")
-	assert.True(t, update(secret(true, "a", nil), secret(false, "a", nil)), "removing the label makes the token unreadable")
+	assert.True(t, update(secret(true, "a", nil), secret(false, "a", nil)),
+		"removing the label makes the token unreadable")
 	assert.True(t, update(secret(false, "a", nil), secret(true, "a", nil)), "adding the label makes it readable")
 	assert.False(t, update(secret(false, "a", nil), secret(false, "b", nil)), "an unlabelled Secret is never read")
 

@@ -75,7 +75,8 @@ func (s *tokenServer) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	if strings.Contains(r.URL.Path, "/contents/") {
 
-		return jsonResp(http.StatusOK, contentResp{Type: "file", Encoding: "base64", Content: b64WithNewline("k: v\n"), Path: contentsPath(r), SHA: "s"}), nil
+		return jsonResp(http.StatusOK, contentResp{Type: "file", Encoding: "base64", Content: b64WithNewline("k: v\n"),
+			Path: contentsPath(r), SHA: "s"}), nil
 	}
 
 	return jsonResp(http.StatusOK, []any{}), nil
@@ -103,7 +104,8 @@ func requireNoSlotHeld(t *testing.T, g *TokenGate) {
 
 func valuesRef(t *testing.T, i int) ContentRef {
 
-	return mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: fmt.Sprintf("app-%d/values.yaml", i)})
+	return mustContentRef(t,
+		ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: fmt.Sprintf("app-%d/values.yaml", i)})
 }
 
 // GitHub 는 secondary rate limit 을 피하려면 한 사용자의 요청을 동시에 보내지 말고 차례로 보내라고 안내한다. 같은
@@ -439,7 +441,8 @@ func TestFetcher_CommitLookupThatGaveUpWaitingFailsTheFetch(t *testing.T) {
 				return gate.lanes[fingerprintOf("tok")].users == 2
 			}, time.Second, time.Millisecond)
 
-			return jsonResp(http.StatusOK, contentResp{Type: "file", Encoding: "base64", Content: b64WithNewline("k: v\n"), Path: contentsPath(r), SHA: "blob"}), nil
+			return jsonResp(http.StatusOK, contentResp{Type: "file", Encoding: "base64",
+				Content: b64WithNewline("k: v\n"), Path: contentsPath(r), SHA: "blob"}), nil
 		case strings.Contains(r.URL.Path, "/orgs/"):
 			<-unblock
 
@@ -472,7 +475,8 @@ func TestTokenGate_PanicReleasesTheSlot(t *testing.T) {
 			panic("transport bug")
 		}
 
-		return jsonResp(http.StatusOK, contentResp{Type: "file", Encoding: "base64", Content: b64WithNewline("k: v\n"), Path: contentsPath(r), SHA: "s"})
+		return jsonResp(http.StatusOK, contentResp{Type: "file", Encoding: "base64", Content: b64WithNewline("k: v\n"),
+			Path: contentsPath(r), SHA: "s"})
 	}
 	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: srv}})
 

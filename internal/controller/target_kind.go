@@ -27,13 +27,15 @@ type targetKind interface {
 	newList() client.ObjectList
 
 	// resolve values.yaml 항목 하나의 값. 외부 소스면 status.externalRefs 항목도 돌려준다.
-	resolve(ctx context.Context, r *OctoVaultReconciler, key string, it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *syncFailure)
+	resolve(ctx context.Context, r *OctoVaultReconciler, key string,
+		it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *syncFailure)
 
 	// build 새로 만들 대상.
 	build(meta metav1.ObjectMeta, data map[string][]byte) client.Object
 
 	// applyConfiguration Server-Side Apply 로 보낼 대상. existing 은 지금의 대상이다.
-	applyConfiguration(name, ns string, labels, annotations map[string]string, data map[string][]byte, existing client.Object) any
+	applyConfiguration(name, ns string, labels, annotations map[string]string, data map[string][]byte,
+		existing client.Object) any
 
 	// dropUndeclared obj 에서 data 에 없는 키와 values.yaml 로 만들 수 없는 필드를 지운다. 지웠으면 true.
 	dropUndeclared(obj client.Object, data map[string][]byte) bool
@@ -84,7 +86,8 @@ func (configMapKind) newObject() client.Object { return &corev1.ConfigMap{} }
 
 func (configMapKind) newList() client.ObjectList { return &corev1.ConfigMapList{} }
 
-func (configMapKind) resolve(_ context.Context, _ *OctoVaultReconciler, key string, it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *syncFailure) {
+func (configMapKind) resolve(_ context.Context, _ *OctoVaultReconciler, key string,
+	it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *syncFailure) {
 
 	v, f := resolveConfigMapItem(key, it)
 	if f != nil {
@@ -100,7 +103,8 @@ func (configMapKind) build(meta metav1.ObjectMeta, data map[string][]byte) clien
 	return &corev1.ConfigMap{ObjectMeta: meta, Data: stringData(data)}
 }
 
-func (configMapKind) applyConfiguration(name, ns string, labels, annotations map[string]string, data map[string][]byte, _ client.Object) any {
+func (configMapKind) applyConfiguration(name, ns string, labels, annotations map[string]string, data map[string][]byte,
+	_ client.Object) any {
 
 	ac := corev1ac.ConfigMap(name, ns).WithLabels(labels).WithAnnotations(annotations)
 	if len(data) > 0 {
@@ -130,7 +134,8 @@ func (secretKind) newObject() client.Object { return &corev1.Secret{} }
 
 func (secretKind) newList() client.ObjectList { return &corev1.SecretList{} }
 
-func (secretKind) resolve(ctx context.Context, r *OctoVaultReconciler, key string, it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *syncFailure) {
+func (secretKind) resolve(ctx context.Context, r *OctoVaultReconciler, key string,
+	it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *syncFailure) {
 
 	return r.resolveSecretItem(ctx, key, it)
 }
@@ -141,7 +146,8 @@ func (secretKind) build(meta metav1.ObjectMeta, data map[string][]byte) client.O
 }
 
 // applyConfiguration type 은 바꿀 수 없는 필드다. 이어받은 Secret 의 type 을 그대로 선언해, 소유는 하되 바꾸지 않는다.
-func (secretKind) applyConfiguration(name, ns string, labels, annotations map[string]string, data map[string][]byte, existing client.Object) any {
+func (secretKind) applyConfiguration(name, ns string, labels, annotations map[string]string, data map[string][]byte,
+	existing client.Object) any {
 
 	secretType := existing.(*corev1.Secret).Type
 	if secretType == "" {

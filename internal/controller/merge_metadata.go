@@ -76,7 +76,8 @@ func (r *OctoVaultReconciler) warnReservedKeys(ctx context.Context, ov *octovaul
 			log:    "values.yaml sets keys reserved for the controller; they are ignored",
 			kv:     []any{"keys", joined},
 			reason: "ReservedKeysIgnored",
-			note:   "values.yaml metadata keys in the octovault.it domain are reserved for the controller and were ignored: " + joined,
+			note: "values.yaml metadata keys in the octovault.it domain are reserved for the controller and were " +
+				"ignored: " + joined,
 		}
 	})
 }

@@ -90,7 +90,6 @@ func TestOctoVault_ConfigMap_Labels_AreUpdated_OnNextReconcile(t *testing.T) {
 	// __analysis/2_METADATA.md > Red Task List > 5. 업데이트 - labels/annotations 갱신
 	// values.yaml의 metadata.labels가 변경된 후 Reconcile 시 기존 ConfigMap의 labels가 갱신됨
 
-	ctx := context.Background()
 	const path = "values/cm-update.yaml"
 
 	fetcher := &staticFetcher{
@@ -98,16 +97,12 @@ func TestOctoVault_ConfigMap_Labels_AreUpdated_OnNextReconcile(t *testing.T) {
 		rev:   UpdateRevBefore,
 	}
 	fx := newFixture(t, withFetcher(path, fetcher))
-	rec, cl, ov := fx.rec, fx.cl, fx.ov
 
 	// 1차 Reconcile: v1 labels로 ConfigMap 생성
-	_, err := rec.Reconcile(ctx, reconcile.Request{
-		NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace},
-	})
-	require.NoError(t, err)
+	fx.reconcileOV(t)
 
 	var cm corev1.ConfigMap
-	require.NoError(t, cl.Get(ctx, client.ObjectKey{Namespace: ov.Namespace, Name: "target-resource"}, &cm))
+	fx.getTarget(t, &cm)
 	require.Equal(t, "v1", cm.Labels["version"])
 	require.Equal(t, "alpha", cm.Labels["team"])
 
@@ -116,13 +111,10 @@ func TestOctoVault_ConfigMap_Labels_AreUpdated_OnNextReconcile(t *testing.T) {
 	fetcher.rev = UpdateRevAfter
 
 	// 2차 Reconcile: labels 갱신 확인
-	_, err = rec.Reconcile(ctx, reconcile.Request{
-		NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace},
-	})
-	require.NoError(t, err)
+	fx.reconcileOV(t)
 
 	var updated corev1.ConfigMap
-	require.NoError(t, cl.Get(ctx, client.ObjectKey{Namespace: ov.Namespace, Name: "target-resource"}, &updated))
+	fx.getTarget(t, &updated)
 
 	assert.Equal(t, "v2", updated.Labels["version"], "label 'version' should be updated to v2")
 	assert.Equal(t, "beta", updated.Labels["team"], "label 'team' should be updated to beta")
@@ -133,7 +125,6 @@ func TestOctoVault_ConfigMap_UserLabels_RemovedWhenNotInValues(t *testing.T) {
 	// __analysis/2_METADATA.md > Red Task List > 5. 업데이트 - labels/annotations 갱신
 	// values.yaml에서 metadata.labels 전체 제거 후 Reconcile 시 이전 사용자 labels가 제거됨 (시스템 labels 유지)
 
-	ctx := context.Background()
 	const path = "values/cm-remove-labels.yaml"
 
 	fetcher := &staticFetcher{
@@ -141,16 +132,12 @@ func TestOctoVault_ConfigMap_UserLabels_RemovedWhenNotInValues(t *testing.T) {
 		rev:   UpdateRevBefore,
 	}
 	fx := newFixture(t, withFetcher(path, fetcher))
-	rec, cl, ov := fx.rec, fx.cl, fx.ov
 
 	// 1차 Reconcile: user labels 있음
-	_, err := rec.Reconcile(ctx, reconcile.Request{
-		NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace},
-	})
-	require.NoError(t, err)
+	fx.reconcileOV(t)
 
 	var cm corev1.ConfigMap
-	require.NoError(t, cl.Get(ctx, client.ObjectKey{Namespace: ov.Namespace, Name: "target-resource"}, &cm))
+	fx.getTarget(t, &cm)
 	require.Equal(t, "v1", cm.Labels["version"], "precondition: v1 label should exist after first reconcile")
 
 	// values.yaml에서 labels 완전 제거
@@ -158,20 +145,18 @@ func TestOctoVault_ConfigMap_UserLabels_RemovedWhenNotInValues(t *testing.T) {
 	fetcher.rev = UpdateRevAfter
 
 	// 2차 Reconcile
-	_, err = rec.Reconcile(ctx, reconcile.Request{
-		NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace},
-	})
-	require.NoError(t, err)
+	fx.reconcileOV(t)
 
 	var updated corev1.ConfigMap
-	require.NoError(t, cl.Get(ctx, client.ObjectKey{Namespace: ov.Namespace, Name: "target-resource"}, &updated))
+	fx.getTarget(t, &updated)
 
 	// 사용자 labels 제거됨
 	assert.NotContains(t, updated.Labels, "version", "removed user label 'version' must not persist")
 	assert.NotContains(t, updated.Labels, "team", "removed user label 'team' must not persist")
 
 	// 시스템 labels 유지됨
-	assert.Equal(t, "octovault", updated.Labels[LabelManagedBy], "system label must be preserved after user labels removal")
+	assert.Equal(t, "octovault", updated.Labels[LabelManagedBy],
+		"system label must be preserved after user labels removal")
 	assert.NotEmpty(t, updated.Labels[LabelOVOwnerNS], "system label owner-ns must be preserved")
 }
 
@@ -179,7 +164,6 @@ func TestOctoVault_ConfigMap_UserAnnotations_RemovedWhenNotInValues(t *testing.T
 	// __analysis/2_METADATA.md > Red Task List > 5. 업데이트 - labels/annotations 갱신
 	// values.yaml에서 metadata.annotations 전체 제거 후 Reconcile 시 이전 사용자 annotations가 제거됨 (시스템 annotations 유지)
 
-	ctx := context.Background()
 	const path = "values/cm-remove-annos.yaml"
 
 	fetcher := &staticFetcher{
@@ -187,16 +171,12 @@ func TestOctoVault_ConfigMap_UserAnnotations_RemovedWhenNotInValues(t *testing.T
 		rev:   UpdateRevBefore,
 	}
 	fx := newFixture(t, withFetcher(path, fetcher))
-	rec, cl, ov := fx.rec, fx.cl, fx.ov
 
 	// 1차 Reconcile: user annotations 있음
-	_, err := rec.Reconcile(ctx, reconcile.Request{
-		NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace},
-	})
-	require.NoError(t, err)
+	fx.reconcileOV(t)
 
 	var cm corev1.ConfigMap
-	require.NoError(t, cl.Get(ctx, client.ObjectKey{Namespace: ov.Namespace, Name: "target-resource"}, &cm))
+	fx.getTarget(t, &cm)
 	require.Equal(t, "first", cm.Annotations["release"], "precondition: annotation should exist after first reconcile")
 
 	// values.yaml에서 annotations 완전 제거
@@ -204,27 +184,24 @@ func TestOctoVault_ConfigMap_UserAnnotations_RemovedWhenNotInValues(t *testing.T
 	fetcher.rev = UpdateRevAfter
 
 	// 2차 Reconcile
-	_, err = rec.Reconcile(ctx, reconcile.Request{
-		NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace},
-	})
-	require.NoError(t, err)
+	fx.reconcileOV(t)
 
 	var updated corev1.ConfigMap
-	require.NoError(t, cl.Get(ctx, client.ObjectKey{Namespace: ov.Namespace, Name: "target-resource"}, &updated))
+	fx.getTarget(t, &updated)
 
 	// 사용자 annotations 제거됨
 	assert.NotContains(t, updated.Annotations, "release", "removed user annotation 'release' must not persist")
 
 	// 시스템 annotations 유지됨
 	assert.NotEmpty(t, updated.Annotations[AnnoOVOwnerFull], "system annotation octovault.it/owner must be preserved")
-	assert.NotEmpty(t, updated.Annotations["reconcile.octovault.it/data-hash"], "system annotation data-hash must be preserved")
+	assert.NotEmpty(t, updated.Annotations["reconcile.octovault.it/data-hash"],
+		"system annotation data-hash must be preserved")
 }
 
 func TestOctoVault_Secret_UserAnnotations_RemovedWhenNotInValues(t *testing.T) {
 	// __analysis/2_METADATA.md > Red Task List > 5. 업데이트 - labels/annotations 갱신
 	// values.yaml에서 metadata.annotations 전체 제거 후 Reconcile 시 이전 사용자 annotations가 제거됨 (시스템 annotations 유지)
 
-	ctx := context.Background()
 	const path = "values/secret-remove-annos.yaml"
 
 	fetcher := &staticFetcher{
@@ -232,16 +209,12 @@ func TestOctoVault_Secret_UserAnnotations_RemovedWhenNotInValues(t *testing.T) {
 		rev:   UpdateRevBefore,
 	}
 	fx := newFixture(t, withFetcher(path, fetcher))
-	rec, cl, ov := fx.rec, fx.cl, fx.ov
 
 	// 1차 Reconcile: user annotations 있음
-	_, err := rec.Reconcile(ctx, reconcile.Request{
-		NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace},
-	})
-	require.NoError(t, err)
+	fx.reconcileOV(t)
 
 	var sec corev1.Secret
-	require.NoError(t, cl.Get(ctx, client.ObjectKey{Namespace: ov.Namespace, Name: "target-resource"}, &sec))
+	fx.getTarget(t, &sec)
 	require.Equal(t, "first", sec.Annotations["release"], "precondition: annotation should exist after first reconcile")
 
 	// values.yaml에서 annotations 완전 제거
@@ -249,27 +222,25 @@ func TestOctoVault_Secret_UserAnnotations_RemovedWhenNotInValues(t *testing.T) {
 	fetcher.rev = UpdateRevAfter
 
 	// 2차 Reconcile
-	_, err = rec.Reconcile(ctx, reconcile.Request{
-		NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace},
-	})
-	require.NoError(t, err)
+	fx.reconcileOV(t)
 
 	var updated corev1.Secret
-	require.NoError(t, cl.Get(ctx, client.ObjectKey{Namespace: ov.Namespace, Name: "target-resource"}, &updated))
+	fx.getTarget(t, &updated)
 
 	// 사용자 annotations 제거됨
 	assert.NotContains(t, updated.Annotations, "release", "removed user annotation 'release' must not persist on Secret")
 
 	// 시스템 annotations 유지됨
-	assert.NotEmpty(t, updated.Annotations[AnnoOVOwnerFull], "system annotation octovault.it/owner must be preserved on Secret")
-	assert.NotEmpty(t, updated.Annotations["reconcile.octovault.it/data-hash"], "system annotation data-hash must be preserved on Secret")
+	assert.NotEmpty(t, updated.Annotations[AnnoOVOwnerFull],
+		"system annotation octovault.it/owner must be preserved on Secret")
+	assert.NotEmpty(t, updated.Annotations["reconcile.octovault.it/data-hash"],
+		"system annotation data-hash must be preserved on Secret")
 }
 
 func TestOctoVault_Secret_UserLabels_RemovedWhenNotInValues(t *testing.T) {
 	// __analysis/2_METADATA.md > Red Task List > 5. 업데이트 - labels/annotations 갱신
 	// values.yaml에서 metadata.labels 전체 제거 후 Reconcile 시 이전 사용자 labels가 제거됨 (시스템 labels 유지)
 
-	ctx := context.Background()
 	const path = "values/secret-remove-labels.yaml"
 
 	fetcher := &staticFetcher{
@@ -277,16 +248,12 @@ func TestOctoVault_Secret_UserLabels_RemovedWhenNotInValues(t *testing.T) {
 		rev:   UpdateRevBefore,
 	}
 	fx := newFixture(t, withFetcher(path, fetcher))
-	rec, cl, ov := fx.rec, fx.cl, fx.ov
 
 	// 1차 Reconcile: user labels 있음
-	_, err := rec.Reconcile(ctx, reconcile.Request{
-		NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace},
-	})
-	require.NoError(t, err)
+	fx.reconcileOV(t)
 
 	var sec corev1.Secret
-	require.NoError(t, cl.Get(ctx, client.ObjectKey{Namespace: ov.Namespace, Name: "target-resource"}, &sec))
+	fx.getTarget(t, &sec)
 	require.Equal(t, "v1", sec.Labels["version"], "precondition: user label should exist after first reconcile")
 
 	// values.yaml에서 labels 완전 제거
@@ -294,19 +261,17 @@ func TestOctoVault_Secret_UserLabels_RemovedWhenNotInValues(t *testing.T) {
 	fetcher.rev = UpdateRevAfter
 
 	// 2차 Reconcile
-	_, err = rec.Reconcile(ctx, reconcile.Request{
-		NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace},
-	})
-	require.NoError(t, err)
+	fx.reconcileOV(t)
 
 	var updated corev1.Secret
-	require.NoError(t, cl.Get(ctx, client.ObjectKey{Namespace: ov.Namespace, Name: "target-resource"}, &updated))
+	fx.getTarget(t, &updated)
 
 	// 사용자 labels 제거됨
 	assert.NotContains(t, updated.Labels, "version", "removed user label 'version' must not persist on Secret")
 
 	// 시스템 labels 유지됨
-	assert.Equal(t, "octovault", updated.Labels[LabelManagedBy], "system label must be preserved after user labels removal on Secret")
+	assert.Equal(t, "octovault", updated.Labels[LabelManagedBy],
+		"system label must be preserved after user labels removal on Secret")
 }
 
 // 손으로 넣은 binaryData 는 지운다. watch 는 binaryData 변경에 반응하므로 실제로 되돌려야 한다.

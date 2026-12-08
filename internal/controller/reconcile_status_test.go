@@ -47,11 +47,15 @@ func TestStatusRules_BothKindsRecordFailuresTheSameWay(t *testing.T) {
 	}
 	for _, tc := range cases {
 
-		ov := ovStatus.failed(octovaultv1alpha1.OctoVaultStatus{ObservedGeneration: 1, Phase: octovaultv1alpha1.OVPhaseSynced}, 2, tc.f)
-		assert.Equal(t, tc.want, recordedFailureOf(string(ov.Phase), ov.ObservedGeneration, ov.ReconcileStatus), "OctoVault: %s", tc.name)
+		ov := ovStatus.failed(octovaultv1alpha1.OctoVaultStatus{ObservedGeneration: 1,
+			Phase: octovaultv1alpha1.OVPhaseSynced}, 2, tc.f)
+		assert.Equal(t, tc.want, recordedFailureOf(string(ov.Phase), ov.ObservedGeneration, ov.ReconcileStatus),
+			"OctoVault: %s", tc.name)
 
-		repo := orepoStatus.failed(octovaultv1alpha1.OctoRepositoryStatus{ObservedGeneration: 1, Phase: octovaultv1alpha1.OctoRepoPhaseSynced}, 2, tc.f)
-		assert.Equal(t, tc.want, recordedFailureOf(string(repo.Phase), repo.ObservedGeneration, repo.ReconcileStatus), "OctoRepository: %s", tc.name)
+		repo := orepoStatus.failed(octovaultv1alpha1.OctoRepositoryStatus{ObservedGeneration: 1,
+			Phase: octovaultv1alpha1.OctoRepoPhaseSynced}, 2, tc.f)
+		assert.Equal(t, tc.want, recordedFailureOf(string(repo.Phase), repo.ObservedGeneration, repo.ReconcileStatus),
+			"OctoRepository: %s", tc.name)
 	}
 }
 
@@ -61,7 +65,8 @@ func TestStatusRules_ResultIgnoresTheSameFieldsForBothKinds(t *testing.T) {
 
 	common := func(gen int64, requested string) octovaultv1alpha1.ReconcileStatus {
 		return octovaultv1alpha1.ReconcileStatus{
-			Conditions:             []metav1.Condition{{Type: CondReady, Status: metav1.ConditionTrue, Reason: "Synced", ObservedGeneration: gen}},
+			Conditions: []metav1.Condition{{Type: CondReady, Status: metav1.ConditionTrue, Reason: "Synced",
+				ObservedGeneration: gen}},
 			LastHandledReconcileAt: requested,
 		}
 	}

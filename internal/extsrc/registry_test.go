@@ -58,7 +58,8 @@ func TestRegistry_RejectsDuplicateAndIncompleteSpecs(t *testing.T) {
 
 	reg := NewRegistry()
 	reg.Register(testSpec("A", "x"), notConfigured)
-	assert.Panics(t, func() { reg.Register(testSpec("B", " X "), notConfigured) }, "type names are compared case-insensitively")
+	assert.Panics(t, func() { reg.Register(testSpec("B", " X "), notConfigured) },
+		"type names are compared case-insensitively")
 
 	incomplete := testSpec("C", "c")
 	incomplete.Reasons.JSONKeyFailed = ""

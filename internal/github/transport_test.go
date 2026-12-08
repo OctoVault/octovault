@@ -54,7 +54,8 @@ func TestTokenGate_SharedBetweenFetcherAndChecker(t *testing.T) {
 	f := NewFetcher(Options{HTTPClient: hc, TokenGate: gate})
 	c := NewAccessChecker(AccessOptions{HTTPClient: hc, TokenGate: gate})
 
-	_, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "limited")
+	_, _, err := f.Fetch(ctx, mustContentRef(t,
+		ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "limited")
 	_, limited := errors.AsType[*RateLimitError](err)
 	require.True(t, limited)
 	require.Len(t, stub.requests, 1)
@@ -104,7 +105,8 @@ func TestAuthTransport_DoesNotSendTokenToOtherOrigins(t *testing.T) {
 	stub.handler = func(*http.Request) (*http.Response, error) { return jsonResp(http.StatusOK, nil), nil }
 	at := &authTransport{origin: "https://api.github.com", userAgent: "ua", next: stub}
 
-	for _, target := range []string{"https://elsewhere.example/x", "http://api.github.com/x", "https://api.github.com:8443/x"} {
+	for _, target := range []string{"https://elsewhere.example/x", "http://api.github.com/x",
+		"https://api.github.com:8443/x"} {
 
 		req, err := newRequest(context.Background(), target, "contents", "secret-token")
 		require.NoError(t, err)
@@ -234,7 +236,8 @@ func TestAPIClient_KeepsTokenOnSameHostRedirect_IgnoringDefaultPortAndCase(t *te
 		return jsonResp(http.StatusOK, []any{}), nil
 	}
 
-	c := NewAccessChecker(AccessOptions{BaseURL: mustURL(t, "https://ghe.corp:443/api/v3"), HTTPClient: &http.Client{Transport: stub}})
+	c := NewAccessChecker(AccessOptions{BaseURL: mustURL(t, "https://ghe.corp:443/api/v3"),
+		HTTPClient: &http.Client{Transport: stub}})
 
 	require.NoError(t, checkErr(c.CheckAccess(ctx, "github.com/acme", "secret-token")))
 	require.Len(t, stub.requests, 2)
@@ -266,7 +269,8 @@ func TestAPIClient_DoesNotFollowRedirectToAnotherOrigin(t *testing.T) {
 				return jsonResp(http.StatusOK, []any{}), nil
 			}
 
-			c := NewAccessChecker(AccessOptions{BaseURL: mustURL(t, "https://ghe.corp/api/v3"), HTTPClient: &http.Client{Transport: stub}})
+			c := NewAccessChecker(AccessOptions{BaseURL: mustURL(t, "https://ghe.corp/api/v3"),
+				HTTPClient: &http.Client{Transport: stub}})
 
 			err := checkErr(c.CheckAccess(context.Background(), "github.com/acme", "secret-token"))
 			require.ErrorAs(t, err, new(*AccessDeniedError), "got %v", err)
@@ -437,7 +441,8 @@ func TestDo_CountsRateLimitedResponseOnce_NotGateRefusals(t *testing.T) {
 		return resp, nil
 	}
 
-	hc := newAPIClient(&http.Client{Transport: stub}, DefaultBaseURL(), "ua", NewTokenGate(func() time.Time { return now }), time.Minute)
+	hc := newAPIClient(&http.Client{Transport: stub}, DefaultBaseURL(), "ua",
+		NewTokenGate(func() time.Time { return now }), time.Minute)
 	limited := requestsSince(kind, "403")
 
 	for range 2 {

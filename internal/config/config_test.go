@@ -59,7 +59,8 @@ func TestLoad_Values(t *testing.T) {
 		RequireAllowedNamespaces:       true,
 		RequireExternalSecretAllowlist: true,
 		Git: Git{
-			APIURL: &url.URL{Scheme: "https", Host: "ghe.example.com", Path: "/api/v3"}, Ref: "main", CredTTL: 2 * time.Minute, RevisionFromCommit: true,
+			APIURL: &url.URL{Scheme: "https", Host: "ghe.example.com", Path: "/api/v3"}, Ref: "main",
+			CredTTL: 2 * time.Minute, RevisionFromCommit: true,
 		},
 		AWS: AWS{
 			Region: "ap-northeast-2", SMTTL: 3 * time.Minute, PSTTL: 90 * time.Second, CacheMaxEntries: 4096,

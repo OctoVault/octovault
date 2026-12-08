@@ -13,7 +13,8 @@ import (
 
 func TestParseContentRef_Values(t *testing.T) {
 
-	ref, err := ParseContentRef(ContentSpec{Organization: " github.com/Acme ", Repository: "acme/.github", Path: "/app/values.yaml", Ref: " main "})
+	ref, err := ParseContentRef(ContentSpec{Organization: " github.com/Acme ", Repository: "acme/.github",
+		Path: "/app/values.yaml", Ref: " main "})
 	require.NoError(t, err)
 
 	assert.Equal(t, "Acme", ref.Owner())
@@ -54,7 +55,8 @@ func TestFetcher_RejectsResponseForAnotherPath(t *testing.T) {
 
 	stub := &stubRT{t: t, handler: func(r *http.Request) (*http.Response, error) {
 
-		return jsonResp(http.StatusOK, contentResp{Type: "file", Encoding: "base64", Content: b64WithNewline("a: 1"), SHA: "x", Path: "README"}), nil
+		return jsonResp(http.StatusOK, contentResp{Type: "file", Encoding: "base64", Content: b64WithNewline("a: 1"),
+			SHA: "x", Path: "README"}), nil
 	}}
 	f := NewFetcher(Options{HTTPClient: &http.Client{Timeout: 5 * time.Second, Transport: stub}})
 

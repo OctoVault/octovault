@@ -80,7 +80,8 @@ func ParseOwner(organization string) (string, error) {
 	owner, ok := strings.CutPrefix(org, OrganizationHost)
 	if !ok || !ownerNameRE.MatchString(owner) {
 
-		return "", fmt.Errorf("%w: organization must be in the format %s<owner>, got %q", ErrInvalidReference, OrganizationHost, org)
+		return "", fmt.Errorf("%w: organization must be in the format %s<owner>, got %q", ErrInvalidReference,
+			OrganizationHost, org)
 	}
 
 	return owner, nil

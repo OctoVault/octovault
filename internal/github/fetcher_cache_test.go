@@ -27,7 +27,8 @@ func (s *cachingServer) handle(r *http.Request) (*http.Response, error) {
 		return rawResp(http.StatusNotModified, "", nil), nil
 	}
 
-	resp := jsonResp(http.StatusOK, contentResp{Type: "file", Encoding: "base64", Content: b64WithNewline(s.content), Path: p, SHA: "sha-" + p})
+	resp := jsonResp(http.StatusOK,
+		contentResp{Type: "file", Encoding: "base64", Content: b64WithNewline(s.content), Path: p, SHA: "sha-" + p})
 	resp.Header.Set("ETag", etag)
 
 	return resp, nil
@@ -37,7 +38,8 @@ func fetchPath(t *testing.T, f *Fetcher, p string) []byte {
 
 	t.Helper()
 
-	v, _, err := f.Fetch(context.Background(), mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: p}), "tok")
+	v, _, err := f.Fetch(context.Background(),
+		mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: p}), "tok")
 	require.NoError(t, err)
 
 	return v
@@ -89,7 +91,8 @@ func TestFetcher_ETagCacheHoldsDecodedContent(t *testing.T) {
 func TestFetcher_NoETagCacheWhenConditionalRequestsDisabled(t *testing.T) {
 
 	srv := &cachingServer{content: "k: v\n", conditional: map[string]bool{}}
-	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: &stubRT{t: t, handler: srv.handle}}, DisableConditionalRequests: true})
+	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: &stubRT{t: t, handler: srv.handle}},
+		DisableConditionalRequests: true})
 
 	fetchPath(t, f, "values.yaml")
 	fetchPath(t, f, "values.yaml")

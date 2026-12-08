@@ -59,7 +59,8 @@ var (
 	// Deprecated: ExternalCacheEvictionsTotal 을 쓴다.
 	AWSCacheEvictionsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "octovault_aws_cache_evictions_total",
-		Help: "Entries evicted from an AWS lookup cache because it was full (deprecated: use octovault_external_cache_evictions_total).",
+		Help: "Entries evicted from an AWS lookup cache because it was full (deprecated: use " +
+			"octovault_external_cache_evictions_total).",
 	}, []string{labelProvider})
 
 	// RequestsSuppressedTotal 보내지 않은 요청 수. reason 은 rate_limited, rejected_token(토큰이 rate limit 이나
@@ -67,7 +68,8 @@ var (
 	// 않으므로 RequestsTotal 에는 없다.
 	RequestsSuppressedTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "octovault_github_requests_suppressed_total",
-		Help: "GitHub requests not sent because the credential is rate limited, was rejected with 401, or had earlier requests still in progress, by endpoint kind and reason.",
+		Help: "GitHub requests not sent because the credential is rate limited, was rejected with 401, or had " +
+			"earlier requests still in progress, by endpoint kind and reason.",
 	}, []string{labelKind, labelReason})
 
 	// CredentialCheckCacheTotal OctoRepository 자격증명 검증 캐시의 hit/miss

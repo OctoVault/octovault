@@ -167,7 +167,8 @@ func (r *OctoVaultReconciler) setupWithManager(mgr ctrl.Manager) error {
 
 		meta := newMetadata(kind)
 		b = b.WatchesRawSource(source.Kind(r.TargetMetadata, meta,
-			handler.TypedEnqueueRequestsFromMapFunc(func(ctx context.Context, obj *metav1.PartialObjectMetadata) []reconcile.Request {
+			handler.TypedEnqueueRequestsFromMapFunc(func(ctx context.Context,
+				obj *metav1.PartialObjectMetadata) []reconcile.Request {
 				return r.mapTargetToOctoVault(ctx, obj)
 			}),
 			targetEventFilter[*metav1.PartialObjectMetadata]()))
@@ -183,7 +184,8 @@ func (r *OctoVaultReconciler) octoVaultsOf(ctx context.Context, orepo string) []
 	reqs, err := octoVaultsUsing(ctx, r.Client, orepo)
 	if err != nil {
 
-		logf.FromContext(ctx).Error(err, "failed to list OctoVaults for an OctoRepository event; they will see it at their next poll",
+		logf.FromContext(ctx).Error(err,
+			"failed to list OctoVaults for an OctoRepository event; they will see it at their next poll",
 			"octoRepository", orepo)
 		return nil
 	}

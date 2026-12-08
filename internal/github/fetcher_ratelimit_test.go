@@ -55,7 +55,8 @@ func TestFetcher_DefaultIssuesSingleRequest(t *testing.T) {
 		return jsonResp(http.StatusNotFound, nil), nil
 	}
 
-	values, rev, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/org", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
+	values, rev, err := f.Fetch(ctx, mustContentRef(t,
+		ContentSpec{Organization: "github.com/org", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
 	require.NoError(t, err)
 	require.Equal(t, []byte("a: 1\n"), values)
 	require.Equal(t, "blob-abc", rev, "revision 은 contents 응답의 blob SHA 를 써야 한다")
@@ -101,10 +102,12 @@ func TestFetcher_ConditionalRequest_ReusesCacheOn304(t *testing.T) {
 		return resp, nil
 	}
 
-	v1, rev1, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "tok")
+	v1, rev1, err := f.Fetch(ctx, mustContentRef(t,
+		ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "tok")
 	require.NoError(t, err)
 
-	v2, rev2, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "tok")
+	v2, rev2, err := f.Fetch(ctx, mustContentRef(t,
+		ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "tok")
 	require.NoError(t, err)
 
 	require.Equal(t, v1, v2, "304 응답에서도 같은 내용을 반환해야 한다")
@@ -133,10 +136,12 @@ func TestFetcher_CacheIsScopedPerCredential(t *testing.T) {
 		return resp, nil
 	}
 
-	_, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "token-a")
+	_, _, err := f.Fetch(ctx, mustContentRef(t,
+		ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "token-a")
 	require.NoError(t, err)
 
-	_, _, err = f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "token-b")
+	_, _, err = f.Fetch(ctx, mustContentRef(t,
+		ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "token-b")
 	require.NoError(t, err)
 
 	require.Len(t, stub.requests, 2)
@@ -170,7 +175,8 @@ func TestFetcher_PrimaryRateLimit_IsTypedError(t *testing.T) {
 		return resp, nil
 	}
 
-	_, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "tok")
+	_, _, err := f.Fetch(ctx, mustContentRef(t,
+		ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "tok")
 	require.Error(t, err)
 
 	retryAfter, limited := RetryAfterFor(err)
@@ -205,7 +211,8 @@ func TestFetcher_SecondaryRateLimit_UsesRetryAfter(t *testing.T) {
 		return resp, nil
 	}
 
-	_, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "tok")
+	_, _, err := f.Fetch(ctx, mustContentRef(t,
+		ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "tok")
 	require.Error(t, err)
 
 	rle, ok := errors.AsType[*RateLimitError](err)
@@ -232,7 +239,8 @@ func TestFetcher_Forbidden_WithQuotaLeft_IsNotRateLimit(t *testing.T) {
 		return resp, nil
 	}
 
-	_, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "tok")
+	_, _, err := f.Fetch(ctx, mustContentRef(t,
+		ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "tok")
 	require.Error(t, err)
 
 	_, limited := errors.AsType[*RateLimitError](err)
@@ -253,7 +261,8 @@ func TestFetcher_TooManyRequests_IsRateLimit(t *testing.T) {
 		return jsonResp(http.StatusTooManyRequests, nil), nil
 	}
 
-	_, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "tok")
+	_, _, err := f.Fetch(ctx, mustContentRef(t,
+		ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "tok")
 	require.Error(t, err)
 
 	rle, ok := errors.AsType[*RateLimitError](err)
@@ -325,7 +334,8 @@ func TestTokenGate_SecondaryStreak(t *testing.T) {
 
 		return jsonResp(http.StatusOK, []any{}), nil
 	}
-	c := NewAccessChecker(AccessOptions{HTTPClient: &http.Client{Transport: stub}, TokenGate: gate, TransientTTL: time.Nanosecond})
+	c := NewAccessChecker(AccessOptions{HTTPClient: &http.Client{Transport: stub}, TokenGate: gate,
+		TransientTTL: time.Nanosecond})
 
 	waits := make([]time.Duration, 0, 3)
 	for range 3 {
@@ -383,7 +393,8 @@ func TestFetcher_ConcurrentFetchesShareCacheSafely(t *testing.T) {
 
 			path := fmt.Sprintf("app-%d/values.yaml", i%8)
 
-			_, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: path, Ref: ""}), "tok")
+			_, _, err := f.Fetch(ctx, mustContentRef(t,
+				ContentSpec{Organization: "github.com/o", Repository: "r", Path: path, Ref: ""}), "tok")
 			require.NoError(t, err)
 		}(i)
 	}
@@ -425,31 +436,37 @@ func TestFetcher_DoesNotCallGitHubBeforeRateLimitResets(t *testing.T) {
 			return resp, nil
 		}
 
-		return jsonResp(http.StatusOK, contentResp{Encoding: "base64", Content: b64WithNewline("a: b"), SHA: "sha", Path: contentsPath(r)}), nil
+		return jsonResp(http.StatusOK,
+			contentResp{Encoding: "base64", Content: b64WithNewline("a: b"), SHA: "sha", Path: contentsPath(r)}), nil
 	}
 
-	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}, TokenGate: NewTokenGate(func() time.Time { return now })})
+	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub},
+		TokenGate: NewTokenGate(func() time.Time { return now })})
 
-	_, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
+	_, _, err := f.Fetch(ctx, mustContentRef(t,
+		ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
 	_, isLimited := errors.AsType[*RateLimitError](err)
 	require.True(t, isLimited)
 	require.Len(t, stub.requests, 1)
 
 	now = now.Add(20 * time.Second)
-	_, _, err = f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
+	_, _, err = f.Fetch(ctx, mustContentRef(t,
+		ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
 	rle, isLimited := errors.AsType[*RateLimitError](err)
 	require.True(t, isLimited, "still limited: answered from memory")
 	require.Len(t, stub.requests, 1, "no request may be sent before the reset")
 	require.Equal(t, 40*time.Second, rle.RetryAfter, "RetryAfter is the time left")
 
-	_, _, err = f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "other-token")
+	_, _, err = f.Fetch(ctx, mustContentRef(t,
+		ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "other-token")
 	_, isLimited = errors.AsType[*RateLimitError](err)
 	require.True(t, isLimited)
 	require.Len(t, stub.requests, 2, "other tokens have their own limit")
 
 	limited = false
 	now = now.Add(41 * time.Second)
-	_, _, err = f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
+	_, _, err = f.Fetch(ctx, mustContentRef(t,
+		ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
 	require.NoError(t, err)
 	require.Len(t, stub.requests, 3, "requests resume after the reset")
 }
@@ -468,13 +485,16 @@ func TestFetcher_RateLimitMessageIsStableWhileLimited(t *testing.T) {
 		return resp, nil
 	}
 
-	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}, TokenGate: NewTokenGate(func() time.Time { return now })})
+	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub},
+		TokenGate: NewTokenGate(func() time.Time { return now })})
 
-	_, _, first := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
+	_, _, first := f.Fetch(ctx, mustContentRef(t,
+		ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
 	require.Error(t, first)
 
 	now = now.Add(17*time.Second + 123*time.Millisecond)
-	_, _, second := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
+	_, _, second := f.Fetch(ctx, mustContentRef(t,
+		ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
 	require.Error(t, second)
 
 	require.Equal(t, first.Error(), second.Error())

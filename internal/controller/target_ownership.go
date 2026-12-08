@@ -76,7 +76,8 @@ func ownedBy(obj metav1.Object, ov *octovaultv1alpha1.OctoVault) bool {
 // (GitOps 가 adopt 를 계속 다시 붙이면) 소유권과 데이터가 번갈아 바뀐다. 그 OctoVault 를 확인할 수 없으면
 // (목록 조회 실패) 안전하게 가져오지 않고 그 에러를 돌려준다. "가져올 수 없다"는 판정이 아니라 일시적인 API
 // 실패이므로, 호출자는 이를 TargetNotOwned 가 아니라 Kubernetes API 실패로 다룬다(applyError).
-func (r *OctoVaultReconciler) claimTarget(ctx context.Context, obj metav1.Object, ov *octovaultv1alpha1.OctoVault) (bool, error) {
+func (r *OctoVaultReconciler) claimTarget(ctx context.Context, obj metav1.Object,
+	ov *octovaultv1alpha1.OctoVault) (bool, error) {
 	if ownedBy(obj, ov) || releasedBy(obj, ov) {
 
 		return true, nil
@@ -288,7 +289,8 @@ func (r *OctoVaultReconciler) mapTargetToOctoVault(ctx context.Context, obj clie
 	var list octovaultv1alpha1.OctoVaultList
 	if err := r.List(ctx, &list, client.InNamespace(obj.GetNamespace())); err != nil {
 
-		logf.FromContext(ctx).Error(err, "failed to list OctoVaults for a target event; the target will be checked at the next poll",
+		logf.FromContext(ctx).Error(err,
+			"failed to list OctoVaults for a target event; the target will be checked at the next poll",
 			"namespace", obj.GetNamespace(), "target", obj.GetName())
 		return nil
 	}
@@ -362,7 +364,8 @@ func (r *OctoVaultReconciler) migrateLegacyTargets(ctx context.Context, ov *octo
 		})
 	if err != nil {
 
-		logf.FromContext(ctx).Error(err, "failed to migrate targets left by an earlier version; retrying at the next reconcile")
+		logf.FromContext(ctx).Error(err,
+			"failed to migrate targets left by an earlier version; retrying at the next reconcile")
 		return
 	}
 

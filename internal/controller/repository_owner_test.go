@@ -86,9 +86,13 @@ func TestOctoVault_InvalidReference_StopsBeforeCredentialsAndFetch(t *testing.T)
 		mutate func(*octovaultv1alpha1.OctoVault)
 		reason string
 	}{
-		{"owner mismatch", func(ov *octovaultv1alpha1.OctoVault) { ov.Spec.Repository = "other-org/test-repo" }, octovaultv1alpha1.ReasonRepositoryOwnerMismatch},
-		{"path traversal", func(ov *octovaultv1alpha1.OctoVault) { ov.Spec.Path = "../../../other-org/secret/contents/values.yaml" }, octovaultv1alpha1.ReasonInvalidRepositoryReference},
-		{"repository dot segment", func(ov *octovaultv1alpha1.OctoVault) { ov.Spec.Repository = "test-org/.." }, octovaultv1alpha1.ReasonInvalidRepositoryReference},
+		{"owner mismatch", func(ov *octovaultv1alpha1.OctoVault) { ov.Spec.Repository = "other-org/test-repo" },
+			octovaultv1alpha1.ReasonRepositoryOwnerMismatch},
+		{"path traversal",
+			func(ov *octovaultv1alpha1.OctoVault) { ov.Spec.Path = "../../../other-org/secret/contents/values.yaml" },
+			octovaultv1alpha1.ReasonInvalidRepositoryReference},
+		{"repository dot segment", func(ov *octovaultv1alpha1.OctoVault) { ov.Spec.Repository = "test-org/.." },
+			octovaultv1alpha1.ReasonInvalidRepositoryReference},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 
@@ -109,7 +113,8 @@ func TestOctoVault_InvalidReference_StopsBeforeCredentialsAndFetch(t *testing.T)
 
 			secretReads := 0
 			rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
-				Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey, obj client.Object,
+					opts ...client.GetOption) error {
 					if _, ok := obj.(*corev1.Secret); ok {
 
 						secretReads++

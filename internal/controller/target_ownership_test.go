@@ -29,7 +29,8 @@ const (
 	ownershipPath   = "values/ownership.yaml"
 )
 
-func reconcileOwnership(t *testing.T, rec *OctoVaultReconciler, cl client.Client, ov *octovaultv1alpha1.OctoVault) (reconcile.Result, octovaultv1alpha1.OctoVault) {
+func reconcileOwnership(t *testing.T, rec *OctoVaultReconciler, cl client.Client,
+	ov *octovaultv1alpha1.OctoVault) (reconcile.Result, octovaultv1alpha1.OctoVault) {
 	t.Helper()
 
 	ctx := context.Background()
@@ -212,7 +213,8 @@ func TestOctoVault_AdoptCheckListFailure_IsTemporaryNotTargetNotOwned(t *testing
 	ready := meta.FindStatusCondition(current.Status.Conditions, CondReady)
 	require.NotNil(t, ready)
 	assert.Equal(t, metav1.ConditionUnknown, ready.Status)
-	assert.NotEqual(t, octovaultv1alpha1.ReasonTargetNotOwned, ready.Reason, "an unanswered check is not an ownership verdict")
+	assert.NotEqual(t, octovaultv1alpha1.ReasonTargetNotOwned, ready.Reason,
+		"an unanswered check is not an ownership verdict")
 	assert.Equal(t, "previous-target-uid", current.Status.TargetUID)
 
 	var cm corev1.ConfigMap

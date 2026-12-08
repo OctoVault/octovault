@@ -65,8 +65,9 @@ var (
 	// ExternalRequestDuration provider 에 간 요청 하나에 걸린 시간. 거부된 조회와 캐시가 답한 조회는 없다.
 	// NCP 의 이름 목록은 여러 페이지를 차례로 읽으므로 10초를 넘을 수 있어 버킷을 60초까지 둔다.
 	ExternalRequestDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
-		Name:    "octovault_external_request_duration_seconds",
-		Help:    "Duration of requests to external secret sources behind the lookup cache, by provider and operation (get, list).",
+		Name: "octovault_external_request_duration_seconds",
+		Help: "Duration of requests to external secret sources behind the lookup cache, by provider and operation " +
+			"(get, list).",
 		Buckets: []float64{.01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30, 60},
 	}, []string{labelProvider, labelOperation})
 )

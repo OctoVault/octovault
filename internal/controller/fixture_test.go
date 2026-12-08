@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -18,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 // 컨트롤러 테스트가 함께 쓰는 픽스처. 자격증명 Secret, 그것을 쓰는 OctoRepository, 그 OctoRepository 로 values.yaml 을
@@ -218,6 +220,22 @@ func newFixture(t *testing.T, opts ...fixtureOption) *fixture {
 		rec:   &OctoVaultReconciler{Client: cl, Recorder: events.NewFakeRecorder(64), Git: c.git},
 		repo:  &OctoRepositoryReconciler{Client: cl, Recorder: events.NewFakeRecorder(64), Checker: c.checker},
 	}
+}
+
+// reconcileOV fx.ov 를 한 번 reconcile 한다. 오류가 나면 테스트를 멈춘다.
+func (fx *fixture) reconcileOV(t *testing.T) {
+	t.Helper()
+
+	_, err := fx.rec.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(fx.ov)})
+	require.NoError(t, err)
+}
+
+// getTarget fx.ov 가 만든 대상(spec.targetName)을 obj 로 읽는다.
+func (fx *fixture) getTarget(t *testing.T, obj client.Object) {
+	t.Helper()
+
+	key := client.ObjectKey{Namespace: fx.ov.Namespace, Name: fx.ov.Spec.TargetName}
+	require.NoError(t, fx.cl.Get(context.Background(), key, obj))
 }
 
 // credentialsSecret OctoRepository 가 토큰을 읽을 수 있는 자격증명 Secret(LabelRepo 레이블, password).

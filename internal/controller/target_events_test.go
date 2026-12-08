@@ -77,11 +77,13 @@ func TestTargetChanged(t *testing.T) {
 	otherController := base()
 	otherController.ManagedFields = append(otherController.ManagedFields,
 		entry(legacyFieldManager, metav1.ManagedFieldsOperationUpdate, `{"f:data":{"f:k":{}}}`))
-	assert.True(t, targetChanged(base(), otherController), "a value written by a manager named manager must trigger a reconcile")
+	assert.True(t, targetChanged(base(), otherController),
+		"a value written by a manager named manager must trigger a reconcile")
 
 	// 그래서 이전 버전이 쓴 대상을 이관하면(upgradeManagedFields 가 그 항목을 Apply 항목으로 옮겨 비운다) 대상마다 한 번
 	// 더 reconcile 한다. 그 reconcile 은 쓸 것이 없다.
-	assert.True(t, targetChanged(otherController, base()), "the upgrade emptying the legacy entry costs one reconcile per target")
+	assert.True(t, targetChanged(otherController, base()),
+		"the upgrade emptying the legacy entry costs one reconcile per target")
 
 	ownWrite := base()
 	ownWrite.ManagedFields[0] = entry(FieldOwner, metav1.ManagedFieldsOperationApply, `{"f:data":{"f:k":{},"f:k2":{}}}`)
@@ -96,7 +98,8 @@ func TestTargetChanged(t *testing.T) {
 	assert.True(t, targetChanged(base(), unmanaged))
 
 	// managed-by 를 떼면 라벨로 범위를 좁힌 캐시에서는 삭제 이벤트로도 보이는데, 삭제는 항상 반응한다.
-	assert.True(t, targetEventFilter[*metav1.PartialObjectMetadata]().Delete(event.TypedDeleteEvent[*metav1.PartialObjectMetadata]{Object: base()}),
+	deleted := event.TypedDeleteEvent[*metav1.PartialObjectMetadata]{Object: base()}
+	assert.True(t, targetEventFilter[*metav1.PartialObjectMetadata]().Delete(deleted),
 		"deletes (including dropping out of the label-scoped cache) always reconcile")
 }
 
@@ -120,7 +123,8 @@ func TestTargetEventFilter(t *testing.T) {
 				Labels:      map[string]string{LabelManagedBy: "octovault", LabelOVOwnerNS: "ns", LabelOVOwnerName: "out-cm"},
 				Annotations: map[string]string{AnnoDataHash: "h1", AnnoOVOwnerUID: "ov-uid"},
 				ManagedFields: []metav1.ManagedFieldsEntry{
-					entry(FieldOwner, metav1.ManagedFieldsOperationApply, `{"f:data":{"f:a":{}},"f:metadata":{"f:labels":{},"f:annotations":{}}}`),
+					entry(FieldOwner, metav1.ManagedFieldsOperationApply,
+						`{"f:data":{"f:a":{}},"f:metadata":{"f:labels":{},"f:annotations":{}}}`),
 				},
 			},
 		}
@@ -163,12 +167,16 @@ func TestTargetChanged_Adopt(t *testing.T) {
 		return &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Annotations: ann}}
 	}
 
-	assert.True(t, targetChanged(base(nil), base(map[string]string{AnnoOVAdopt: AdoptTrue})), "adding adopt: \"true\" wakes the OctoVault that wants the target")
-	assert.True(t, targetChanged(base(map[string]string{AnnoOVAdopt: "false"}), base(map[string]string{AnnoOVAdopt: AdoptTrue})))
-	assert.False(t, targetChanged(base(map[string]string{AnnoOVAdopt: AdoptTrue}), base(nil)), "consuming adopt is the controller's own write")
+	assert.True(t, targetChanged(base(nil), base(map[string]string{AnnoOVAdopt: AdoptTrue})),
+		"adding adopt: \"true\" wakes the OctoVault that wants the target")
+	assert.True(t,
+		targetChanged(base(map[string]string{AnnoOVAdopt: "false"}), base(map[string]string{AnnoOVAdopt: AdoptTrue})))
+	assert.False(t, targetChanged(base(map[string]string{AnnoOVAdopt: AdoptTrue}), base(nil)),
+		"consuming adopt is the controller's own write")
 	assert.False(t, targetChanged(base(nil), base(map[string]string{AnnoOVAdopt: "false"})), "a value that adopts nothing")
 
 	assert.False(t, targetChanged(base(nil), base(map[string]string{AnnoOVRetainedFromUID: "ov-uid"})),
 		"release writes it while the releasing OctoVault already targets another name")
-	assert.False(t, targetChanged(base(map[string]string{AnnoOVRetainedFromUID: "ov-uid"}), base(nil)), "taking the target back removes it")
+	assert.False(t, targetChanged(base(map[string]string{AnnoOVRetainedFromUID: "ov-uid"}), base(nil)),
+		"taking the target back removes it")
 }

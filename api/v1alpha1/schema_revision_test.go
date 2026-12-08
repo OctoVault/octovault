@@ -29,16 +29,23 @@ var schemaFingerprints = map[string]map[int]string{
 	"octovault.it_octorepositories.yaml": {
 		1: "c4855370901cff24e743b5f9272a927ad0abf7dadb816bd1828ccaf09cc7fbcf",
 		2: "c4855370901cff24e743b5f9272a927ad0abf7dadb816bd1828ccaf09cc7fbcf",
-		3: "12d94554d59d767662dea0f4574efff640ff5b4d2825c97ecf55d15b37f144e9", // status.lastHandledReconcileAt 추가, 쓰지 않던 status.lastCheckedTime 제거, phase enum
-		4: "a95a2e9c83f32195093907b0404e8d524252c3ec9b1dc74fcecb8176006d73c6", // status.conditions listType=map(key type)
-		5: "0793ed1ce31b6166924853974514ad8c514c31506ef4b297e84bd85f6afa0f9c", // credentialsRef DNS-1123, owner 39자, 목록 maxItems, kubectl get 의 Ready, Reason 열
+		// status.lastHandledReconcileAt 추가, 쓰지 않던 status.lastCheckedTime 제거, phase enum
+		3: "12d94554d59d767662dea0f4574efff640ff5b4d2825c97ecf55d15b37f144e9",
+		// status.conditions listType=map(key type)
+		4: "a95a2e9c83f32195093907b0404e8d524252c3ec9b1dc74fcecb8176006d73c6",
+		// credentialsRef DNS-1123, owner 39자, 목록 maxItems, kubectl get 의 Ready, Reason 열
+		5: "0793ed1ce31b6166924853974514ad8c514c31506ef4b297e84bd85f6afa0f9c",
 	},
 	"octovault.it_octovaults.yaml": {
 		1: "21c67c2c6fac055396807c4ef3645bd0de844f7067e7502e8359fabcbc5b2fa3",
-		2: "2dd530cd6960cd6e84b80d1262e3465f2d98f5ac2c2fc426b3a4b454f9b42767", // status.appliedDataHash 제거
-		3: "90fd28af2757a8622056ff67416e007dcff41c4d30f443c5df84928ff3f3799c", // status.lastHandledReconcileAt 추가, phase enum
-		4: "23d66e6c154a1ccf9cd08147000ed6dd2dbeec429e42b0a9a1994f423e56a8bf", // conditions listType=map, targetName DNS-1123, pollInterval 범위
-		5: "37eb910a3e59fe54248f9b70fbafdcb15b532f21735e833ace11597093379a05", // octoRepositoryRef.name DNS-1123, repository owner 39자, kubectl get 의 Ready, Reason 열
+		// status.appliedDataHash 제거
+		2: "2dd530cd6960cd6e84b80d1262e3465f2d98f5ac2c2fc426b3a4b454f9b42767",
+		// status.lastHandledReconcileAt 추가, phase enum
+		3: "90fd28af2757a8622056ff67416e007dcff41c4d30f443c5df84928ff3f3799c",
+		// conditions listType=map, targetName DNS-1123, pollInterval 범위
+		4: "23d66e6c154a1ccf9cd08147000ed6dd2dbeec429e42b0a9a1994f423e56a8bf",
+		// octoRepositoryRef.name DNS-1123, repository owner 39자, kubectl get 의 Ready, Reason 열
+		5: "37eb910a3e59fe54248f9b70fbafdcb15b532f21735e833ace11597093379a05",
 	},
 }
 

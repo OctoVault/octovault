@@ -367,7 +367,8 @@ func TestAccessChecker_TransientFailure_CachedBrieflyNotDenied(t *testing.T) {
 	}{
 		{name: "5xx", failure: func() (*http.Response, error) { return jsonResp(http.StatusBadGateway, nil), nil }},
 		{name: "408", failure: func() (*http.Response, error) { return jsonResp(http.StatusRequestTimeout, nil), nil }},
-		{name: "network error", failure: func() (*http.Response, error) { return nil, errors.New("connection reset by peer") }},
+		{name: "network error",
+			failure: func() (*http.Response, error) { return nil, errors.New("connection reset by peer") }},
 		{name: "deadline", failure: func() (*http.Response, error) { return nil, context.DeadlineExceeded }},
 	}
 
@@ -487,7 +488,9 @@ func TestAccessChecker_TransientSummary_IsStable(t *testing.T) {
 
 		addr := addrs[(len(stub.requests)-1)%len(addrs)]
 
-		return nil, &net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.ParseIP(strings.Split(addr, ":")[0]), Port: 443}, Err: errors.New("connection refused")}
+		ip := net.ParseIP(strings.Split(addr, ":")[0])
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: ip, Port: 443},
+			Err: errors.New("connection refused")}
 	}
 
 	c := newTestChecker(t, stub, &now)

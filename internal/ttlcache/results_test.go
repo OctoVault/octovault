@@ -123,7 +123,8 @@ func TestWithRevalidate_RejectedResultIsReplaced(t *testing.T) {
 	var distrust bool
 	c := New(time.Hour, WithRevalidate(func(v string, err error) bool { return distrust && err == nil }))
 
-	v, _, err := c.Fetch(ctx, "k", func(context.Context) (string, time.Duration, error) { return "trusted", time.Hour, nil })
+	v, _, err := c.Fetch(ctx, "k",
+		func(context.Context) (string, time.Duration, error) { return "trusted", time.Hour, nil })
 	require.NoError(t, err)
 	require.Equal(t, "trusted", v)
 

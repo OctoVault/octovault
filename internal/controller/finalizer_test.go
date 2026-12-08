@@ -35,12 +35,14 @@ func TestOctoVault_Finalizer_IsPatchedWithOptimisticLock(t *testing.T) {
 		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
 			if _, ok := obj.(*octovaultv1alpha1.OctoVault); ok {
 
-				return apierrors.NewForbidden(schema.GroupResource{Group: "octovault.it", Resource: "octovaults"}, obj.GetName(), nil)
+				return apierrors.NewForbidden(schema.GroupResource{Group: "octovault.it", Resource: "octovaults"},
+					obj.GetName(), nil)
 			}
 
 			return c.Update(ctx, obj, opts...)
 		},
-		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch,
+			opts ...client.PatchOption) error {
 			if _, ok := obj.(*octovaultv1alpha1.OctoVault); ok {
 
 				data, err := patch.Data(obj)
@@ -73,7 +75,8 @@ func TestOctoVault_Finalizer_IsPatchedWithOptimisticLock(t *testing.T) {
 	for _, p := range patches {
 
 		meta, _ := p["metadata"].(map[string]any)
-		assert.NotEmpty(t, meta["resourceVersion"], "a merge patch replaces the whole finalizers list, so it must carry the resourceVersion")
+		assert.NotEmpty(t, meta["resourceVersion"],
+			"a merge patch replaces the whole finalizers list, so it must carry the resourceVersion")
 		assert.Contains(t, meta, "finalizers")
 		assert.NotContains(t, p, "spec", "only the finalizers are sent")
 	}

@@ -127,18 +127,22 @@ func hint(status int, code string) string {
 	case isPermissionCode(code):
 		return "permission denied; the key needs View/getSecretValue, View/getSecretDetail and View/getSecretList"
 	case code == gatewayAuthFailed || status == http.StatusUnauthorized:
-		return "authentication failed; check the access key and secret key, and that the controller clock is within 5 minutes of NCP"
+		return "authentication failed; check the access key and secret key, and that the controller clock is within " +
+			"5 minutes of NCP"
 	case status == http.StatusForbidden:
 		return "permission denied; the key needs View/getSecretValue, View/getSecretDetail and View/getSecretList"
 	case code == serviceOperationNotSupported:
-		return "not supported in the secret's current state; a secret scheduled for deletion cannot be read (likely also a disabled one)"
+		return "not supported in the secret's current state; a secret scheduled for deletion cannot be read (likely " +
+			"also a disabled one)"
 	case code == serviceNotFound:
-		return "secret not found; only secrets encrypted with a region-isolated KMS key are supported (a global-key secret is not visible here)"
+		return "secret not found; only secrets encrypted with a region-isolated KMS key are supported (a global-key " +
+			"secret is not visible here)"
 	case code == gatewayNotFound:
 		return "the endpoint has no such API path (an NCP API change or a controller bug)"
 	// 400 은 원인이 여럿이라(문서상: 키 격리 유형이 엔드포인트와 맞지 않음, 잘못된 stage 등) 하나로 단정하지 않는다.
 	case status == http.StatusBadRequest:
-		return "bad request; NCP rejected the request (one possible cause: the secret is encrypted with a global KMS key, which is not supported)"
+		return "bad request; NCP rejected the request (one possible cause: the secret is encrypted with a global KMS " +
+			"key, which is not supported)"
 	case status == http.StatusTooManyRequests || status >= 500:
 		return "temporary error; will retry on the next poll"
 	case status >= 300 && status < 400:

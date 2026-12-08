@@ -111,7 +111,8 @@ func New(cfg Config) (*Credentials, error) {
 			return nil, errors.New("ncp credentials: both the access key file and the secret key file are required")
 		}
 
-		return newCredentials(SourceFile, &FileProvider{AccessKeyFile: cfg.AccessKeyFile, SecretKeyFile: cfg.SecretKeyFile}), nil
+		return newCredentials(SourceFile,
+			&FileProvider{AccessKeyFile: cfg.AccessKeyFile, SecretKeyFile: cfg.SecretKeyFile}), nil
 	case envSet:
 		return newCredentials(SourceEnv, &envProvider{getenv: getenv}), nil
 	case podSet:

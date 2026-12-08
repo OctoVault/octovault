@@ -212,8 +212,10 @@ func TestOctoRepository_TransientCheckFailure_NotAccessDenied(t *testing.T) {
 	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}})
 	require.NoError(t, err)
 	require.Greater(t, int64(res.RequeueAfter), int64(0))
-	require.LessOrEqual(t, res.RequeueAfter, ghclient.DefaultAccessTransientTTL+time.Duration(float64(ghclient.DefaultAccessTransientTTL)*PollJitterFactor))
-	require.Greater(t, res.RequeueAfter, ghclient.DefaultAccessTransientTTL-5*time.Second, "Checker 가 결과를 캐시하는 기간이 끝날 때 다시 검증한다")
+	require.LessOrEqual(t, res.RequeueAfter,
+		ghclient.DefaultAccessTransientTTL+time.Duration(float64(ghclient.DefaultAccessTransientTTL)*PollJitterFactor))
+	require.Greater(t, res.RequeueAfter, ghclient.DefaultAccessTransientTTL-5*time.Second,
+		"Checker 가 결과를 캐시하는 기간이 끝날 때 다시 검증한다")
 
 	var got octovaultv1alpha1.OctoRepository
 	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: "orepo"}, &got))

@@ -18,13 +18,15 @@ func TestRevisionFor(t *testing.T) {
 	ov := &octovaultv1alpha1.OctoVault{Status: octovaultv1alpha1.OctoVaultStatus{ObservedRef: "main"}}
 	failed := gitRevision{lookupErr: errors.New("commits API unavailable")}
 	target := func(hash, rev string) metav1.Object {
-		return &metav1.ObjectMeta{Annotations: map[string]string{AnnoDataHash: hash}, Labels: map[string]string{LabelRevision: rev}}
+		return &metav1.ObjectMeta{Annotations: map[string]string{AnnoDataHash: hash},
+			Labels: map[string]string{LabelRevision: rev}}
 	}
 
 	assert.Equal(t, "sha", r.revisionFor(ov, gitRevision{value: "sha"}, nil, "h"), "a resolved revision is used as is")
 	assert.Equal(t, "old-sha", r.revisionFor(ov, failed, target("h", "old-sha"), "h"), "same content keeps the revision")
 	assert.Equal(t, RevisionUnresolved, r.revisionFor(ov, failed, target("h", "old-sha"), "other"), "changed content")
-	assert.Equal(t, RevisionUnresolved, r.revisionFor(ov, failed, nil, "h"), "no target of ours to compare with (new or adopted)")
+	assert.Equal(t, RevisionUnresolved, r.revisionFor(ov, failed, nil, "h"),
+		"no target of ours to compare with (new or adopted)")
 	assert.Equal(t, RevisionUnresolved, r.revisionFor(ov, failed, target("h", ""), "h"), "no revision recorded")
 
 	moved := ov.DeepCopy()

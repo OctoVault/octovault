@@ -40,7 +40,8 @@ func (f *staticFetcher) Fetch(ctx context.Context, src ghclient.ContentRef, toke
 func TestStaticFetcher_UnknownPathIsNotFound(t *testing.T) {
 
 	f := &staticFetcher{files: map[string][]byte{"values/a.yaml": sampleConfigMapYAML}, rev: "rev1"}
-	ref, err := ghclient.ParseContentRef(ghclient.ContentSpec{Organization: "github.com/test-org", Repository: "test-repo", Path: "values/b.yaml"})
+	ref, err := ghclient.ParseContentRef(ghclient.ContentSpec{Organization: "github.com/test-org",
+		Repository: "test-repo", Path: "values/b.yaml"})
 	require.NoError(t, err)
 
 	b, rev, err := f.Fetch(context.Background(), ref, "tok")

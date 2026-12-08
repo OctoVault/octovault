@@ -61,7 +61,8 @@ func TestOctoVault_UnparsablePollInterval_IsLoggedOnce(t *testing.T) {
 
 	assert.Len(t, lines, 1)
 
-	assert.Equal(t, 1, countEvents(drainEvents(rec.Recorder), "Warning InvalidPollInterval"), "a Warning event is emitted once as well")
+	assert.Equal(t, 1, countEvents(drainEvents(rec.Recorder), "Warning InvalidPollInterval"),
+		"a Warning event is emitted once as well")
 
 	// 값이 정상으로 돌아오면 기록을 지운다. 다시 잘못된 값이 되면 다시 알린다.
 	require.NoError(t, cl.Get(ctx, key, &current))

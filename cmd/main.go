@@ -78,7 +78,6 @@ func init() {
 	// +kubebuilder:scaffold:scheme
 }
 
-// nolint:gocyclo
 func main() {
 
 	// 종료 신호는 시작하자마자 받는다. 시작 단계(AWS 설정, CRD 확인)도 이 ctx 로 돌아, 시작하는 중에 받은 SIGTERM 으로

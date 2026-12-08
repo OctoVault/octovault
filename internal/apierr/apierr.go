@@ -111,5 +111,6 @@ func StatusMessage(code int) string {
 // TemporaryStatus 다시 시도하면 결과가 달라질 수 있는 상태 코드인지(408, 429, 5xx).
 func TemporaryStatus(code int) bool {
 
-	return code == http.StatusRequestTimeout || code == http.StatusTooManyRequests || code >= http.StatusInternalServerError
+	return code == http.StatusRequestTimeout || code == http.StatusTooManyRequests ||
+		code >= http.StatusInternalServerError
 }

@@ -37,7 +37,8 @@ func (r *OctoVaultReconciler) warnUnparsablePollInterval(ctx context.Context, ov
 			log:    "spec.pollInterval cannot be parsed; using the default",
 			kv:     []any{"pollInterval", v, "default", DefaultPollInterval, "error", err.Error()},
 			reason: "InvalidPollInterval",
-			note:   fmt.Sprintf("spec.pollInterval %q cannot be used (%v); polling every %s instead", v, err, DefaultPollInterval),
+			note: fmt.Sprintf("spec.pollInterval %q cannot be used (%v); polling every %s instead", v, err,
+				DefaultPollInterval),
 		}
 	})
 }

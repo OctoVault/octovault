@@ -22,7 +22,8 @@ import (
 // 붙일 수 있으므로, 붙이는 것이 이 용도로 쓰는 데 대한 동의다.
 //
 // reader 는 이 라벨로 범위를 좁힌 캐시다. 캐시가 없는 구성(테스트)에서도 같은 규칙이 되도록 라벨을 다시 확인한다.
-func repositoryToken(ctx context.Context, reader client.Reader, orepo *octovaultv1alpha1.OctoRepository) (string, error) {
+func repositoryToken(ctx context.Context, reader client.Reader,
+	orepo *octovaultv1alpha1.OctoRepository) (string, error) {
 
 	key := credentialsKey(orepo)
 	where := fmt.Sprintf("Secret %s for OctoRepository %q", key, orepo.Name)

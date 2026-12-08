@@ -24,7 +24,8 @@ func TestFetcher_TransportFailure_HasStableMessage(t *testing.T) {
 
 		ip := ips[(len(stub.requests)-1)%len(ips)]
 
-		return nil, &net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.ParseIP(ip), Port: 443}, Err: errors.New("connection refused")}
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.ParseIP(ip), Port: 443},
+			Err: errors.New("connection refused")}
 	}
 	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}})
 	src := mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml"})
@@ -153,7 +154,8 @@ func TestFetcher_NotModifiedWithoutCachedBody(t *testing.T) {
 	require.Len(t, stub.requests, 2)
 
 	// 다시 요청해도 304 면 그 호출은 실패한다. 더 다시 요청하지 않는다.
-	stub = &stubRT{t: t, handler: func(*http.Request) (*http.Response, error) { return rawResp(http.StatusNotModified, "", nil), nil }}
+	stub = &stubRT{t: t,
+		handler: func(*http.Request) (*http.Response, error) { return rawResp(http.StatusNotModified, "", nil), nil }}
 	f = NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}})
 	_, _, err = f.Fetch(context.Background(), src, "tok")
 	require.ErrorContains(t, err, "304 Not Modified")

@@ -30,7 +30,8 @@ type externalSecretPolicy struct {
 type externalSecretPolicyKey struct{}
 
 // newExternalSecretPolicy namespace 의 OctoVault 가 orepo 로 하는 외부 시크릿 조회에 적용할 정책.
-func newExternalSecretPolicy(orepo *octovaultv1alpha1.OctoRepository, namespace string, requireList bool) externalSecretPolicy {
+func newExternalSecretPolicy(orepo *octovaultv1alpha1.OctoRepository, namespace string,
+	requireList bool) externalSecretPolicy {
 
 	p := externalSecretPolicy{repo: orepo.Name, namespace: namespace, requireList: requireList}
 	if orepo.Spec.ExternalSecrets != nil {
@@ -57,7 +58,8 @@ func externalSecretAllowlist(spec extsrc.Spec, next extsrc.Source) extsrc.Source
 		if !ok {
 
 			return extsrc.Value{}, &extsrc.DeniedError{Reason: octovaultv1alpha1.ReasonExternalSecretNotAllowed,
-				Message: fmt.Sprintf("data item %q: no OctoRepository policy to check the %s reference against", ref.Key, spec.Provider)}
+				Message: fmt.Sprintf("data item %q: no OctoRepository policy to check the %s reference against",
+					ref.Key, spec.Provider)}
 		}
 		if err := p.check(spec.Provider, ref); err != nil {
 
@@ -119,7 +121,8 @@ func (p externalSecretPolicy) check(provider string, ref extsrc.Ref) error {
 				ref.Key, p.repo, field, p.namespace)}
 	}
 
-	msg := fmt.Sprintf("data item %q: the %s reference is not allowed for namespace %q by OctoRepository %q (spec.externalSecrets.%s)",
+	msg := fmt.Sprintf("data item %q: the %s reference is not allowed for namespace %q by OctoRepository %q "+
+		"(spec.externalSecrets.%s)",
 		ref.Key, provider, p.namespace, p.repo, field)
 	if isARN(name) {
 
@@ -130,7 +133,8 @@ func (p externalSecretPolicy) check(provider string, ref extsrc.Ref) error {
 }
 
 // rules provider 의 허용 항목과 그 필드 이름(json). 이 컨트롤러가 모르는 provider 면 known 이 false 다.
-func (p externalSecretPolicy) rules(provider string) (rules []octovaultv1alpha1.ExternalSecretRule, field string, known bool) {
+func (p externalSecretPolicy) rules(provider string) (rules []octovaultv1alpha1.ExternalSecretRule,
+	field string, known bool) {
 	switch provider {
 	case extsrc.ProviderAwsSecretsManager:
 		return p.allowlist.AwsSecretsManager, "awsSecretsManager", true

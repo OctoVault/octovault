@@ -38,7 +38,8 @@ type appliedOutput struct {
 
 // applyOutput values.yaml 의 값을 풀어 대상에 적용한다. 값을 풀지 못한 것(키 오류, 외부 소스 조회 실패)은
 // poll 주기에 다시 본다. 백오프로 재시도하면 외부 서비스의 throttling 을 유발한다.
-func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1alpha1.OctoVault, doc valuesDoc, kind targetKind, gitRev gitRevision, targetNS string) (appliedOutput, error) {
+func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1alpha1.OctoVault, doc valuesDoc,
+	kind targetKind, gitRev gitRevision, targetNS string) (appliedOutput, error) {
 
 	data := make(map[string][]byte, len(doc.Spec.Data))
 	var extRefs []octovaultv1alpha1.ExternalRefStatus
@@ -70,7 +71,8 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 		return appliedOutput{}, r.applyError(ov, lowerName(kind), err)
 	}
 
-	return appliedOutput{resolvedType: kind.name(), targetUID: targetUID, rev: rev, extRefs: extRefs, revLookupErr: gitRev.lookupErr}, nil
+	return appliedOutput{resolvedType: kind.name(), targetUID: targetUID, rev: rev, extRefs: extRefs,
+		revLookupErr: gitRev.lookupErr}, nil
 }
 
 // applyError 대상 적용 실패를 상태에 남길 실패로 바꾼다. 재시도해도 결과가 같은 실패는 poll 주기에 다시 보고,
@@ -169,14 +171,16 @@ type targetWrite struct {
 //
 // 새 대상은 Create 로 만든다. 조회(NotFound)와 쓰기 사이에 다른 주체가 같은 이름으로 만들면, apply 는 그 객체를
 // 소유 확인 없이 덮어쓴다. Create 는 그런 객체가 있으면 AlreadyExists 로 실패한다.
-func (r *OctoVaultReconciler) applyTarget(ctx context.Context, ov *octovaultv1alpha1.OctoVault, w targetWrite) (types.UID, string, error) {
+func (r *OctoVaultReconciler) applyTarget(ctx context.Context, ov *octovaultv1alpha1.OctoVault,
+	w targetWrite) (types.UID, string, error) {
 
 	existing := w.kind.newObject()
 	err := r.Get(ctx, types.NamespacedName{Namespace: w.ns, Name: w.name}, existing)
 	if apierrors.IsNotFound(err) {
 
 		rev := r.revisionFor(ov, w.gitRev, nil, w.dataHash)
-		obj := w.kind.build(metav1.ObjectMeta{Labels: w.labels(ov, rev), Annotations: w.annotations(ov), Name: w.name, Namespace: w.ns}, w.data)
+		obj := w.kind.build(metav1.ObjectMeta{Labels: w.labels(ov, rev), Annotations: w.annotations(ov), Name: w.name,
+			Namespace: w.ns}, w.data)
 		err = r.Create(ctx, obj, client.FieldOwner(FieldOwner))
 
 		return obj.GetUID(), rev, err
@@ -276,7 +280,8 @@ func ownUpdateEntry(e metav1.ManagedFieldsEntry, applied bool) bool {
 //     다시 만들었거나 다른 OctoVault 가 adopt 로 가져감) conflict 로 실패해, 낡은 소유 판단으로 남의 대상을
 //     덮지 않는다. conflict 는 applyError 가 다시 시도한다.
 //   - 다른 field manager 와 겹치는 필드는 강제로 가져온다(ForceOwnership).
-func (r *OctoVaultReconciler) serverSideApply(ctx context.Context, existing client.Object, desired any, out client.Object) error {
+func (r *OctoVaultReconciler) serverSideApply(ctx context.Context, existing client.Object, desired any,
+	out client.Object) error {
 
 	u, err := runtime.DefaultUnstructuredConverter.ToUnstructured(desired)
 	if err != nil {
@@ -311,7 +316,8 @@ func (r *OctoVaultReconciler) serverSideApply(ctx context.Context, existing clie
 
 	// upgradeManagedFields 가 썼으면 existing 의 resourceVersion 도 그 결과로 바뀌어 있다.
 	obj.SetResourceVersion(existing.GetResourceVersion())
-	if err := r.Apply(ctx, client.ApplyConfigurationFromUnstructured(obj), client.FieldOwner(FieldOwner), client.ForceOwnership); err != nil {
+	if err := r.Apply(ctx, client.ApplyConfigurationFromUnstructured(obj), client.FieldOwner(FieldOwner),
+		client.ForceOwnership); err != nil {
 
 		return err
 	}
@@ -450,7 +456,8 @@ func fieldsV1Of(s *fieldpath.Set) (*metav1.FieldsV1, error) {
 //     values.yaml 이 선언하지 않았다는 이유로 apply 가 지운다.
 //
 // 옮길 것이 없으면 아무것도 쓰지 않는다.
-func (r *OctoVaultReconciler) upgradeManagedFields(ctx context.Context, obj client.Object, declared *fieldpath.Set) error {
+func (r *OctoVaultReconciler) upgradeManagedFields(ctx context.Context, obj client.Object,
+	declared *fieldpath.Set) error {
 
 	entries := obj.GetManagedFields()
 	applied := slices.ContainsFunc(entries, isOwnApplyEntry)
@@ -542,7 +549,8 @@ func (r *OctoVaultReconciler) upgradeManagedFields(ctx context.Context, obj clie
 //   - dropExtra 가 지우는 것. data 는 values.yaml 과 정확히 같아야 하므로 선언하지 않은 키를 지운다.
 //
 // 지울 것이 없으면 쓰지 않는다. resourceVersion 을 함께 보내 그사이 바뀐 객체를 덮지 않는다.
-func (r *OctoVaultReconciler) cleanupTarget(ctx context.Context, obj client.Object, ov *octovaultv1alpha1.OctoVault, dropExtra func() bool) error {
+func (r *OctoVaultReconciler) cleanupTarget(ctx context.Context, obj client.Object, ov *octovaultv1alpha1.OctoVault,
+	dropExtra func() bool) error {
 
 	return r.patchTarget(ctx, obj, func(obj client.Object) bool {
 
@@ -568,7 +576,8 @@ func (r *OctoVaultReconciler) cleanupTarget(ctx context.Context, obj client.Obje
 //   - obj 의 resourceVersion 을 함께 보낸다(optimistic lock). 소유 판단에 쓴 객체가 그사이 바뀌었으면 conflict 로
 //     실패해, 낡은 판단으로 남의 객체를 고치지 않는다.
 //   - 바뀐 것이 없으면 쓰지 않는다.
-func (r *OctoVaultReconciler) patchTarget(ctx context.Context, obj client.Object, mutate func(client.Object) bool) error {
+func (r *OctoVaultReconciler) patchTarget(ctx context.Context, obj client.Object,
+	mutate func(client.Object) bool) error {
 
 	before := obj.DeepCopyObject().(client.Object)
 	if !mutate(obj) {
@@ -576,7 +585,8 @@ func (r *OctoVaultReconciler) patchTarget(ctx context.Context, obj client.Object
 		return nil
 	}
 
-	return r.Patch(ctx, obj, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(FieldOwner))
+	return r.Patch(ctx, obj, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}),
+		client.FieldOwner(FieldOwner))
 }
 
 // deleteStaleTarget 이전 종류(kind)의 대상을 지운다. 이 OctoVault 가 소유한 것만 지운다.
@@ -584,7 +594,8 @@ func (r *OctoVaultReconciler) patchTarget(ctx context.Context, obj client.Object
 // 평소에는 매 poll 마다 API 를 부르지 않도록 대상 메타데이터 캐시로 존재와 소유를 확인한다. 지우는 데에는 이름과
 // UID 만 있으면 된다. 다만 이 캐시는 managed-by 라벨로 범위가 좁혀져 있어, 라벨이 바뀐 대상은 보이지 않는다.
 // 남은 대상이 있을 법한 때(방금 그 종류에서 바뀌었거나 지난 정리가 실패했을 때)는 API 서버에서 읽는다.
-func (r *OctoVaultReconciler) deleteStaleTarget(ctx context.Context, ov *octovaultv1alpha1.OctoVault, kind targetKind) error {
+func (r *OctoVaultReconciler) deleteStaleTarget(ctx context.Context, ov *octovaultv1alpha1.OctoVault,
+	kind targetKind) error {
 
 	key := types.NamespacedName{Namespace: ov.Namespace, Name: ov.Spec.TargetName}
 

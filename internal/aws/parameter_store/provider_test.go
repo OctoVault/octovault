@@ -244,7 +244,8 @@ func TestProvider_Cache_Expires(t *testing.T) {
 		return jsonResp(404, nil, nil), nil
 	})
 	var clock atomic.Int64
-	p := newProviderWithCache(t, handler, ttlcache.Config{TTL: time.Minute, Now: func() time.Time { return time.Unix(0, clock.Load()) }})
+	p := newProviderWithCache(t, handler,
+		ttlcache.Config{TTL: time.Minute, Now: func() time.Time { return time.Unix(0, clock.Load()) }})
 
 	// 1st
 	meta1, err := p.Fetch(context.Background(), extsrc.Ref{Name: "/ttl"})

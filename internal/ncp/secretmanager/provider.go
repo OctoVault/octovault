@@ -220,7 +220,8 @@ func New(endpoint string, keys KeySource, opts ...Option) (*Provider, error) {
 	// 섞으면 여러 페이지를 읽는 목록과 값 읽기 가운데 어느 쪽이 느리거나 실패하는지 알 수 없다.
 	p.cache = ttlcache.NewFromConfig(cacheCfg,
 		ttlcache.WithEvictHook[secretEntry](ovmetrics.CacheEvictHook(extsrc.ProviderNcpSecretManager)),
-		ttlcache.WithLoadHook[secretEntry](ovmetrics.ExternalLoadHook(extsrc.ProviderNcpSecretManager, ovmetrics.OperationGet)),
+		ttlcache.WithLoadHook[secretEntry](ovmetrics.ExternalLoadHook(extsrc.ProviderNcpSecretManager,
+			ovmetrics.OperationGet)),
 		ttlcache.WithClone(secretEntry.clone))
 	// 이름 맵은 TTL 의 절반이 지나면 쓰는 동안 뒤에서 다시 읽는다. 만료될 때마다 목록 전체(최대 MaxListPages 번의
 	// 요청)를 읽는 동안 이름 조회가 모두 기다리지 않게 하고, 다시 읽기가 한 번 실패해도 아직 맞는 맵을 TTL 까지 쓴다.
@@ -377,7 +378,8 @@ func isStaleTarget(err error) bool {
 // 문자 집합을 확인한다.
 func (p *Provider) secretID(ctx context.Context, s string) (listedSecret, error) {
 
-	const rules = "a name is 3-15 characters (starts with a letter; letters, digits, - and _), an id is 16-128 letters and digits"
+	const rules = "a name is 3-15 characters (starts with a letter; letters, digits, - and _), an id is 16-128 " +
+		"letters and digits"
 	if !isName(s) {
 		if !secretIDPattern.MatchString(s) {
 
@@ -401,7 +403,8 @@ func (p *Provider) secretID(ctx context.Context, s string) (listedSecret, error)
 	listed, ok := names[s]
 	switch {
 	case !ok:
-		return listedSecret{}, fmt.Errorf("ncp sm: no secret named %q (names are case-sensitive; secrets encrypted with a global KMS key are not supported)", s)
+		return listedSecret{}, fmt.Errorf("ncp sm: no secret named %q (names are case-sensitive; secrets encrypted "+
+			"with a global KMS key are not supported)", s)
 	case listed.id == "":
 		return listedSecret{}, fmt.Errorf("ncp sm: more than one secret is named %q; use the secret id", s)
 	}
@@ -486,7 +489,8 @@ func (p *Provider) listNames(ctx context.Context) (map[string]listedSecret, erro
 		}
 	}
 
-	return nil, fmt.Errorf("ncp sm: list secrets: the list kept changing while it was read (%d attempts); refer to secrets by id or retry later", listAttempts)
+	return nil, fmt.Errorf("ncp sm: list secrets: the list kept changing while it was read (%d attempts); refer to "+
+		"secrets by id or retry later", listAttempts)
 }
 
 // listOnce 목록을 한 번 끝까지 읽는다. 다음 중 하나면 읽는 사이 목록이 바뀐 것으로 보고 consistent=false:
@@ -646,7 +650,8 @@ func secretPath(id string) []string {
 // 조각은 하나씩 한 번만 이스케이프해 RawPath(보낼 형태)로 두고, Path 에는 풀린 형태를 둔다. 이스케이프한 값을
 // Path 에 넣으면 URL 이 보낼 때 다시 이스케이프해(% 가 %25 가 된다) 다른 경로로 나간다. 서명도 보낸 그대로의
 // RequestURI 로 한다.
-func (p *Provider) getJSON(ctx context.Context, key signer.Key, id string, segments []string, query url.Values, out any) error {
+func (p *Provider) getJSON(ctx context.Context, key signer.Key, id string, segments []string, query url.Values,
+	out any) error {
 
 	u := *p.endpoint
 	var escaped strings.Builder

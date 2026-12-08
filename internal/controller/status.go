@@ -11,7 +11,8 @@ import (
 )
 
 // syncedStatus 적용 결과를 반영한 Synced 상태. 기록은 호출자가 한다.
-func (r *OctoVaultReconciler) syncedStatus(ov *octovaultv1alpha1.OctoVault, out appliedOutput) octovaultv1alpha1.OctoVaultStatus {
+func (r *OctoVaultReconciler) syncedStatus(ov *octovaultv1alpha1.OctoVault,
+	out appliedOutput) octovaultv1alpha1.OctoVaultStatus {
 
 	next := ov.Status
 	next.ObservedGeneration = ov.Generation
@@ -23,12 +24,14 @@ func (r *OctoVaultReconciler) syncedStatus(ov *octovaultv1alpha1.OctoVault, out 
 	next.TargetUID = string(out.targetUID)
 	next.ExternalRefs = out.extRefs
 	next.ExternalRefsSummary = summarizeExtRefs(out.extRefs)
-	next.Conditions = upsertReadyCondition(next.Conditions, ov.Generation, metav1.ConditionTrue, octovaultv1alpha1.ReasonSynced, "values applied")
+	next.Conditions = upsertReadyCondition(next.Conditions, ov.Generation, metav1.ConditionTrue,
+		octovaultv1alpha1.ReasonSynced, "values applied")
 
 	if out.revLookupErr != nil {
 
 		next.Message = statusMessage(revisionUnresolvedMessage(out))
-		next.Conditions = upsertReadyCondition(next.Conditions, ov.Generation, metav1.ConditionTrue, octovaultv1alpha1.ReasonRevisionUnresolved, next.Message)
+		next.Conditions = upsertReadyCondition(next.Conditions, ov.Generation, metav1.ConditionTrue,
+			octovaultv1alpha1.ReasonRevisionUnresolved, next.Message)
 	}
 
 	// LastSyncedTime 지금의 동기화 결과를 처음 기록한 시각. 결과(리비전, 대상, 외부 참조, Ready)가 바뀔 때만
@@ -45,7 +48,8 @@ func (r *OctoVaultReconciler) syncedStatus(ov *octovaultv1alpha1.OctoVault, out 
 
 func revisionUnresolvedMessage(out appliedOutput) string {
 
-	return fmt.Sprintf("values applied, but the commit revision could not be resolved (%v); recorded revision %q", out.revLookupErr, out.rev)
+	return fmt.Sprintf("values applied, but the commit revision could not be resolved (%v); recorded revision %q",
+		out.revLookupErr, out.rev)
 }
 
 // writeStatus reconcile 이 계산한 ov.Status 가 before 와 다르면 한 번 기록한다(statusRules.write). 이번 reconcile 이
@@ -63,11 +67,13 @@ func (r *OctoVaultReconciler) writeStatus(ctx context.Context, before, ov *octov
 		}
 
 		r.Recorder.Eventf(ov, nil, corev1.EventTypeNormal, octovaultv1alpha1.ReasonSynced, ActionSync,
-			"OctoVault synced: revision=%s, type=%s, target=%s/%s", ov.Status.ObservedRevision, ov.Status.ResolvedType, ov.Namespace, ov.Spec.TargetName)
+			"OctoVault synced: revision=%s, type=%s, target=%s/%s", ov.Status.ObservedRevision, ov.Status.ResolvedType,
+			ov.Namespace, ov.Spec.TargetName)
 
 		if ready.Reason == octovaultv1alpha1.ReasonRevisionUnresolved {
 
-			r.Recorder.Eventf(ov, nil, corev1.EventTypeWarning, octovaultv1alpha1.ReasonRevisionUnresolved, ActionSync, "%s", ready.Message)
+			r.Recorder.Eventf(ov, nil, corev1.EventTypeWarning, octovaultv1alpha1.ReasonRevisionUnresolved, ActionSync,
+				"%s", ready.Message)
 		}
 	})
 }

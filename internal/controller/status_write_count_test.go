@@ -31,7 +31,8 @@ func TestOctoRepository_FirstSync_WritesStatusOnce(t *testing.T) {
 		withoutOctoVault(),
 		withOrganization("github.com/octovault"),
 		withInterceptor(interceptor.Funcs{
-			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object,
+				patch client.Patch, opts ...client.SubResourcePatchOption) error {
 
 				writes++
 
@@ -74,19 +75,22 @@ func TestOctoRepository_InvalidOrganization_KeepsSyncedSecretName(t *testing.T) 
 
 	require.NoError(t, cl.Get(ctx, key, &got))
 	assert.Equal(t, octovaultv1alpha1.OctoRepoPhaseFailed, got.Status.Phase)
-	assert.Equal(t, octovaultv1alpha1.ReasonInvalidOrganization, meta.FindStatusCondition(got.Status.Conditions, CondReady).Reason)
+	assert.Equal(t, octovaultv1alpha1.ReasonInvalidOrganization,
+		meta.FindStatusCondition(got.Status.Conditions, CondReady).Reason)
 	assert.Equal(t, "creds", got.Status.SyncedSecretName)
 }
 
 type deniedChecker struct{}
 
 func (deniedChecker) CheckAccess(ctx context.Context, org, pwd string) (ghclient.AccessResult, error) {
-	return ghclient.AccessResult{}, &ghclient.AccessDeniedError{StatusCode: http.StatusUnauthorized, Message: "401 unauthorized: token revoked"}
+	return ghclient.AccessResult{}, &ghclient.AccessDeniedError{StatusCode: http.StatusUnauthorized,
+		Message: "401 unauthorized: token revoked"}
 }
 
 // conflictingStatusWrites 상태 쓰기를 모두 conflict 로 실패시킨다.
 var conflictingStatusWrites = interceptor.Funcs{
-	SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+	SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch,
+		opts ...client.SubResourcePatchOption) error {
 		return apierrors.NewConflict(schema.GroupResource{Resource: "octorepositories"}, obj.GetName(), errors.New("stale"))
 	},
 }
@@ -116,7 +120,8 @@ func TestOctoRepository_StatusWriteFailure_EmitsNoEventAndRetriesSoon(t *testing
 			r, recorder := fx.repo, fx.repo.Recorder.(*events.FakeRecorder)
 
 			res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}})
-			require.True(t, apierrors.IsConflict(err), "must be returned so the rate limiter retries soon, not after the poll interval: %v", err)
+			require.True(t, apierrors.IsConflict(err),
+				"must be returned so the rate limiter retries soon, not after the poll interval: %v", err)
 			assert.Zero(t, res, "a result returned with an error is ignored")
 			assert.Empty(t, recorder.Events, "no event may claim a status that was not written")
 		})
@@ -133,7 +138,8 @@ func TestOctoVault_FirstSync_WritesStatusOnce(t *testing.T) {
 	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	writes := 0
 	rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
-		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch,
+			opts ...client.SubResourcePatchOption) error {
 
 			writes++
 

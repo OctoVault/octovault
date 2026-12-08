@@ -332,7 +332,8 @@ const (
 //
 // load 는 호출자 ctx 의 값만 물려받고 취소는 끊은 ctx 에 loadTimeout 을 걸어 실행한다. 진행 중인 load 는 Delete 가
 // 무효로 표시할 수 있게 등록하고(begin), 무효가 되지 않았을 때만 결과를 저장한다.
-func (c *Cache[V]) flight(ctx context.Context, key string, kind flightKind, load LoadFunc[V]) <-chan singleflight.Result {
+func (c *Cache[V]) flight(ctx context.Context, key string, kind flightKind,
+	load LoadFunc[V]) <-chan singleflight.Result {
 
 	reload := kind != loadMissing
 	fkey := key
@@ -492,7 +493,8 @@ func (c *Cache[V]) end(key string, f *flight) {
 // 있으면 그동안은 뒤에서 다시 읽지 않는다, WithRefreshAhead). 캐시하지 않을
 // 결과(ttl 0 이하)면 이 load 가 대신하려던 항목(prev, WithRevalidate 가 거절한 항목)을 지운다. 그 사이 다른 load 가
 // 새로 저장한 항목은 남긴다.
-func (c *Cache[V]) settle(key string, f *flight, reload bool, prev entry[V], v V, ttl time.Duration, err error) time.Time {
+func (c *Cache[V]) settle(key string, f *flight, reload bool, prev entry[V], v V, ttl time.Duration,
+	err error) time.Time {
 
 	c.mu.Lock()
 	defer c.mu.Unlock()

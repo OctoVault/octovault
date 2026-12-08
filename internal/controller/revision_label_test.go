@@ -36,7 +36,8 @@ func TestOctoVault_FallbackRevision_IsValidLabelValue(t *testing.T) {
 	fx := newFixture(t, withFetcher(path, &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: ""}))
 	rec, cl, ov := fx.rec, fx.cl, fx.ov
 
-	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}})
+	_, err := rec.Reconcile(ctx,
+		reconcile.Request{NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}})
 	require.NoError(t, err)
 
 	var cm corev1.ConfigMap
@@ -82,7 +83,8 @@ func (s *commitLookupRT) RoundTrip(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(body))}, nil
 }
 
-func newCommitLookupReconciler(t *testing.T) (*OctoVaultReconciler, client.Client, reconcile.Request, *commitLookupRT, string) {
+func newCommitLookupReconciler(t *testing.T) (*OctoVaultReconciler, client.Client, reconcile.Request,
+	*commitLookupRT, string) {
 	t.Helper()
 
 	fx := newFixture(t, withFetcher("values/rev.yaml", &staticFetcher{}))
@@ -96,7 +98,7 @@ func newCommitLookupReconciler(t *testing.T) (*OctoVaultReconciler, client.Clien
 		DisableConditionalRequests: true,
 	})
 
-	return rec, cl, reconcile.Request{NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}}, rt, ov.Spec.TargetName
+	return rec, cl, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ov)}, rt, ov.Spec.TargetName
 }
 
 // RevisionFromCommit 에서 커밋 조회가 실패해도 내용이 그대로면 대상과 revision 라벨을 그대로 둔다.
@@ -164,7 +166,8 @@ func TestOctoVault_CommitLookupFailure_ChangedContent_SyncsWithUnresolvedRevisio
 	var got octovaultv1alpha1.OctoVault
 	require.NoError(t, cl.Get(ctx, req.NamespacedName, &got))
 	assert.Equal(t, RevisionUnresolved, got.Status.ObservedRevision)
-	assert.Equal(t, octovaultv1alpha1.ReasonRevisionUnresolved, meta.FindStatusCondition(got.Status.Conditions, CondReady).Reason)
+	assert.Equal(t, octovaultv1alpha1.ReasonRevisionUnresolved,
+		meta.FindStatusCondition(got.Status.Conditions, CondReady).Reason)
 
 	// 조회가 계속 실패하는 동안에는 같은 표시를 유지하고 대상을 다시 쓰지 않는다.
 	before := cm.ResourceVersion

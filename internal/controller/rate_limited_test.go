@@ -21,10 +21,12 @@ import (
 func TestRateLimited_SameFailureInBothControllers(t *testing.T) {
 
 	ctx := context.Background()
-	limit := &ghclient.RateLimitError{StatusCode: 403, Kind: "primary", RetryAfter: 7 * time.Minute, Until: time.Date(2026, 12, 8, 13, 0, 0, 0, time.UTC)}
+	limit := &ghclient.RateLimitError{StatusCode: 403, Kind: "primary", RetryAfter: 7 * time.Minute,
+		Until: time.Date(2026, 12, 8, 13, 0, 0, 0, time.UTC)}
 
 	_, _, ovErr := (&OctoVaultReconciler{Git: failingFetcher{err: limit}}).tryFetch(ctx, repoAccess{})
-	_, repoErr := (&OctoRepositoryReconciler{Checker: failingChecker{err: limit}}).checkAccess(ctx, &octovaultv1alpha1.OctoRepository{}, "pwd")
+	_, repoErr := (&OctoRepositoryReconciler{Checker: failingChecker{err: limit}}).checkAccess(ctx,
+		&octovaultv1alpha1.OctoRepository{}, "pwd")
 
 	for name, tc := range map[string]struct {
 		err error
@@ -56,7 +58,8 @@ func TestTokenBusy_SilentShortRetryInBothControllers(t *testing.T) {
 	busy := fmt.Errorf("fetch values.yaml failed: %w", ghclient.ErrTokenBusy)
 
 	_, _, ovErr := (&OctoVaultReconciler{Git: failingFetcher{err: busy}}).tryFetch(ctx, repoAccess{})
-	_, repoErr := (&OctoRepositoryReconciler{Checker: failingChecker{err: ghclient.ErrTokenBusy}}).checkAccess(ctx, &octovaultv1alpha1.OctoRepository{}, "pwd")
+	_, repoErr := (&OctoRepositoryReconciler{Checker: failingChecker{err: ghclient.ErrTokenBusy}}).checkAccess(ctx,
+		&octovaultv1alpha1.OctoRepository{}, "pwd")
 
 	for name, err := range map[string]error{"OctoVault": ovErr, "OctoRepository": repoErr} {
 

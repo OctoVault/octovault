@@ -197,7 +197,8 @@ func TestOctoVault_OrphanFailure_KeepsFinalizer(t *testing.T) {
 	require.NoError(t, err)
 
 	rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
-		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch,
+			opts ...client.PatchOption) error {
 			if _, ok := obj.(*corev1.ConfigMap); ok {
 
 				return errors.New("apiserver unavailable")
@@ -217,7 +218,8 @@ func TestOctoVault_OrphanFailure_KeepsFinalizer(t *testing.T) {
 	require.NoError(t, cl.Get(ctx, key, &current), "the OctoVault must still exist")
 	assert.Contains(t, current.Finalizers, FinalizerOV)
 
-	assert.Positive(t, countEvents(drainEvents(rec.Recorder), "Warning ReleaseTargetsFailed"), "a stuck deletion must be visible as a Warning event")
+	assert.Positive(t, countEvents(drainEvents(rec.Recorder), "Warning ReleaseTargetsFailed"),
+		"a stuck deletion must be visible as a Warning event")
 
 	var cm corev1.ConfigMap
 	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: ov.Spec.TargetName, Namespace: ov.Namespace}, &cm))
@@ -238,7 +240,8 @@ func TestOctoVault_OrphanNotFound_DoesNotBlockDeletion(t *testing.T) {
 	require.NoError(t, err)
 
 	rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
-		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch,
+			opts ...client.PatchOption) error {
 			if _, ok := obj.(*corev1.ConfigMap); ok {
 
 				return apierrors.NewNotFound(schema.GroupResource{Resource: "configmaps"}, obj.GetName())
@@ -315,7 +318,8 @@ func TestOctoVault_Orphan_ReadsTheAPIServerAndPatches(t *testing.T) {
 	// 대상을 아직 받지 못한 캐시.
 	rec.APIReader = cl
 	rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey, obj client.Object,
+			opts ...client.GetOption) error {
 			if _, ok := obj.(*corev1.ConfigMap); ok {
 
 				return apierrors.NewNotFound(schema.GroupResource{Resource: "configmaps"}, k.Name)

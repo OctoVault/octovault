@@ -114,7 +114,8 @@ func TestFetch_CountsListAndValueRequests(t *testing.T) {
 
 func TestFetch_ByNameErrors(t *testing.T) {
 
-	dup := append(secretsNamed(2), map[string]any{"secretId": testSecretID, "secretName": "s-1", "secretStatus": statusEnabled})
+	dup := append(secretsNamed(2),
+		map[string]any{"secretId": testSecretID, "secretName": "s-1", "secretStatus": statusEnabled})
 	cases := []struct {
 		name    string
 		list    []map[string]any
@@ -375,7 +376,8 @@ func TestFetch_ByNameFailedRelistKeepsTheMap(t *testing.T) {
 // 겹쳐 "이름 중복"이 되지 않아야 한다.
 func TestFetch_ByNameIgnoresRevokedSecrets(t *testing.T) {
 
-	f := &fakeNCP{chain: map[string]any{"active": "v"}, list: []map[string]any{secret(1, "db-pass", statusRevoked), secret(2, "db-pass")}}
+	f := &fakeNCP{chain: map[string]any{"active": "v"},
+		list: []map[string]any{secret(1, "db-pass", statusRevoked), secret(2, "db-pass")}}
 	p := newTestProvider(t, f)
 
 	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: "db-pass"})

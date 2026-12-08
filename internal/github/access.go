@@ -256,7 +256,8 @@ func (a *AccessChecker) revalidate(v accessResult, err error) bool {
 }
 
 // load 프로브하고 결과를 캐시할 기간(cacheTTLFor)과 함께 돌려준다. 결과와 별도로 owner 가 개인 계정인지 기억한다.
-func (a *AccessChecker) load(ctx context.Context, key, owner, token string, fp tokenFingerprint) (accessResult, time.Duration, error) {
+func (a *AccessChecker) load(ctx context.Context, key, owner, token string,
+	fp tokenFingerprint) (accessResult, time.Duration, error) {
 
 	preferUser, _ := a.userOwners.Get(key)
 
@@ -364,7 +365,8 @@ func (a *AccessChecker) probe(ctx context.Context, target probeTarget) (probeOut
 	}
 
 	// 두 프로브가 모두 확정적으로 거절됐을 때만 접근 거부다.
-	return probeOutcome{preferUser: target.preferUser}, denied(0, "org probe failed: %v; user probe failed: %v", orgErr, userErr)
+	return probeOutcome{preferUser: target.preferUser}, denied(0, "org probe failed: %v; user probe failed: %v", orgErr,
+		userErr)
 }
 
 // cacheTTLFor 성공은 TTL, 확정적인 거절은 negative TTL, 일시적 실패는 transient TTL 동안 캐시한다. rate limit 은

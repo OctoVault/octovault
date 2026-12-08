@@ -15,7 +15,8 @@ func TestStatusEqualOV_ExternalRefsNilAndEmptyStagesAreEqual(t *testing.T) {
 
 	ref := func(stages []string) octovaultv1alpha1.OctoVaultStatus {
 		return octovaultv1alpha1.OctoVaultStatus{
-			ExternalRefs: []octovaultv1alpha1.ExternalRefStatus{{Provider: "AwsSecretsManager", Name: "s", VersionID: "1", VersionStages: stages}},
+			ExternalRefs: []octovaultv1alpha1.ExternalRefStatus{{Provider: "AwsSecretsManager", Name: "s",
+				VersionID: "1", VersionStages: stages}},
 		}
 	}
 
@@ -36,7 +37,8 @@ func TestStatusEqual_IgnoresOnlyTimestamps(t *testing.T) {
 
 	now, later := metav1.Now(), metav1.NewTime(time.Now().Add(time.Hour))
 	ready := func(at metav1.Time) []metav1.Condition {
-		return []metav1.Condition{{Type: CondReady, Status: metav1.ConditionTrue, Reason: "Synced", Message: "ok", LastTransitionTime: at}}
+		return []metav1.Condition{{Type: CondReady, Status: metav1.ConditionTrue, Reason: "Synced", Message: "ok",
+			LastTransitionTime: at}}
 	}
 
 	ov := octovaultv1alpha1.OctoVaultStatus{Phase: "Synced", ObservedRevision: "r1", LastSyncedTime: &now,
