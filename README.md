@@ -130,7 +130,8 @@ spec:
 
 `allowedNamespaces` limits which namespaces' `OctoVault`s may use this `OctoRepository`. Leaving it empty (or unset) allows every namespace, unless the controller runs with `--require-allowed-namespaces` (see [Permissions & security](#permissions--security)): then an empty list allows no namespace. Entries are exact namespace names, plus `"*"`, which allows every namespace in either mode; there are no other wildcards, prefixes or label selectors. Once the CRDs from this release are applied, the API server rejects any entry that is not a namespace name or `"*"`, such as `team-*`. With an older CRD (for example after a `helm upgrade`, which does not update `crds/`) such an entry is accepted and treated as a literal namespace name that matches nothing, so the namespaces it was meant to cover fail with `NamespaceNotAllowed`. The token can read every repository it has access to, so set this in multi-tenant clusters. An `OctoVault` in an unlisted namespace fails with reason `NamespaceNotAllowed`. Because an older
 `OctoRepository` CRD would silently drop the field (and so allow every namespace), the controller checks the
-installed CRD at startup and refuses to start until it is updated (`kubectl apply -f charts/octovault/crds/`).
+installed CRDs at startup and refuses to start until they are updated (`kubectl apply -f charts/octovault/crds/`;
+see the schema revision under [Upgrading](#upgrading)).
 It re-checks every minute while running and exits if an older CRD has been applied since, so the restart is refused
 the same way.
 Removing a namespace from the list stops further syncs, but does not delete targets that were already
@@ -316,7 +317,7 @@ Common values:
 ```yaml
 image:
   repository: ghcr.io/octovault/octovault-operator
-  tag: v0.0.3-rc2
+  tag: ""             # default v<appVersion>: the image released with this chart
 controller:
   probes:
     healthz: ":8081"
@@ -407,8 +408,12 @@ Breaking changes to check before upgrading:
 - **CRDs must be updated by hand.** Helm installs CRDs from the chart's `crds/` folder only on first install
   and never upgrades them. Apply the new CRDs before upgrading the chart, otherwise newer fields and
   values (for example `pollInterval: 90s` or `allowedNamespaces`) are rejected or dropped by the old schema.
-  The controller refuses to start while the `OctoRepository` CRD lacks `allowedNamespaces` or `externalSecrets`
-  (either would be dropped silently, lifting its restriction):
+  Both CRDs carry an `octovault.it/schema-revision` annotation, raised whenever their schema changes. The
+  controller refuses to start (and exits if one is downgraded while it runs) while either installed CRD has a
+  lower revision than it needs, or none, because an older schema silently drops newer fields (an unknown
+  `allowedNamespaces` or `externalSecrets` lifts its restriction) and skips newer validation. CRDs from
+  releases before this check have no revision, so apply the CRDs of this release before upgrading the controller.
+  A newer CRD with an older controller is accepted, so rolling the controller back does not need the old CRDs:
 
   ```bash
   kubectl apply -f charts/octovault/crds/

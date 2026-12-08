@@ -56,8 +56,16 @@ jobs:
             exit 1
           fi
 
+          # 실제로 배포되는 이미지가 이 릴리스의 이미지인지 렌더링 결과로 확인한다. values.yaml 에 image.tag 를
+          # 적어 두면 appVersion 을 올려도 이전 이미지를 가리키므로, appVersion 만 비교해서는 막지 못한다.
+          image="$(helm template octovault charts/octovault | awk '$1 == "image:" {gsub(/"/, "", $2); print $2; exit}')"
+          expected_image="ghcr.io/octovault/octovault-operator:${RELEASE_TAG}"
+          if [ "${image}" != "${expected_image}" ]; then
+            echo "Chart deploys ${image}, expected ${expected_image} (leave image.tag empty in values.yaml)"
+            exit 1
+          fi
+
           helm lint charts/octovault
-          helm template charts/octovault -f charts/octovault/values.yaml > /dev/null
 
           echo "chart_version=${chart_version}" >> "$GITHUB_OUTPUT"
 

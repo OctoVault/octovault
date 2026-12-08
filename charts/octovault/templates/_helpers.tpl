@@ -30,11 +30,13 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{/*
 Return the image tag.
 If .Values.image.tag is set, use it.
-Otherwise, fall back to .Chart.AppVersion.
+Otherwise use "v" + .Chart.AppVersion: release tags (and so the pushed image tags) are v<version>, and appVersion is
+<version> without the "v". The release workflow checks that appVersion matches the tag, so this is the one place that
+ties the chart to its image.
 A numeric tag (a values file reads image.tag: 20241207 as a float64) renders as written, not as 2.0241207e+07.
 */}}
 {{- define "octovault.imageTag" -}}
-{{- include "octovault.envValue" (.Values.image.tag | default .Chart.AppVersion) -}}
+{{- include "octovault.envValue" (.Values.image.tag | default (printf "v%s" (trimPrefix "v" .Chart.AppVersion))) -}}
 {{- end }}
 
 {{/*

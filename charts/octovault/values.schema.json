@@ -11,7 +11,7 @@
           "type": "string"
         },
         "tag": {
-          "description": "A number (e.g. a numeric build tag from --set image.tag=20241207) is rendered as written.",
+          "description": "Empty means v<appVersion>. A number (e.g. a numeric build tag from --set image.tag=20241207) is rendered as written.",
           "type": [
             "string",
             "number"

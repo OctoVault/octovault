@@ -58,6 +58,14 @@ fmt: ## Run go fmt against code.
 vet: ## Run go vet against code.
 	go vet ./...
 
+.PHONY: verify-generated
+verify-generated: manifests generate helm-sync-crds fmt ## Fail if generated files (CRDs, RBAC, deepcopy, chart crds/, gofmt) differ from the commit.
+	@if ! git diff --exit-code --stat || [ -n "$$(git status --porcelain --untracked-files=all)" ]; then \
+		git status --short; \
+		echo "Generated files are out of date. Run 'make manifests generate helm-sync-crds fmt' and commit the result."; \
+		exit 1; \
+	fi
+
 .PHONY: test
 test: manifests generate fmt vet setup-envtest ## Run tests.
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out

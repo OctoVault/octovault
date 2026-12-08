@@ -1,6 +1,8 @@
 image:
   repository: ghcr.io/octovault/octovault-operator
-  tag: v0.0.3-rc2
+  # Empty: v<appVersion>, the image the release workflow builds from the same tag as this chart.
+  # Set it only to run a different build; the chart's settings may then not match what that controller reads.
+  tag: ""
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 
