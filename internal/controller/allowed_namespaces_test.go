@@ -24,6 +24,13 @@ import (
 func reconcileWithAllowedNamespaces(t *testing.T, ovNS string, allowed []string) (octovaultv1alpha1.OctoVault, client.Client) {
 	t.Helper()
 
+	return reconcileWithNamespacePolicy(t, ovNS, allowed, false)
+}
+
+// reconcileWithNamespacePolicy requireList 는 컨트롤러의 --require-allowed-namespaces 다.
+func reconcileWithNamespacePolicy(t *testing.T, ovNS string, allowed []string, requireList bool) (octovaultv1alpha1.OctoVault, client.Client) {
+	t.Helper()
+
 	const (
 		credNS = "cred-ns"
 		path   = "values/allowed.yaml"
@@ -60,6 +67,8 @@ func reconcileWithAllowedNamespaces(t *testing.T, ovNS string, allowed []string)
 		Scheme:   scheme,
 		Recorder: record.NewFakeRecorder(64),
 		Git:      &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"},
+
+		RequireAllowedNamespaces: requireList,
 	}
 
 	ctx := context.Background()
@@ -151,4 +160,61 @@ func TestOctoVault_AllowedNamespaces_RejectsBeforeReadingCredentials(t *testing.
 	require.NoError(t, cl.Get(ctx, key, &updated))
 	assert.Equal(t, "NamespaceNotAllowed", updated.Status.Conditions[0].Reason)
 	assert.Zero(t, secretReads, "the credentials Secret must not be read for a disallowed namespace")
+}
+
+func TestNamespaceAllowed(t *testing.T) {
+
+	cases := []struct {
+		name        string
+		allowed     []string
+		ns          string
+		requireList bool
+		want        bool
+	}{
+		{"default: empty allows all", nil, "any", false, true},
+		{"strict: empty denies all", nil, "any", true, false},
+		{"strict: empty slice denies all", []string{}, "any", true, false},
+		{"default: star allows all", []string{"*"}, "any", false, true},
+		{"strict: star allows all", []string{"*"}, "any", true, true},
+		{"star mixed with names", []string{"team-a", "*"}, "other", true, true},
+		{"listed", []string{"team-a", "team-b"}, "team-b", true, true},
+		{"unlisted", []string{"team-a"}, "team-b", false, false},
+		{"not a glob", []string{"team-*"}, "team-a", false, false},
+		{"exact match only", []string{"team"}, "team-a", false, false},
+	}
+	for _, tc := range cases {
+
+		assert.Equal(t, tc.want, namespaceAllowed(tc.allowed, tc.ns, tc.requireList), tc.name)
+	}
+}
+
+func TestOctoVault_RequireAllowedNamespaces_EmptyIsRejected(t *testing.T) {
+
+	updated, cl := reconcileWithNamespacePolicy(t, "team-a", nil, true)
+
+	assert.Equal(t, octovaultv1alpha1.OVPhaseFailed, updated.Status.Phase)
+	require.NotEmpty(t, updated.Status.Conditions)
+	assert.Equal(t, ReasonNamespaceNotAllowed, updated.Status.Conditions[0].Reason)
+	assert.Contains(t, updated.Status.Conditions[0].Message, "has no allowedNamespaces and the controller requires them")
+	assert.Contains(t, updated.Status.Conditions[0].Message, `"team-a"`)
+
+	var cm corev1.ConfigMap
+	err := cl.Get(context.Background(), client.ObjectKey{Name: "target-resource", Namespace: "team-a"}, &cm)
+	assert.True(t, err != nil && client.IgnoreNotFound(err) == nil, "target must not be created")
+}
+
+func TestOctoVault_RequireAllowedNamespaces_StarAndListAllow(t *testing.T) {
+
+	for _, requireList := range []bool{false, true} {
+
+		updated, _ := reconcileWithNamespacePolicy(t, "anywhere", []string{"*"}, requireList)
+		assert.Equal(t, octovaultv1alpha1.OVPhaseSynced, updated.Status.Phase, "star, requireList=%v", requireList)
+
+		updated, _ = reconcileWithNamespacePolicy(t, "team-a", []string{"team-a"}, requireList)
+		assert.Equal(t, octovaultv1alpha1.OVPhaseSynced, updated.Status.Phase, "listed, requireList=%v", requireList)
+
+		updated, _ = reconcileWithNamespacePolicy(t, "intruder", []string{"team-a"}, requireList)
+		assert.Equal(t, octovaultv1alpha1.OVPhaseFailed, updated.Status.Phase, "unlisted, requireList=%v", requireList)
+		assert.Equal(t, `OctoRepository "orepo-allowed" does not allow namespace "intruder"`, updated.Status.Message)
+	}
 }

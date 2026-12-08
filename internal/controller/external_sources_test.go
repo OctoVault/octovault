@@ -48,10 +48,6 @@ func (p *fakeNcpProvider) GetSecret(_ context.Context, secretID, stage string) (
 	}, nil
 }
 
-func (p *fakeNcpProvider) ExtractJSONKey(value []byte, jsonKey string) ([]byte, error) {
-	return ncpsm.ExtractJSONKey(value, jsonKey)
-}
-
 const ncpTestSecretID = "82b4c373db2252e49d7bfc37e1b834ea641ec1732dd7e1b212c5181e2665b420"
 
 var ncpSecretYAML = []byte(`
@@ -236,13 +232,9 @@ func (f *fakeAwsSM) GetSecret(context.Context, string) ([]byte, awssm.Meta, erro
 	return []byte(f.value), f.meta, f.err
 }
 
-func (f *fakeAwsSM) ExtractJSONKey(value []byte, jsonKey string) ([]byte, error) {
-	return (&awssm.Provider{}).ExtractJSONKey(value, jsonKey)
-}
-
 func TestResolveSecretItem(t *testing.T) {
 
-	ctx := context.Background()
+	ctx := noAllowlistCtx()
 	fetchErr := errors.New("boom")
 
 	cases := []struct {

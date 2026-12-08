@@ -22,6 +22,10 @@ func TestExtract(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "3", string(got))
 
+	got, err = Extract([]byte(`{"arr":[1,2,3]}`), "arr")
+	require.NoError(t, err)
+	require.JSONEq(t, `[1,2,3]`, string(got))
+
 	_, err = Extract(doc, "a.missing")
 	require.ErrorContains(t, err, `json key "missing" not found`)
 

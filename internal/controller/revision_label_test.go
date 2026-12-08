@@ -100,8 +100,13 @@ func TestOctoVault_CommitLookupFailure_UnchangedContent_KeepsRevision(t *testing
 	ctx := context.Background()
 	rec, cl, req, rt, target := newCommitLookupReconciler(t)
 
-	_, err := rec.Reconcile(ctx, req)
-	require.NoError(t, err)
+	// 대상은 Server-Side Apply 로 쓰므로 생성 직후 한 번은 Create 의 Update 소유를 Apply 소유로 옮기느라 쓴다.
+	// 그 쓰기가 끝난 뒤의 resourceVersion 을 기준으로 삼는다.
+	for range 2 {
+
+		_, err := rec.Reconcile(ctx, req)
+		require.NoError(t, err)
+	}
 
 	var cm corev1.ConfigMap
 	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: target, Namespace: req.Namespace}, &cm))

@@ -77,6 +77,7 @@ func newFakeClient(t *testing.T, scheme *runtime.Scheme, objs ...client.Object) 
 		WithScheme(scheme).
 		WithStatusSubresource(&octovaultv1alpha1.OctoVault{}).
 		WithObjects(objs...).
+		WithInterceptorFuncs(fieldManagement(scheme)).
 		Build()
 }
 

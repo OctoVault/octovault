@@ -2,7 +2,7 @@
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
-  name: {{ include "octovault.fullname" . }}
+  name: {{ include "octovault.fullname" . | quote }}
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "octovault.labels" . | nindent 4 }}
@@ -12,10 +12,17 @@ metadata:
 spec:
   endpoints:
     - port: {{ ternary "https-metrics" "http-metrics" .Values.controller.metrics.secure }}
-      interval: {{ .Values.prometheus.serviceMonitor.interval }}
-      scrapeTimeout: {{ .Values.prometheus.serviceMonitor.scrapeTimeout }}
+      {{- /* 비어 있으면 렌더링하지 않는다. prometheus-operator 기본값을 쓰고, scheme 의 "" 는 CRD 가 거부한다. */}}
+      {{- with .Values.prometheus.serviceMonitor.interval }}
+      interval: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.prometheus.serviceMonitor.scrapeTimeout }}
+      scrapeTimeout: {{ . | quote }}
+      {{- end }}
       {{- if .Values.controller.metrics.secure }}
-      scheme: {{ .Values.prometheus.serviceMonitor.scheme }}
+      {{- with .Values.prometheus.serviceMonitor.scheme }}
+      scheme: {{ . | quote }}
+      {{- end }}
       # Secure metrics require an authenticated scrape; the scraper's ServiceAccount
       # needs the <fullname>-metrics-reader ClusterRole. bearerTokenFile is deprecated
       # in prometheus-operator, but `authorization` only takes a Secret reference and
@@ -28,7 +35,7 @@ spec:
       {{- end }}
   selector:
     matchLabels:
-      app.kubernetes.io/name: {{ include "octovault.name" . }}
+      app.kubernetes.io/name: {{ include "octovault.name" . | quote }}
       app.kubernetes.io/instance: {{ .Release.Name }}
   namespaceSelector:
     matchNames:

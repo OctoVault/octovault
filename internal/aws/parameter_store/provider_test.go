@@ -219,50 +219,6 @@ func TestProvider_GetParameter_NameRequired(t *testing.T) {
 	require.Contains(t, err.Error(), "parameter name required")
 }
 
-func TestProvider_ExtractJSONKey(t *testing.T) {
-	p := &Provider{} // ExtractJSONKey는 p.client 사용하지 않음
-
-	raw := []byte(`{
-	  "hello":"world",
-	  "foo":{"bar":"baz","n": 42, "arr":[1,2,3]}
-	}`)
-
-	// 문자열
-	out, err := p.ExtractJSONKey(raw, "hello")
-	require.NoError(t, err)
-	require.Equal(t, []byte("world"), out)
-
-	// 객체 → JSON 직렬
-	out, err = p.ExtractJSONKey(raw, "foo")
-	require.NoError(t, err)
-	require.JSONEq(t, `{"bar":"baz","n":42,"arr":[1,2,3]}`, string(out))
-
-	// 깊은 경로
-	out, err = p.ExtractJSONKey(raw, "foo.bar")
-	require.NoError(t, err)
-	require.Equal(t, []byte("baz"), out)
-
-	// 숫자(비문자열) → JSON 직렬
-	out, err = p.ExtractJSONKey(raw, "foo.n")
-	require.NoError(t, err)
-	require.Equal(t, "42", string(out))
-
-	// 없는 경로
-	_, err = p.ExtractJSONKey(raw, "foo.missing")
-	require.Error(t, err)
-	require.Contains(t, err.Error(), `json key "missing" not found`)
-
-	// 빈 키
-	_, err = p.ExtractJSONKey(raw, "  ")
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "jsonKey required")
-
-	// 잘못된 JSON
-	_, err = p.ExtractJSONKey([]byte("{oops"), "hello")
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "parse json")
-}
-
 func TestProvider_Cache_Expires(t *testing.T) {
 	call := 0
 	handler := rtFunc(func(r *http.Request) (*http.Response, error) {

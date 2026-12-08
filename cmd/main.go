@@ -80,6 +80,8 @@ func main() {
 	var secureMetrics bool
 	var enableHTTP2 bool
 	var maxWorkers int
+	var requireAllowedNamespaces bool
+	var requireExternalSecretAllowlist bool
 	var tlsOpts []func(*tls.Config)
 
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
@@ -101,6 +103,14 @@ func main() {
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
 	flag.IntVar(&maxWorkers, "max-workers", 1,
 		"Number of workers for each controller.")
+	flag.BoolVar(&requireAllowedNamespaces, "require-allowed-namespaces", false,
+		"If set, an OctoRepository with an empty spec.allowedNamespaces may not be used from any namespace "+
+			"(list \"*\" to allow every namespace). Also enabled by REQUIRE_ALLOWED_NAMESPACES=true.")
+	flag.BoolVar(&requireExternalSecretAllowlist, "require-external-secret-allowlist", false,
+		"If set, an external secret is fetched only if the OctoRepository's spec.externalSecrets has an entry for its "+
+			"provider whose pattern matches the name and whose namespaces include the OctoVault's namespace "+
+			"(pattern \"**\" allows every name, namespace \"*\" every namespace). Also enabled by "+
+			"REQUIRE_EXTERNAL_SECRET_ALLOWLIST=true.")
 
 	opts := zap.Options{
 		Development: true,
@@ -128,6 +138,22 @@ func main() {
 	}
 
 	ovMaxWorkers := resolveWorkers(maxWorkers, "MAX_WORKERS", 1)
+
+	requireNamespaces, err := securityToggle(requireAllowedNamespaces, os.Getenv, "REQUIRE_ALLOWED_NAMESPACES")
+	if err != nil {
+
+		setupLog.Error(err, "invalid security setting")
+		os.Exit(1)
+	}
+	requireSecretAllowlist, err := securityToggle(requireExternalSecretAllowlist, os.Getenv,
+		"REQUIRE_EXTERNAL_SECRET_ALLOWLIST")
+	if err != nil {
+
+		setupLog.Error(err, "invalid security setting")
+		os.Exit(1)
+	}
+	setupLog.Info("OctoRepository access policy",
+		"requireAllowedNamespaces", requireNamespaces, "requireExternalSecretAllowlist", requireSecretAllowlist)
 
 	// Create watchers for metrics and webhooks certificates
 	var metricsCertWatcher, webhookCertWatcher *certwatcher.CertWatcher
@@ -401,6 +427,9 @@ func main() {
 		Validator:  validator,
 		DefaultRef: gitRef,
 
+		RequireAllowedNamespaces:       requireNamespaces,
+		RequireExternalSecretAllowlist: requireSecretAllowlist,
+
 		SecretCache: mgr.GetCache(),
 
 		TargetSecrets: targetSecrets,
@@ -555,6 +584,19 @@ func positiveIntEnv(getenv func(string) string, key string, def int) (int, bool)
 	}
 
 	return def, false
+}
+
+// securityToggle 플래그나 환경 변수 중 하나라도 true 면 켜진다. 보안을 강화하는 설정이라, 한쪽에서 켠 것을
+// 다른 쪽이 끄지 못하게 한다(fail-closed). 환경 변수가 bool 이 아니면 에러다(boolEnv): 오타로 조용히 꺼지면 안 된다.
+func securityToggle(flagVal bool, getenv func(string) string, envKey string) (bool, error) {
+
+	envVal, err := boolEnv(getenv, envKey)
+	if err != nil {
+
+		return false, err
+	}
+
+	return flagVal || envVal, nil
 }
 
 // resolveWorkers: env(>0) flag(>0) > def

@@ -92,7 +92,7 @@ spec:
 ---
 `))
 	require.Nil(t, f)
-	assert.Equal(t, "Secret", typ)
+	assert.Equal(t, secretKind{}, typ)
 	assert.Equal(t, map[string]string{"a": "b"}, doc.Metadata.Labels)
 	require.Len(t, doc.Spec.Data, 7)
 	require.NotNil(t, doc.Spec.Data[1].WithDecryption)
@@ -125,7 +125,7 @@ func TestParseValues_SkipsEmptyDocuments(t *testing.T) {
 	} {
 		doc, typ, f := parseValues([]byte(in))
 		require.Nil(t, f, in)
-		assert.Equal(t, "Secret", typ, in)
+		assert.Equal(t, secretKind{}, typ, in)
 		assert.Equal(t, []valuesItem{{Key: "A", Value: "v"}}, doc.Spec.Data, in)
 	}
 }
@@ -143,7 +143,7 @@ func TestParseValues_HugeErrorFitsInStatus(t *testing.T) {
 	require.NotNil(t, f)
 	require.Greater(t, utf8.RuneCountInString(f.msg), MaxStatusMessageLen)
 
-	st := fail(octovaultv1alpha1.OctoVaultStatus{}, f.reason, f.msg)
+	st := fail(octovaultv1alpha1.OctoVaultStatus{}, 1, f.reason, f.msg)
 	assert.LessOrEqual(t, utf8.RuneCountInString(st.Message), MaxStatusMessageLen)
 	assert.Equal(t, st.Message, st.Conditions[0].Message)
 	assert.True(t, strings.HasSuffix(st.Message, "(truncated)"))
