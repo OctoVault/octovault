@@ -44,6 +44,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
@@ -214,7 +215,9 @@ func main() {
 
 	// GitHub 의 rate limit 은 토큰 단위이고 OctoVault 는 OctoRepository 의 토큰을 그대로 쓴다.
 	// 검증기와 fetcher 가 기억을 공유해야 한쪽이 받은 제한을 다른 쪽도 리셋 전까지 지킨다.
+	// 토큰별 사용량 게이지는 게이트가 수집할 때 만든다(교체된 토큰의 값이 남지 않게).
 	tokenGate := github.NewTokenGate(nil)
+	ctrlmetrics.Registry.MustRegister(tokenGate)
 
 	orgChecker := github.NewAccessChecker(github.AccessOptions{
 		BaseURL:   gitBase,

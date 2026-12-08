@@ -124,7 +124,7 @@ func TestAuthTransport_DoesNotSendTokenToOtherOrigins(t *testing.T) {
 }
 
 // rate limit 이 아닌 403 은 바디를 소비하지 않고 넘겨야 분류기가 too_large 같은 원인을 읽을 수 있다.
-func TestGateTransport_PassesNonRateLimit403BodyThrough(t *testing.T) {
+func TestDo_PassesNonRateLimit403BodyThrough(t *testing.T) {
 
 	stub := &stubRT{t: t}
 	stub.handler = func(r *http.Request) (*http.Response, error) {
@@ -140,7 +140,7 @@ func TestGateTransport_PassesNonRateLimit403BodyThrough(t *testing.T) {
 	req, err := newRequest(context.Background(), "https://api.github.com/x", "contents", "tok")
 	require.NoError(t, err)
 
-	resp, err := do(hc, req)
+	resp, err := hc.do(req)
 	require.NoError(t, err)
 	defer drainAndClose(resp)
 
@@ -323,7 +323,7 @@ func TestAPIClient_UnknownBaseHost_FollowsNoRedirect(t *testing.T) {
 	req, err := newRequest(context.Background(), "https://api.github.com/x", "contents", "secret-token")
 	require.NoError(t, err)
 
-	resp, err := do(hc, req)
+	resp, err := hc.do(req)
 	require.NoError(t, err)
 	drainAndClose(resp)
 
@@ -356,7 +356,7 @@ func TestDo_CountsOneRequestPerCall_NotPerRedirectHop(t *testing.T) {
 	req, err := newRequest(context.Background(), "https://api.github.com/old", kind, "tok")
 	require.NoError(t, err)
 
-	resp, err := do(hc, req)
+	resp, err := hc.do(req)
 	require.NoError(t, err)
 	drainAndClose(resp)
 
@@ -389,7 +389,7 @@ func TestDo_CountsRateLimitedResponseOnce_NotGateRefusals(t *testing.T) {
 		req, err := newRequest(context.Background(), "https://api.github.com/x", kind, "tok")
 		require.NoError(t, err)
 
-		_, err = do(hc, req)
+		_, err = hc.do(req)
 		_, limited := AsRateLimitError(err)
 		require.True(t, limited)
 	}
@@ -414,4 +414,21 @@ func counterValue(c prometheus.Counter) float64 {
 	_ = c.Write(&m)
 
 	return m.GetCounter().GetValue()
+}
+
+// 성공 응답이 maxResponseBytes 를 넘으면 끝까지 읽지 않고 실패한다. GitHub 의 정상 응답일 수 없는 크기다.
+func TestFetcher_RejectsOversizedResponse(t *testing.T) {
+
+	stub := &stubRT{t: t}
+	stub.handler = func(r *http.Request) (*http.Response, error) {
+
+		return jsonResp(http.StatusOK, contentResp{Encoding: "base64", Content: strings.Repeat("A", maxResponseBytes),
+			SHA: "sha", Path: contentsPath(r)}), nil
+	}
+
+	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}})
+	_, _, err := f.Fetch(context.Background(), mustContentRef(t, ContentSpec{
+		Organization: "github.com/acme", Repository: "repo", Path: "values.yaml",
+	}), "tok")
+	require.ErrorIs(t, err, errResponseTooLarge)
 }
