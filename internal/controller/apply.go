@@ -12,7 +12,6 @@ import (
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -573,68 +572,54 @@ func (r *OctoVaultReconciler) deleteWithUID(ctx context.Context, obj client.Obje
 	return client.IgnoreNotFound(err)
 }
 
+// orphanTargets OctoVault 를 지울 때 대상을 지우지 않고 놓아준다(releaseTarget).
+//
+// 현재 spec.targetName 만 보면 안 된다. 놓아주기 전에 이름을 바꾼 대상(releaseRenamedTargets 가 실패했거나
+// 아직 돌지 않은 경우)도 이 OctoVault 소유로 남아 있다. 그래서 owner 라벨로 두 종류를 모두 찾는다. 한 번뿐인
+// 처리이므로 캐시의 범위에 기대지 않고 API 로 찾는다(fromAPI). 라벨이 없는 오래된 대상을 위해 현재 이름도
+// 직접 확인한다. releaseTarget 은 이 OctoVault 의 소유 표시만 지우므로 남의 리소스에는 영향이 없다.
+//
+// 대상은 언제나 OctoVault 와 같은 네임스페이스에 만든다(다른 네임스페이스는 InvalidTargetNamespace 로
+// 거부한다). spec.targetNamespace 를 나중에 다른 값으로 바꿔도 실제 대상은 원래 네임스페이스에 있다.
 func (r *OctoVaultReconciler) orphanTargets(ctx context.Context, ov *octovaultv1alpha1.OctoVault) error {
 
-	// 대상은 언제나 OctoVault 와 같은 네임스페이스에 만든다(다른 네임스페이스는 InvalidTargetNamespace 로
-	// 거부한다). spec.targetNamespace 를 나중에 다른 값으로 바꿔도 실제 대상은 원래 네임스페이스에 있다.
-	targetNS := ov.Namespace
+	release := func(obj client.Object) bool { return releaseTarget(obj, ov) }
 
-	// releaseTarget 이 실제로 뭔가 바꿨는지(놓아줄 소유 표시가 있었는지) 반환한다.
-	removeOwner := func(obj metav1.Object) bool {
-		return releaseTarget(obj, ov)
-	}
+	var labeled []string
+	errs := []error{r.updateOwnedTargets(ctx, ov, fromAPI,
+		func(kind targetKind, m metav1.Object) bool {
+			if m.GetName() == ov.Spec.TargetName {
 
-	var firstErr error
-	// 이미 지워진 대상(NotFound)은 놓아줄 것이 없으므로 실패로 보지 않는다.
-	recordErr := func(err error) {
-		if err != nil && !apierrors.IsNotFound(err) && firstErr == nil {
+				labeled = append(labeled, kind.name())
+			}
 
-			firstErr = err
-		}
-	}
+			return true
+		}, release)}
 
-	release := func(obj client.Object) {
-		if removeOwner(obj) {
-
-			recordErr(r.Update(ctx, obj, client.FieldOwner(FieldOwner)))
-		}
-	}
-
-	// 현재 spec.targetName 만 보면 안 된다. targetName 을 바꾸면 이전 이름의 대상도 여전히 이
-	// OctoVault 소유로 남아 있다(이전 버전이 붙인 ownerReference 가 있으면 GC 가 함께 지운다).
-	// 그래서 생성 시 붙인 owner 라벨로 이 OctoVault 가 만든 대상을 모두 찾는다. 라벨이 없는 오래된
-	// 대상을 위해 현재 이름도 직접 확인한다. ResolvedType 과 무관하게 두 종류를 모두 본다.
-	// releaseTarget 은 이 OctoVault 의 소유 표시만 지우므로 남의 리소스에는 영향이 없다.
-	owned := client.MatchingLabels{LabelOVOwnerNS: ov.Namespace, LabelOVOwnerName: labelSafe(ov.Name)}
-	current := types.NamespacedName{Namespace: targetNS, Name: ov.Spec.TargetName}
-
+	current := types.NamespacedName{Namespace: ov.Namespace, Name: ov.Spec.TargetName}
 	for _, kind := range targetKinds {
+		if slices.Contains(labeled, kind.name()) {
 
-		list := kind.newList()
-		recordErr(r.List(ctx, list, client.InNamespace(targetNS), owned))
-
-		items, err := meta.ExtractList(list)
-		recordErr(err)
-
-		seen := map[string]bool{}
-		for _, item := range items {
-
-			obj := item.(client.Object)
-			seen[obj.GetName()] = true
-			release(obj)
+			continue
 		}
 
-		if !seen[current.Name] {
+		obj := kind.newObject()
+		if err := r.Get(ctx, current, obj); err != nil {
+			if !apierrors.IsNotFound(err) {
 
-			obj := kind.newObject()
-			err := r.Get(ctx, current, obj)
-			recordErr(err)
-			if err == nil {
+				errs = append(errs, err)
+			}
 
-				release(obj)
+			continue
+		}
+
+		if release(obj) {
+			if err := r.Update(ctx, obj, client.FieldOwner(FieldOwner)); err != nil && !apierrors.IsNotFound(err) {
+
+				errs = append(errs, err)
 			}
 		}
 	}
 
-	return firstErr
+	return errors.Join(errs...)
 }

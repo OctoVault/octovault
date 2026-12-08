@@ -310,11 +310,17 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 		}
 	}
 
+	// 6) targetName 을 바꾸기 전 이름으로 남은 대상을 놓아준다. 위와 같은 이유로 매번 확인한다.
+	if err := r.releaseRenamedTargets(ctx, ov); err != nil {
+
+		staleErrs = append(staleErrs, fmt.Errorf("release targets left under a previous targetName: %w", err))
+	}
+
 	ov.Status = r.syncedStatus(ov, applied)
 	if len(staleErrs) > 0 {
 
 		return ctrl.Result{}, permanentFailure(ReasonStaleTargetCleanupFailed,
-			fmt.Sprintf("applied %s but failed to delete %v", kind.name(), errors.Join(staleErrs...)))
+			fmt.Sprintf("applied %s but failed to clean up previous targets: %v", kind.name(), errors.Join(staleErrs...)))
 	}
 
 	return ctrl.Result{RequeueAfter: poll}, nil

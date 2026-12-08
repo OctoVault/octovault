@@ -15,8 +15,9 @@ const (
 	LabelOVOwnerName = "octovault.it/owner-name" // <name>
 	AnnoOVOwnerFull  = "octovault.it/owner"      // "<ns>/<name>"
 	AnnoOVRetainedBy = "octovault.it/retained-from"
-	// AnnoOVAdopt 이 값이 "true" 인 기존 대상만 OctoVault 가 이어받는다(claimTarget).
+	// AnnoOVAdopt 이 값이 AdoptTrue 인 기존 대상만 OctoVault 가 이어받는다(claimTarget).
 	AnnoOVAdopt = "octovault.it/adopt"
+	AdoptTrue   = "true"
 	// AnnoOVOwnerUID 대상을 관리하는 OctoVault 의 UID. 소유 판단에 ownerReference 대신 쓴다(target_ownership.go).
 	AnnoOVOwnerUID = "octovault.it/owner-uid"
 	FinalizerOV    = "octovault.it/finalizer"
