@@ -307,18 +307,22 @@ func (r *OctoVaultReconciler) serverSideApply(ctx context.Context, existing clie
 
 // targetUpToDate apply 해도 대상이 바뀌지 않는지 본다. 다음을 모두 만족해야 한다.
 //   - 선언한 필드(declared)가 모두 같은 값으로 대상에 있다.
-//   - 이 field manager 의 Apply 소유가 있고, 선언한 필드 밖의 것을 소유하지 않는다(apply 가 지울 것이 없다).
-//   - Apply 소유로 옮길 이전 Update 소유가 없다(upgradeManagedFields 가 할 일이 없다).
+//   - OctoVault 의 소유(이 field manager 의 Apply 소유와, upgradeManagedFields 가 통째로 옮길 OctoVault 자신의
+//     Update 소유)가 있고, 선언한 필드 밖의 것을 소유하지 않는다(apply 가 지울 것이 없다).
+//   - 다른 주체의 Update 항목이 선언한 필드를 갖고 있지 않다. 그 필드는 선언하고 있는 지금 옮겨야 한다
+//     (upgradeManagedFields 는 선언한 필드만 옮기므로, 선언을 그만둔 뒤에는 apply 가 지우지 못한다).
+//
+// OctoVault 자신의 Update 소유는 지금 옮기지 않는다. Create 로 만든 대상이 그렇다. 옮기는 것은 apply 가 지울
+// 것이 생겼을 때(선언이 바뀌었을 때)만 필요하고, 그때 upgradeManagedFields 가 모두 옮긴다. 지금 옮기면 대상을
+// 만든 바로 다음 reconcile 이 바뀐 것 없이 patch 와 apply 를 보낸다.
 func targetUpToDate(existing client.Object, desired map[string]any, declared *fieldpath.Set) (bool, error) {
 
-	owned, ok, err := appliedFields(existing.GetManagedFields())
-	if err != nil || !ok || !owned.Difference(declared).Empty() {
-
-		return false, err
-	}
-
+	owned := fieldpath.NewSet()
+	ours := false
 	for _, e := range existing.GetManagedFields() {
-		if e.Operation != metav1.ManagedFieldsOperationUpdate {
+
+		apply := e.Manager == FieldOwner && e.Operation == metav1.ManagedFieldsOperationApply && e.Subresource == ""
+		if !apply && e.Operation != metav1.ManagedFieldsOperationUpdate {
 
 			continue
 		}
@@ -329,10 +333,19 @@ func targetUpToDate(existing client.Object, desired map[string]any, declared *fi
 			return false, err
 		}
 
-		if s.Has(dataHashField) && (ownUpdateManager(e.Manager) || !s.Intersection(declared).Empty()) {
-
+		switch {
+		case apply, s.Has(dataHashField) && ownUpdateManager(e.Manager):
+			owned = owned.Union(s)
+			ours = true
+		case s.Has(dataHashField) && !s.Intersection(declared).Empty():
 			return false, nil
 		}
+	}
+
+	// Update 항목은 만든 map 자체(".")도 소유로 남긴다. 값이 있는 필드(leaf)만 견준다.
+	if !ours || !owned.Leaves().Difference(declared).Empty() {
+
+		return false, nil
 	}
 
 	live, err := runtime.DefaultUnstructuredConverter.ToUnstructured(existing)
@@ -380,19 +393,6 @@ func lookupPath(obj map[string]any, p fieldpath.Path) (any, bool) {
 	}
 
 	return cur, true
-}
-
-// appliedFields 이 field manager 의 Apply 소유. 없으면 ok 가 false.
-func appliedFields(entries []metav1.ManagedFieldsEntry) (*fieldpath.Set, bool, error) {
-	for _, e := range entries {
-		if e.Manager == FieldOwner && e.Operation == metav1.ManagedFieldsOperationApply && e.Subresource == "" {
-
-			s, err := fieldsOf(e)
-			return s, err == nil, err
-		}
-	}
-
-	return nil, false, nil
 }
 
 func fieldsOf(e metav1.ManagedFieldsEntry) (*fieldpath.Set, error) {
@@ -530,24 +530,34 @@ func (r *OctoVaultReconciler) upgradeManagedFields(ctx context.Context, obj clie
 // 지울 것이 없으면 쓰지 않는다. resourceVersion 을 함께 보내 그사이 바뀐 객체를 덮지 않는다.
 func (r *OctoVaultReconciler) cleanupTarget(ctx context.Context, obj client.Object, ov *octovaultv1alpha1.OctoVault, dropExtra func() bool) error {
 
-	before := obj.DeepCopyObject().(client.Object)
-	changed := dropLegacyOwnerRef(obj, ov.UID)
+	return r.patchTarget(ctx, obj, func(obj client.Object) bool {
 
-	ann := obj.GetAnnotations()
-	for _, k := range []string{AnnoOVAdopt, AnnoOVRetainedBy, AnnoOVRetainedFromUID} {
-		if _, ok := ann[k]; ok {
+		changed := dropLegacyOwnerRef(obj, ov.UID)
 
-			delete(ann, k)
-			changed = true
+		ann := obj.GetAnnotations()
+		for _, k := range []string{AnnoOVAdopt, AnnoOVRetainedBy, AnnoOVRetainedFromUID} {
+			if _, ok := ann[k]; ok {
+
+				delete(ann, k)
+				changed = true
+			}
 		}
-	}
 
-	if dropExtra() {
+		return dropExtra() || changed
+	})
+}
 
-		changed = true
-	}
+// patchTarget mutate 가 obj 를 바꾸면 바뀐 것만 merge patch 로 쓴다. 대상 메타데이터를 고치는 쓰기(정리, 이관,
+// 놓아주기)는 모두 이것을 거친다.
+//
+//   - Update 와 달리 객체 전체를 보내지 않는다. Secret 이면 고치지 않은 data 까지 요청과 감사 로그에 실린다.
+//   - obj 의 resourceVersion 을 함께 보낸다(optimistic lock). 소유 판단에 쓴 객체가 그사이 바뀌었으면 conflict 로
+//     실패해, 낡은 판단으로 남의 객체를 고치지 않는다.
+//   - 바뀐 것이 없으면 쓰지 않는다.
+func (r *OctoVaultReconciler) patchTarget(ctx context.Context, obj client.Object, mutate func(client.Object) bool) error {
 
-	if !changed {
+	before := obj.DeepCopyObject().(client.Object)
+	if !mutate(obj) {
 
 		return nil
 	}
@@ -610,7 +620,7 @@ func (r *OctoVaultReconciler) deleteWithUID(ctx context.Context, obj client.Obje
 //
 // 현재 spec.targetName 만 보면 안 된다. 놓아주기 전에 이름을 바꾼 대상(releaseRenamedTargets 가 실패했거나
 // 아직 돌지 않은 경우)도 이 OctoVault 소유로 남아 있다. 그래서 owner 라벨로 두 종류를 모두 찾는다. 한 번뿐인
-// 처리이므로 캐시의 범위에 기대지 않고 API 로 찾는다(fromAPI). 라벨이 없는 오래된 대상을 위해 현재 이름도
+// 처리이므로 캐시에 기대지 않고 API 서버에서 찾는다(fromAPI). 라벨이 없는 오래된 대상을 위해 현재 이름도
 // 직접 확인한다. releaseTarget 은 이 OctoVault 의 소유 표시만 지우므로 남의 리소스에는 영향이 없다.
 //
 // 대상은 언제나 OctoVault 와 같은 네임스페이스에 만든다(다른 네임스페이스는 InvalidTargetNamespace 로
@@ -638,7 +648,7 @@ func (r *OctoVaultReconciler) orphanTargets(ctx context.Context, ov *octovaultv1
 		}
 
 		obj := kind.newObject()
-		if err := r.Get(ctx, current, obj); err != nil {
+		if err := r.apiReader().Get(ctx, current, obj); err != nil {
 			if !apierrors.IsNotFound(err) {
 
 				errs = append(errs, err)
@@ -647,11 +657,9 @@ func (r *OctoVaultReconciler) orphanTargets(ctx context.Context, ov *octovaultv1
 			continue
 		}
 
-		if release(obj) {
-			if err := r.Update(ctx, obj, client.FieldOwner(FieldOwner)); err != nil && !apierrors.IsNotFound(err) {
+		if err := r.patchTarget(ctx, obj, release); err != nil && !apierrors.IsNotFound(err) {
 
-				errs = append(errs, err)
-			}
+			errs = append(errs, err)
 		}
 	}
 

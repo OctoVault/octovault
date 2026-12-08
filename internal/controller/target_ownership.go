@@ -313,14 +313,15 @@ type targetSource bool
 const (
 	// fromCache 메타데이터 캐시가 있는 종류(Secret)는 그 캐시에서 찾는다. 매 reconcile 마다 불러도 된다.
 	fromCache targetSource = false
-	// fromAPI r.Client 로 찾는다(Secret 은 API 서버). 메타데이터 캐시는 managed-by 라벨로 범위가 좁혀져 있어,
-	// 그 라벨이 지워진 대상은 보이지 않는다. 한 번뿐인 삭제 처리처럼 빠짐없이 찾아야 할 때 쓴다.
+	// fromAPI 캐시를 거치지 않고 API 서버에서 찾는다(apiReader). 메타데이터 캐시는 managed-by 라벨로 범위가
+	// 좁혀져 있어 그 라벨이 지워진 대상이 보이지 않고, ConfigMap 캐시는 방금 만든 대상을 아직 받지 못했을 수
+	// 있다. 한 번뿐인 삭제 처리처럼 빠짐없이 찾아야 할 때 쓴다.
 	fromAPI targetSource = true
 )
 
 // updateOwnedTargets owner 라벨이 이 OctoVault 를 가리키는 대상(두 종류 모두) 가운데 want 가 고른 것을 전체 객체로
-// 읽어 mutate 하고, 바뀌었으면 쓴다. 쓰기는 읽은 resourceVersion 을 함께 보내므로 그사이 바뀐 대상은 conflict 로
-// 실패한다. 이미 지워진 대상은 실패로 보지 않는다. 하나가 실패해도 나머지는 계속하고, 실패를 모두 모아 돌려준다.
+// 읽어 mutate 하고, 바뀌었으면 쓴다(patchTarget). 쓰기는 읽은 resourceVersion 을 함께 보내므로 그사이 바뀐 대상은
+// conflict 로 실패한다. 이미 지워진 대상은 실패로 보지 않는다. 하나가 실패해도 나머지는 계속하고, 실패를 모두 모아 돌려준다.
 func (r *OctoVaultReconciler) updateOwnedTargets(ctx context.Context, ov *octovaultv1alpha1.OctoVault, src targetSource,
 	want func(targetKind, metav1.Object) bool, mutate func(client.Object) bool) error {
 
@@ -357,12 +358,7 @@ func (r *OctoVaultReconciler) updateOwnedTargets(ctx context.Context, ov *octova
 				}
 			}
 
-			if !mutate(obj) {
-
-				continue
-			}
-
-			if err := r.Update(ctx, obj, client.FieldOwner(FieldOwner)); err != nil && !apierrors.IsNotFound(err) {
+			if err := r.patchTarget(ctx, obj, mutate); err != nil && !apierrors.IsNotFound(err) {
 
 				errs = append(errs, fmt.Errorf("%s %s: %w", lowerName(kind), obj.GetName(), err))
 			}
@@ -373,8 +369,8 @@ func (r *OctoVaultReconciler) updateOwnedTargets(ctx context.Context, ov *octova
 }
 
 // ownedTargets ns 에서 owned 라벨이 붙은 kind 대상들. src 가 fromCache 이고 메타데이터 캐시가 있는 종류면 그
-// 캐시에서 메타데이터만 읽고(full 은 false), 아니면 r.Client(ConfigMap 은 기본 캐시)에서 전체 객체를 읽는다
-// (full 은 true). 전체 객체는 이미 복사본이므로 호출자가 다시 읽지 않고 쓴다.
+// 캐시에서 메타데이터만 읽고(full 은 false), 아니면 전체 객체를 읽는다(full 은 true). 전체 객체는 fromCache 면
+// r.Client(ConfigMap 은 기본 캐시), fromAPI 면 API 서버에서 읽는다. 전체 객체는 이미 복사본이므로 호출자가 다시 읽지 않고 쓴다.
 func (r *OctoVaultReconciler) ownedTargets(ctx context.Context, kind targetKind, ns string, owned client.MatchingLabels,
 	src targetSource) ([]client.Object, bool, error) {
 
@@ -395,8 +391,14 @@ func (r *OctoVaultReconciler) ownedTargets(ctx context.Context, kind targetKind,
 		return objs, false, nil
 	}
 
+	var reader client.Reader = r.Client
+	if src == fromAPI {
+
+		reader = r.apiReader()
+	}
+
 	list := kind.newList()
-	if err := r.List(ctx, list, client.InNamespace(ns), owned); err != nil {
+	if err := reader.List(ctx, list, client.InNamespace(ns), owned); err != nil {
 
 		return nil, false, err
 	}

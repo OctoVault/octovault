@@ -12,6 +12,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -266,6 +267,40 @@ var _ = Describe("target Server-Side Apply", func() {
 		reconcileOK()
 		reconcileOK()
 		Expect(writes.Load()).To(BeZero(), "an unchanged target needs no apply request (webhooks, audit)")
+	})
+
+	// Create 가 남긴 Update 소유는 선언이 바뀔 때 옮긴다. 바뀐 것이 없는 다음 reconcile 은 쓰지 않는다.
+	It("does not write a target right after creating it", func() {
+		setValues("rev1", "metadata:\n  type: Secret\n  labels:\n    team: alpha\nspec:\n  data:\n    - key: token\n      value: s3cr3t\n")
+		reconcileOK()
+
+		var writes atomic.Int32
+		count := func(obj client.Object) {
+			if _, ok := obj.(*octovaultv1alpha1.OctoVault); !ok {
+
+				writes.Add(1)
+			}
+		}
+		rec.Client = interceptor.NewClient(watchClient(), interceptor.Funcs{
+			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				count(obj)
+				return c.Patch(ctx, obj, patch, opts...)
+			},
+			Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+				count(obj)
+				return c.Update(ctx, obj, opts...)
+			},
+			Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+				writes.Add(1)
+				return c.Apply(ctx, obj, opts...)
+			},
+		})
+		reconcileOK()
+		Expect(writes.Load()).To(BeZero())
+
+		var sec corev1.Secret
+		Expect(k8sClient.Get(ctx, targetKey, &sec)).To(Succeed())
+		Expect(managers(&sec)).To(ContainElement(FieldOwner+"/Update"), "the ownership from Create is still there")
 	})
 
 	DescribeTable("does not overwrite a target that changed after the ownership check", func(syncs int) {

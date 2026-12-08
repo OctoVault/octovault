@@ -106,6 +106,10 @@ type OctoVaultReconciler struct {
 	// SecretCache 라벨로 범위를 좁힌 Secret 캐시. 자격증명 Secret 을 여기서 먼저 찾는다. nil 이면 API 서버만 쓴다.
 	SecretCache client.Reader
 
+	// APIReader 캐시를 거치지 않는 reader(mgr.GetAPIReader). 빠짐없이 찾아야 하는 한 번뿐인 처리(삭제 시 대상
+	// 놓아주기)에 쓴다. nil 이면 Client 를 쓴다.
+	APIReader client.Reader
+
 	// TargetSecrets OctoVault 가 만든 Secret 만 담는 메타데이터 캐시(managed-by 라벨로 제한).
 	// 기본 Secret 캐시는 자격증명 Secret 만 담으므로 대상 Secret 변경은 여기서 받는다.
 	// nil 이면 대상 Secret 을 watch 하지 않고 poll 주기에만 맞춘다.
@@ -517,4 +521,14 @@ func namespaceNotAllowedMessage(orepo *octovaultv1alpha1.OctoRepository, ns stri
 func sortedCopy(in []string) []string {
 
 	return slices.Sorted(slices.Values(in))
+}
+
+// apiReader 캐시를 거치지 않는 reader. APIReader 가 없으면 Client.
+func (r *OctoVaultReconciler) apiReader() client.Reader {
+	if r.APIReader != nil {
+
+		return r.APIReader
+	}
+
+	return r.Client
 }

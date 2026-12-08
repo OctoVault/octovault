@@ -369,14 +369,15 @@ func main() {
 	}
 
 	if err := (&controller.OctoVaultReconciler{
-		Client:   mgr.GetClient(),
-		Scheme:   mgr.GetScheme(),
-		Recorder: mgr.GetEventRecorder("octovault"),
-		Git:      gitFetcher,
-		Workers:  ovMaxWorkers,
-		AwsSM:    awsSMProv,
-		AwsPS:    awsPSProv,
-		NcpSM:    ncpSMProv,
+		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
+		Scheme:    mgr.GetScheme(),
+		Recorder:  mgr.GetEventRecorder("octovault"),
+		Git:       gitFetcher,
+		Workers:   ovMaxWorkers,
+		AwsSM:     awsSMProv,
+		AwsPS:     awsPSProv,
+		NcpSM:     ncpSMProv,
 
 		Validator:  validator,
 		DefaultRef: gitRef,

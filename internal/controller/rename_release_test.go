@@ -138,13 +138,13 @@ func TestOctoVault_TargetRename_ReleaseFailureIsReported(t *testing.T) {
 
 	failing := true
 	rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
-		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 			if failing && obj.GetName() == ownershipTarget {
 
 				return errors.New("apiserver unavailable")
 			}
 
-			return c.Update(ctx, obj, opts...)
+			return c.Patch(ctx, obj, patch, opts...)
 		},
 	})
 
