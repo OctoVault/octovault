@@ -482,8 +482,8 @@ kubectl apply -f config/crd/bases/      # CRDs
 | `NCLOUD_ACCESS_KEY_ID` / `NCLOUD_SECRET_KEY` | NCP static keys from environment variables. | *(none)* |
 | `NCLOUD_ACCESS_KEY_ID_FILE` / `NCLOUD_SECRET_KEY_FILE` | NCP static keys from files (a mounted `Secret`); re-read when the files change. Setting both these and the variables above is an error. | *(none)* |
 | `NCP_USE_SERVER_ROLE`    | Use the VPC server's Server Role when no other NCP credential source is set. | `false` |
-| `REQUIRE_EXTERNAL_SECRET_ALLOWLIST` | Same as the `--require-external-secret-allowlist` flag: an external secret is fetched only if the `OctoRepository`'s `spec.externalSecrets` has an entry for its provider that matches the name and applies to the `OctoVault`'s namespace. Either the flag or this variable turns it on; a value that is not a boolean stops the controller at startup. | `false` |
-| `REQUIRE_ALLOWED_NAMESPACES` | Same as the `--require-allowed-namespaces` flag: an `OctoRepository` with an empty `allowedNamespaces` may not be used from any namespace. Either the flag or this variable turns it on; neither can turn off what the other turned on. A value that is not a boolean stops the controller at startup. | `false` |
+| `REQUIRE_EXTERNAL_SECRET_ALLOWLIST` | Same as the `--require-external-secret-allowlist` flag: an external secret is fetched only if the `OctoRepository`'s `spec.externalSecrets` has an entry for its provider that matches the name and applies to the `OctoVault`'s namespace. Either the flag or this variable turns it on; a value that is not a boolean stops the controller at startup. The Helm chart sets it from `controller.tenancy.requireExternalSecretAllowlist`. | `false` |
+| `REQUIRE_ALLOWED_NAMESPACES` | Same as the `--require-allowed-namespaces` flag: an `OctoRepository` with an empty `allowedNamespaces` may not be used from any namespace. Either the flag or this variable turns it on; neither can turn off what the other turned on. A value that is not a boolean stops the controller at startup. The Helm chart sets it from `controller.tenancy.requireAllowedNamespaces`. | `false` |
 
 With the chart, these come from `controller.env` (and `controller.ncp`). `controller.extraEnv` entries
 (`name` with `value` or `valueFrom`) are added after them in their order; an entry with a name that is already
@@ -614,7 +614,7 @@ reported as `AccessDenied`.
 
 ## Permissions & security
 
-- **Namespace access to `OctoRepository` credentials.** By default an `OctoRepository` with no `allowedNamespaces` can be used by an `OctoVault` in any namespace, so anyone who can create an `OctoVault` can read every repository its token can. To fail closed instead, run the controller with `--require-allowed-namespaces` (or `REQUIRE_ALLOWED_NAMESPACES=true`): an empty list then allows no namespace, and each `OctoRepository` must list its namespaces, or `"*"` to allow all of them on purpose. Existing `OctoRepository`s with an empty list stop syncing (reason `NamespaceNotAllowed`, with a message naming the flag) until a list is added, so add the lists before turning it on. Turning it on only stops future syncs: targets that earlier syncs created in namespaces that are now not allowed are not deleted and stay readable there. Delete them by hand if access must be revoked. With the Helm chart, pass the flag through `controller.extraArgs`.
+- **Namespace access to `OctoRepository` credentials.** By default an `OctoRepository` with no `allowedNamespaces` can be used by an `OctoVault` in any namespace, so anyone who can create an `OctoVault` can read every repository its token can. To fail closed instead, run the controller with `--require-allowed-namespaces` (or `REQUIRE_ALLOWED_NAMESPACES=true`): an empty list then allows no namespace, and each `OctoRepository` must list its namespaces, or `"*"` to allow all of them on purpose. Existing `OctoRepository`s with an empty list stop syncing (reason `NamespaceNotAllowed`, with a message naming the flag) until a list is added, so add the lists before turning it on. Turning it on only stops future syncs: targets that earlier syncs created in namespaces that are now not allowed are not deleted and stay readable there. Delete them by hand if access must be revoked. With the Helm chart, set `controller.tenancy.requireAllowedNamespaces: true`.
 - **GitHub PAT** in a K8s `Secret`.
     - Scopes:
         - public repos only → PAT optional,
@@ -734,7 +734,7 @@ spec:
   Run the controller with `--require-external-secret-allowlist` (or `REQUIRE_EXTERNAL_SECRET_ALLOWLIST=true`)
   to fail closed: a provider without a list then allows nothing, and an entry with `pattern: "**"` and
   `namespaces: ["*"]` allows everything on purpose.
-  Add the lists before turning it on. With the Helm chart, pass the flag through `controller.extraArgs`.
+  Add the lists before turning it on. With the Helm chart, set `controller.tenancy.requireExternalSecretAllowlist: true`.
 - Removing a pattern stops further syncs of the items it allowed, but values already written to targets stay
   until those items are removed or the targets deleted.
 

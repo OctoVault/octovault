@@ -314,6 +314,36 @@
             }
           }
         },
+        "tenancy": {
+          "type": "object",
+          "properties": {
+            "requireAllowedNamespaces": {
+              "description": "true or false; a string \"true\"/\"false\" (any case, e.g. from --set-string) is accepted too.",
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\s*([Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee])?\\s*$"
+                }
+              ]
+            },
+            "requireExternalSecretAllowlist": {
+              "description": "true or false; a string \"true\"/\"false\" (any case, e.g. from --set-string) is accepted too.",
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\s*([Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee])?\\s*$"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
         "extraEnv": {
           "type": "array",
           "items": {

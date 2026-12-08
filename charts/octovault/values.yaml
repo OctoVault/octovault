@@ -118,6 +118,19 @@ controller:
     # the same as AWS EC2 IMDS.
     useServerRole: false
 
+  # Tenant boundaries. Both are off by default, which keeps the behavior of earlier releases.
+  # See README "Permissions & security" before turning them on: existing OctoRepositories without the matching
+  # lists stop syncing until the lists are added.
+  tenancy:
+    # true: an OctoRepository with an empty allowedNamespaces may not be used from any namespace
+    # (list "*" to allow all on purpose). Renders REQUIRE_ALLOWED_NAMESPACES=true.
+    requireAllowedNamespaces: false
+    # true: an external secret (AWS SM/PS, NCP) is fetched only if the OctoRepository's spec.externalSecrets has an
+    # entry for its provider whose pattern matches the name and whose namespaces include the OctoVault's namespace
+    # (pattern "**" with namespaces ["*"] allows all on purpose).
+    # Renders REQUIRE_EXTERNAL_SECRET_ALLOWLIST=true.
+    requireExternalSecretAllowlist: false
+
   # 추가 env. [{name: FOO, value: BAR}, {name: BAZ, valueFrom: {secretKeyRef: {...}}}, ...]
   # 차트가 만드는 env(위 env, ncp) 뒤에 쓴 순서대로 붙는다. 같은 이름이 있으면 그 자리에서 대신한다
   # (이름당 한 번만 렌더링, 마지막 값이 이긴다). 예: GIT_REF 를 Secret/ConfigMap 에서 읽게 할 수 있다.
