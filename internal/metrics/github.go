@@ -13,28 +13,28 @@ const (
 	labelCode       = "code"
 )
 
-// GitHub REST API 사용량 관측 지표.
-// 컨트롤러가 rate limit에 얼마나 근접했는지 사전에 알 수 있어야 하므로
-// 응답 헤더에서 읽은 값을 그대로 노출한다.
+// 토큰별 GitHub REST API 사용량. 컨트롤러가 rate limit 에 얼마나 근접했는지 미리 알 수 있도록 응답 헤더의 값을
+// 내보낸다. 값은 github.TokenGate 가 수집할 때 만든다(prometheus.Collector). 그래서 리셋 시각이 지난 값과 더는
+// 쓰지 않는 토큰의 값은 사라진다. GaugeVec 으로 두면 교체된 토큰의 마지막 값이 영원히 남는다.
 var (
-	// RateLimitRemaining 현재 윈도우에서 남은 요청 수 (X-RateLimit-Remaining)
-	RateLimitRemaining = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-		Name: "octovault_github_rate_limit_remaining",
-		Help: "Remaining GitHub REST API requests in the current window, per credential.",
-	}, []string{labelResource, labelCredential})
+	// RateLimitRemainingDesc 현재 윈도우에서 남은 요청 수 (X-RateLimit-Remaining)
+	RateLimitRemainingDesc = prometheus.NewDesc("octovault_github_rate_limit_remaining",
+		"Remaining GitHub REST API requests in the current window, per credential.",
+		[]string{labelResource, labelCredential}, nil)
 
-	// RateLimitTotal 윈도우 전체 허용량 (X-RateLimit-Limit)
-	RateLimitTotal = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-		Name: "octovault_github_rate_limit_total",
-		Help: "Total GitHub REST API request allowance in the current window, per credential.",
-	}, []string{labelResource, labelCredential})
+	// RateLimitTotalDesc 윈도우 전체 허용량 (X-RateLimit-Limit)
+	RateLimitTotalDesc = prometheus.NewDesc("octovault_github_rate_limit_total",
+		"Total GitHub REST API request allowance in the current window, per credential.",
+		[]string{labelResource, labelCredential}, nil)
 
-	// RateLimitResetSeconds 윈도우가 리셋되는 unix timestamp (X-RateLimit-Reset)
-	RateLimitResetSeconds = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-		Name: "octovault_github_rate_limit_reset_timestamp_seconds",
-		Help: "Unix timestamp at which the GitHub REST API rate limit window resets.",
-	}, []string{labelResource, labelCredential})
+	// RateLimitResetDesc 윈도우가 리셋되는 unix timestamp (X-RateLimit-Reset)
+	RateLimitResetDesc = prometheus.NewDesc("octovault_github_rate_limit_reset_timestamp_seconds",
+		"Unix timestamp at which the GitHub REST API rate limit window resets.",
+		[]string{labelResource, labelCredential}, nil)
+)
 
+// GitHub REST API 요청 관측 지표.
+var (
 	// RequestsTotal 실제로 GitHub에 나간 요청 수를 상태코드별로 집계
 	RequestsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "octovault_github_requests_total",
@@ -64,6 +64,13 @@ var (
 		Help: "Entries evicted from an AWS lookup cache because it was full (deprecated: use octovault_external_cache_evictions_total).",
 	}, []string{"provider"})
 
+	// RequestsSuppressedTotal 토큰이 rate limit 이나 401 로 기억돼 있어 보내지 않은 요청 수. reason 은
+	// rate_limited 또는 rejected_token 이다. 요청을 보내지 않으므로 RequestsTotal 에는 없다.
+	RequestsSuppressedTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "octovault_github_requests_suppressed_total",
+		Help: "GitHub requests not sent because the credential is rate limited or was rejected with 401, by endpoint kind and reason.",
+	}, []string{labelKind, "reason"})
+
 	// CredentialCheckCacheTotal OctoRepository 자격증명 검증 캐시의 hit/miss
 	CredentialCheckCacheTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "octovault_github_credential_check_cache_total",
@@ -73,10 +80,8 @@ var (
 
 func init() {
 	metrics.Registry.MustRegister(
-		RateLimitRemaining,
-		RateLimitTotal,
-		RateLimitResetSeconds,
 		RequestsTotal,
+		RequestsSuppressedTotal,
 		ConditionalHitsTotal,
 		RateLimitedTotal,
 		CredentialCheckCacheTotal,

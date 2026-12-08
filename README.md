@@ -911,15 +911,18 @@ spec:
 
 | Metric | Type | Meaning |
 |---|---|---|
-| `octovault_github_rate_limit_remaining{resource,credential}` | gauge | `X-RateLimit-Remaining` as last seen, per credential fingerprint |
+| `octovault_github_rate_limit_remaining{resource,credential}` | gauge | `X-RateLimit-Remaining` as last seen, per credential fingerprint, until the window resets |
 | `octovault_github_rate_limit_total{resource,credential}` | gauge | `X-RateLimit-Limit` |
 | `octovault_github_rate_limit_reset_timestamp_seconds{resource,credential}` | gauge | Unix time at which the window resets |
 | `octovault_github_requests_total{kind,code}` | counter | Requests issued, by endpoint kind and status code |
 | `octovault_github_conditional_hits_total{kind}` | counter | `304` responses — these do **not** consume rate limit |
 | `octovault_github_rate_limited_total{kind}` | counter | Requests rejected by a primary or secondary rate limit |
+| `octovault_github_requests_suppressed_total{kind,reason}` | counter | Requests not sent because the token is still rate limited (`rate_limited`) or was rejected with `401` (`rejected_token`) |
 | `octovault_github_credential_check_cache_total{result}` | counter | PAT verification cache `hit`/`miss` |
 
-`credential` is a short non-reversible fingerprint of the token, never the token itself.
+`credential` is a short non-reversible fingerprint of the token, never the token itself. The three gauges are
+reported only until the window's reset time (or for an hour when GitHub sent no reset time), so a rotated token's
+last value does not stay behind and keep an alert firing.
 
 A healthy deployment shows `conditional_hits_total` growing at roughly the same rate as
 `requests_total`, and `rate_limit_remaining` staying flat. Alert on
