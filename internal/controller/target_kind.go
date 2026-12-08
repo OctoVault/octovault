@@ -37,10 +37,6 @@ type targetKind interface {
 
 	// dropUndeclared obj 에서 data 에 없는 키와 values.yaml 로 만들 수 없는 필드를 지운다. 지웠으면 true.
 	dropUndeclared(obj client.Object, data map[string][]byte) bool
-
-	// metadataCache 대상의 메타데이터만 담는 캐시. 없으면 nil(전체 객체를 r.Client 로 읽는다).
-	// 대상의 전체 객체는 캐시하지 않으므로(r.Client 가 API 서버에서 읽는다), 매 reconcile 마다 하는 찾기는 이것을 쓴다.
-	metadataCache(r *OctoVaultReconciler) client.Reader
 }
 
 // targetKinds 모든 대상 종류. 삭제 때 놓아주기와 이전 버전 이관은 종류와 상관없이 모두 본다.
@@ -126,8 +122,6 @@ func (configMapKind) dropUndeclared(obj client.Object, data map[string][]byte) b
 	return changed
 }
 
-func (configMapKind) metadataCache(r *OctoVaultReconciler) client.Reader { return r.targetMetadata() }
-
 type secretKind struct{}
 
 func (secretKind) name() string { return string(octovaultv1alpha1.OutputSecret) }
@@ -168,8 +162,6 @@ func (secretKind) dropUndeclared(obj client.Object, data map[string][]byte) bool
 
 	return dropUndeclaredKeys(obj.(*corev1.Secret).Data, data)
 }
-
-func (secretKind) metadataCache(r *OctoVaultReconciler) client.Reader { return r.targetMetadata() }
 
 // stringData ConfigMap 의 data.
 func stringData(data map[string][]byte) map[string]string {

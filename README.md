@@ -154,7 +154,7 @@ stringData:
   # passwordEncoding: base64     # optional, if password is base64 text
 ```
 
-- Label: `octovault.it/repository: "true"` — required. The controller can read every Secret, and an `OctoRepository` is cluster-scoped, so without this opt-in anyone allowed to create an `OctoRepository` could point it at a token Secret they cannot read and have its private repositories copied into their namespace. A Secret without the label is reported as `CredentialsNotFound`. Changes to a labelled Secret re-verify the `OctoRepository`s that reference it right away. Leading and trailing whitespace (such as the newline `kubectl create secret --from-file` keeps) is removed from the token.
+- Label: `octovault.it/repository: "true"` — required. The controller can read every Secret, and an `OctoRepository` is cluster-scoped, so without this opt-in anyone allowed to create an `OctoRepository` could point it at a token Secret they cannot read and have its private repositories copied into their namespace. A Secret without the label is reported as `CredentialsNotFound`. A change to a labelled Secret's data (a rotated token, say) re-verifies the `OctoRepository`s that reference it right away, and re-syncs the `OctoVault`s that use those `OctoRepository`s without waiting for their poll. Metadata-only edits to the Secret do not. Leading and trailing whitespace (such as the newline `kubectl create secret --from-file` keeps) is removed from the token.
 - The `OctoRepository` must be created explicitly; the operator does not create one from the Secret.
 
 ### OctoVault (namespaced)
@@ -204,7 +204,7 @@ kubectl annotate octovault -n demo app-config reconcile.octovault.it/requestedAt
 kubectl annotate octorepository my-org reconcile.octovault.it/requestedAt="$(date +%s)" --overwrite
 ```
 The value handled last is recorded in `status.lastHandledReconcileAt`, so a script can wait until it matches
-what it wrote. A manual reconcile re-reads Git, but external source values and repository access checks are
+what it wrote. A request that finds nothing changed records only that, without a `Synced` event. A manual reconcile re-reads Git, but external source values and repository access checks are
 still served from their caches until those expire (`AWS_SM_TTL`, `AWS_PS_TTL`,
 `NCP_SM_TTL`, `GIT_CRED_TTL`).
 ### `values.yaml` format

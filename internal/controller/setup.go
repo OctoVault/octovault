@@ -2,10 +2,10 @@ package controller
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -20,47 +20,41 @@ import (
 )
 
 func (r *OctoVaultReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if err := indexField(mgr, &octovaultv1alpha1.OctoVault{}, IndexOctoRepositoryRef, octoRepositoryRefKey); err != nil {
+	if err := ensureIndexes(mgr); err != nil {
 
-		return fmt.Errorf("index %s: %w", IndexOctoRepositoryRef, err)
+		return err
 	}
+	r.Recorder = limitEventNotes(r.Recorder)
 
 	// 핫루프 방지
 	b := ctrl.NewControllerManagedBy(mgr).
 		WithOptions(r.controllerOptions()).
 		For(&octovaultv1alpha1.OctoVault{}, builder.WithPredicates(specOrRequestChanged()))
 
-	// OctoRepository -> OctoVault Requeue ( 인덱서: octoRepositoryRef.name )
-	mapOrepoToOV := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
-		var list octovaultv1alpha1.OctoVaultList
-		if err := r.List(ctx, &list, client.MatchingFields{IndexOctoRepositoryRef: obj.GetName()}); err != nil {
-
-			// 캐시 목록은 거의 실패하지 않지만, 실패하면 이 변경은 각 OctoVault 의 다음 poll 에야 반영된다.
-			logf.FromContext(ctx).Error(err, "failed to list OctoVaults for an OctoRepository event; they will see it at their next poll",
-				"octoRepository", obj.GetName())
-			return nil
-		}
-
-		reqs := make([]reconcile.Request, 0, len(list.Items))
-		for i := range list.Items {
-
-			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{
-				Namespace: list.Items[i].Namespace,
-				Name:      list.Items[i].Name,
-			}})
-		}
-
-		return reqs
-	})
-
-	// OctoRepository 의 spec 이 바뀔 때만 fan-out 한다.
+	// OctoRepository -> OctoVault (IndexOctoRepositoryRef). spec 이 바뀔 때만 fan-out 한다.
 	//
 	// predicate 가 없으면 status-only 업데이트와 informer 의 주기적 resync 까지
 	// 이 매핑을 태우고, 그때마다 해당 OctoRepository 를 참조하는 모든 OctoVault 가
 	// 한꺼번에 큐에 들어간다. rate limit 초과 -> 프로브 403 -> status 변경 ->
 	// 전체 fan-out -> 요청 폭증 -> 한도 더 초과 로 이어지는 양성 피드백 루프가 된다.
-	b = b.Watches(&octovaultv1alpha1.OctoRepository{}, mapOrepoToOV,
+	// OctoVault 는 OctoRepository 의 status 를 읽지 않으므로 status 변화에 반응할 이유도 없다.
+	b = b.Watches(&octovaultv1alpha1.OctoRepository{},
+		handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+			return r.octoVaultsOf(ctx, obj.GetName())
+		}),
 		builder.WithPredicates(predicate.GenerationChangedPredicate{}))
+
+	// 자격증명 Secret -> OctoRepository -> OctoVault (IndexCredentialsRef, IndexOctoRepositoryRef).
+	//
+	// OctoVault 는 reconcile 마다 이 Secret 에서 토큰을 직접 읽는다(repositoryToken). OctoRepository 의 재검증 결과는
+	// status 에만 남고 spec 을 바꾸지 않으므로 위 watch 로는 전달되지 않는다. 그래서 읽는 입력인 Secret 을 직접
+	// watch 한다. 만료된 토큰을 바꾸면 그 토큰으로 실패하던 OctoVault 가 poll 주기를 기다리지 않고 다시 동기화한다.
+	// Secret 캐시는 자격증명 라벨로 좁혀져 있고 OctoRepository 컨트롤러의 watch 와 같은 informer 를 쓴다.
+	b = b.Watches(&corev1.Secret{},
+		handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+			return r.octoVaultsOfSecret(ctx, client.ObjectKeyFromObject(obj))
+		}),
+		builder.WithPredicates(credentialsSecretEvents()))
 
 	// 대상이 지워지거나 컨트롤러가 책임지는 부분이 손으로 바뀌면 poll 주기를 기다리지 않고 바로
 	// 되돌린다. 어떤 변경에 반응하는지는 targetEventFilter 를 본다.
@@ -81,6 +75,41 @@ func (r *OctoVaultReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 
 	return b.Complete(r)
+}
+
+// octoVaultsOf orepo 를 쓰는 OctoVault 들. 목록은 캐시에서 읽으므로 거의 실패하지 않지만, 실패하면 이 변경은 각
+// OctoVault 의 다음 poll 에야 반영된다.
+func (r *OctoVaultReconciler) octoVaultsOf(ctx context.Context, orepo string) []reconcile.Request {
+
+	reqs, err := octoVaultsUsing(ctx, r.Client, orepo)
+	if err != nil {
+
+		logf.FromContext(ctx).Error(err, "failed to list OctoVaults for an OctoRepository event; they will see it at their next poll",
+			"octoRepository", orepo)
+		return nil
+	}
+
+	return reqs
+}
+
+// octoVaultsOfSecret secret 을 자격증명으로 쓰는 OctoRepository 들을 쓰는 OctoVault 들.
+func (r *OctoVaultReconciler) octoVaultsOfSecret(ctx context.Context, secret types.NamespacedName) []reconcile.Request {
+
+	orepos, err := octoRepositoriesUsing(ctx, r.Client, secret)
+	if err != nil {
+
+		logf.FromContext(ctx).Error(err, "failed to list OctoRepositories for a credentials Secret event; "+
+			"their OctoVaults will see it at their next poll", "secret", secret)
+		return nil
+	}
+
+	var reqs []reconcile.Request
+	for _, name := range orepos {
+
+		reqs = append(reqs, r.octoVaultsOf(ctx, name)...)
+	}
+
+	return reqs
 }
 
 // controllerOptions 에러로 끝난 reconcile 은 5s 부터 두 배씩, 그 OctoVault 의 poll 주기를 넘지 않게 다시 시도한다

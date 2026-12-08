@@ -36,7 +36,7 @@ func (r *OctoVaultReconciler) syncedStatus(ov *octovaultv1alpha1.OctoVault, out 
 	// LastSyncedTime 지금의 동기화 결과를 처음 기록한 시각. 결과(리비전, 대상, 외부 참조, Ready)가 바뀔 때만
 	// 새로 찍는다. poll 마다 찍으면 결과가 같아도 매번 status 를 써야 한다. 결과가 그대로인지는
 	// observedRevision 과 Ready 의 lastTransitionTime 으로도 볼 수 있다.
-	if next.LastSyncedTime == nil || !statusEqualOV(withoutGeneration(ov.Status), withoutGeneration(next)) {
+	if next.LastSyncedTime == nil || !statusEqualOV(syncResult(ov.Status), syncResult(next)) {
 
 		now := metav1.Now()
 		next.LastSyncedTime = &now
@@ -73,7 +73,7 @@ func (r *OctoVaultReconciler) writeStatus(ctx context.Context, before, ov *octov
 	}
 
 	ready := meta.FindStatusCondition(ov.Status.Conditions, CondReady)
-	if ready == nil || statusEqualOV(withoutGeneration(before.Status), withoutGeneration(ov.Status)) {
+	if ready == nil || statusEqualOV(syncResult(before.Status), syncResult(ov.Status)) {
 
 		return nil
 	}
@@ -82,7 +82,7 @@ func (r *OctoVaultReconciler) writeStatus(ctx context.Context, before, ov *octov
 	// 다시 남기지 않는다.
 	if ready.Status != metav1.ConditionTrue {
 
-		r.Recorder.Eventf(ov, nil, corev1.EventTypeWarning, ready.Reason, ActionSync, "%s", eventMessage(ready.Message))
+		r.Recorder.Eventf(ov, nil, corev1.EventTypeWarning, ready.Reason, ActionSync, "%s", ready.Message)
 		return nil
 	}
 
@@ -91,7 +91,7 @@ func (r *OctoVaultReconciler) writeStatus(ctx context.Context, before, ov *octov
 
 	if ready.Reason == octovaultv1alpha1.ReasonRevisionUnresolved {
 
-		r.Recorder.Eventf(ov, nil, corev1.EventTypeWarning, octovaultv1alpha1.ReasonRevisionUnresolved, ActionSync, "%s", eventMessage(ready.Message))
+		r.Recorder.Eventf(ov, nil, corev1.EventTypeWarning, octovaultv1alpha1.ReasonRevisionUnresolved, ActionSync, "%s", ready.Message)
 	}
 
 	return nil
@@ -120,10 +120,14 @@ func fail(prev octovaultv1alpha1.OctoVaultStatus, generation int64, f *syncFailu
 	return next
 }
 
-// withoutGeneration s 에서 observedGeneration(status 와 Ready condition)을 지운 사본. 동기화 결과만 비교할 때 쓴다.
-func withoutGeneration(s octovaultv1alpha1.OctoVaultStatus) octovaultv1alpha1.OctoVaultStatus {
+// syncResult s 에서 동기화 결과가 아닌 기록을 지운 사본. 결과가 바뀌었는지(Synced 이벤트, LastSyncedTime) 볼 때 쓴다.
+//   - observedGeneration(status 와 Ready condition): 결과가 같은 spec 변경은 새 동기화가 아니다.
+//   - lastHandledReconcileAt: 수동 요청(requestedAt)은 처리했다는 기록만 남긴다. 다시 동기화한 결과가 같으면
+//     이벤트로 알리지 않는다.
+func syncResult(s octovaultv1alpha1.OctoVaultStatus) octovaultv1alpha1.OctoVaultStatus {
 
 	s.ObservedGeneration = 0
+	s.LastHandledReconcileAt = ""
 	s.Conditions = conditionsWithoutGeneration(s.Conditions)
 
 	return s
