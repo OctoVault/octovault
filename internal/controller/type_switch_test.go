@@ -96,6 +96,18 @@ func failDeletes(t *testing.T, rec *OctoVaultReconciler, cl client.Client, kind 
 	})
 }
 
+// requireTemporaryCleanupFailure 이전 대상 정리가 일시적 실패로 끝났는지. 대상 쓰기와 같은 규칙(kubeFailure)으로
+// 403 같은 실패는 백오프로 다시 시도하므로 Reconcile 이 에러를 돌려준다.
+func requireTemporaryCleanupFailure(t *testing.T, err error) {
+	t.Helper()
+
+	var f *syncFailure
+	require.ErrorAs(t, err, &f)
+	require.Equal(t, octovaultv1alpha1.ReasonStaleTargetCleanupFailed, f.reason)
+	require.True(t, f.temporary, "a 403 on cleanup is retried with backoff, not left as Failed until the next poll")
+	require.False(t, errors.Is(err, reconcile.TerminalError(nil)))
+}
+
 // 정리에 실패해도 새로 만든 대상은 OctoVault 삭제 시 GC 되면 안 된다.
 func TestOctoVault_TypeSwitch_CleanupFailure_KeepsNewTargetOnDelete(t *testing.T) {
 
@@ -115,11 +127,13 @@ func TestOctoVault_TypeSwitch_CleanupFailure_KeepsNewTargetOnDelete(t *testing.T
 	fetcher.files[path] = sampleSecretYAML
 	fetcher.rev = UpdateRevAfter
 	_, err = rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
-	require.NoError(t, err)
+	requireTemporaryCleanupFailure(t, err)
 
 	var updated octovaultv1alpha1.OctoVault
 	require.NoError(t, cl.Get(ctx, key, &updated))
 	assert.Equal(t, octovaultv1alpha1.ReasonStaleTargetCleanupFailed, updated.Status.Conditions[0].Reason)
+	assert.Equal(t, metav1.ConditionUnknown, updated.Status.Conditions[0].Status)
+	assert.NotEqual(t, octovaultv1alpha1.OVPhaseFailed, updated.Status.Phase)
 	assert.Equal(t, "Secret", updated.Status.ResolvedType, "status must record the kind that was actually applied")
 
 	require.NoError(t, cl.Delete(ctx, &updated))
@@ -149,7 +163,7 @@ func TestOctoVault_TypeSwitch_RevertBeforeCleanup_DeletesIntermediateTarget(t *t
 
 	fetcher.files[path] = sampleSecretYAML
 	_, err = rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
-	require.NoError(t, err)
+	requireTemporaryCleanupFailure(t, err)
 
 	// ConfigMap 으로 되돌린다. 이번에는 Secret 을 지워야 하고, Secret 삭제는 성공한다.
 	failing = false
@@ -181,7 +195,14 @@ func TestOctoVault_TypeSwitch_CleanupRetrySurvivesOtherFailures(t *testing.T) {
 	target := client.ObjectKey{Name: ov.Spec.TargetName, Namespace: ov.Namespace}
 	reconcileOnce := func() octovaultv1alpha1.OctoVault {
 		_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
-		require.NoError(t, err)
+		var f *syncFailure
+		if errors.As(err, &f) && f.reason == octovaultv1alpha1.ReasonStaleTargetCleanupFailed {
+
+			requireTemporaryCleanupFailure(t, err)
+		} else {
+
+			require.NoError(t, err)
+		}
 
 		var o octovaultv1alpha1.OctoVault
 		require.NoError(t, cl.Get(ctx, key, &o))
@@ -204,6 +225,42 @@ func TestOctoVault_TypeSwitch_CleanupRetrySurvivesOtherFailures(t *testing.T) {
 	assert.Equal(t, octovaultv1alpha1.OVPhaseSynced, updated.Status.Phase)
 	err := cl.Get(ctx, target, &corev1.ConfigMap{})
 	assert.True(t, err != nil && client.IgnoreNotFound(err) == nil, "the stale ConfigMap must still be cleaned up")
+}
+
+// 같은 요청을 다시 보내도 API 서버가 같은 이유로 거부하는 실패는 정리에서도 영구 실패다(대상 쓰기와 같은 규칙).
+// 일시적 실패로 보면 결과가 바뀌지 않는 요청을 백오프로 계속 보낸다.
+func TestOctoVault_TypeSwitch_CleanupRejectionIsPermanent(t *testing.T) {
+
+	ctx := context.Background()
+	const path = "values/switch.yaml"
+
+	fetcher := &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"}
+	rec, cl, ov := newUpdateMetaReconciler(t, path, fetcher)
+	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
+	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	require.NoError(t, err)
+
+	rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if _, ok := obj.(*corev1.ConfigMap); ok {
+
+				return apierrors.NewBadRequest("rejected")
+			}
+
+			return c.Delete(ctx, obj, opts...)
+		},
+	})
+
+	fetcher.files[path] = sampleSecretYAML
+	_, err = rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	require.NoError(t, err, "a permanent failure goes back to the poll interval, not to backoff")
+
+	var updated octovaultv1alpha1.OctoVault
+	require.NoError(t, cl.Get(ctx, key, &updated))
+	ready := updated.Status.Conditions[0]
+	assert.Equal(t, octovaultv1alpha1.ReasonStaleTargetCleanupFailed, ready.Reason)
+	assert.Equal(t, metav1.ConditionFalse, ready.Status)
+	assert.Contains(t, ready.Message, "rejected")
 }
 
 // blindSecretCache managed-by 라벨이 바뀌어 메타데이터 캐시에서 보이지 않게 된 Secret 을 흉내 낸다.

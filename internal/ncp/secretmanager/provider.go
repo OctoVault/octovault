@@ -638,12 +638,8 @@ func (p *Provider) getJSON(ctx context.Context, key signer.Key, id, path string,
 			p.keys.Invalidate(key)
 		}
 
-		if apierr.TemporaryStatus(resp.StatusCode) {
-
-			return apierr.Temporary(apiErr.Error(), apiErr)
-		}
-
-		return apiErr
+		// 일시적인지는 apierr 의 규칙 하나로 정한다(408, 429, 5xx). errors.As 로 APIError 를 꺼낼 수 있다.
+		return &apierr.Error{Msg: apiErr.Summary(), Temporary: apierr.TemporaryStatus(resp.StatusCode), Err: apiErr}
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes+1))

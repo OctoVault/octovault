@@ -37,6 +37,7 @@ import (
 	"github.com/NaverCloudPlatform/ncloud-sdk-go-v2/ncloud/metadata"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/octovault/octovault/internal/apierr"
 	"github.com/octovault/octovault/internal/ncp/signer"
 )
 
@@ -168,6 +169,20 @@ func (c *Credentials) Key(ctx context.Context) (signer.Key, error) {
 	return c.expiringKey(ctx)
 }
 
+// 키를 얻지 못한 실패는 apierr 로 분류해 돌려준다. 컨트롤러는 그것으로 Ready=Unknown(일시적)과 Ready=False 를
+// 고르고, status 메시지는 요약만 쓴다.
+//
+// SDK(ncloud-sdk-go-v2)는 Pod Identity 와 Server Role 엔드포인트의 실패를 %v 로 납작하게 만들어 돌려준다. 그래서
+// 네트워크 오류인지 타입으로 알 수 없고, 문구에는 접속한 주소와 포트, 서버가 준 본문이 섞여 시도마다 달라진다.
+// 그래서 출처로 나눈다. 임시 키는 노드나 클러스터의 엔드포인트에서 받아 오므로, 받지 못하면 일시적 실패로 보고
+// 고정된 요약을 쓴다(원문은 로그로 간다). 출처를 쓸 수 없는 설정은 시작할 때 막는다(New). 정적 키와 받아 온 임시
+// 키의 검사 실패는 이 패키지가 만든 바뀌지 않는 문구이고, 고치기 전에는 같으므로 영구 실패다.
+
+// errorPrefix 실패 요약의 앞부분. 어느 출처에서 났는지 알린다.
+func (c *Credentials) errorPrefix() string {
+	return fmt.Sprintf("ncp credentials (%s)", c.source)
+}
+
 // staticKey 정적 키는 매번 출처에 묻는다. FileProvider 는 파일이 바뀌었을 때만 다시 읽는다.
 // 에러는 그대로 돌려준다(받아 둔 옛 키로 버티지 않는다).
 func (c *Credentials) staticKey() (signer.Key, error) {
@@ -179,7 +194,7 @@ func (c *Credentials) staticKey() (signer.Key, error) {
 	}
 	if err != nil {
 
-		return signer.Key{}, fmt.Errorf("ncp credentials (%s): %w", c.source, err)
+		return signer.Key{}, apierr.New(c.errorPrefix()+": "+err.Error(), err)
 	}
 
 	return signer.Key{AccessKey: v.AccessKey, SecretKey: v.SecretKey}, nil
@@ -214,7 +229,12 @@ func (c *Credentials) expiringKey(ctx context.Context) (signer.Key, error) {
 	ch := c.group.DoChan("refresh", c.refresh)
 	select {
 	case <-ctx.Done():
-		return signer.Key{}, fmt.Errorf("ncp credentials (%s): %w", c.source, ctx.Err())
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+
+			return signer.Key{}, apierr.Temporary(c.errorPrefix()+": timed out waiting for a key", ctx.Err())
+		}
+
+		return signer.Key{}, fmt.Errorf("%s: %w", c.errorPrefix(), ctx.Err())
 	case res := <-ch:
 		if res.Err != nil {
 
@@ -230,9 +250,12 @@ func (c *Credentials) refresh() (any, error) {
 
 	v, err := c.provider.Retrieve()
 	now := c.now()
-	if err == nil {
+	if err != nil {
 
-		err = validateExpiring(v, now)
+		err = apierr.Temporary(c.errorPrefix()+": could not get a temporary key from the credential endpoint", err)
+	} else if invalid := validateExpiring(v, now); invalid != nil {
+
+		err = apierr.New(c.errorPrefix()+": "+invalid.Error(), invalid)
 	}
 
 	c.mu.Lock()
@@ -241,7 +264,7 @@ func (c *Credentials) refresh() (any, error) {
 	if err != nil {
 
 		c.failures++
-		c.lastErr = fmt.Errorf("ncp credentials (%s): %w", c.source, err)
+		c.lastErr = err
 		c.refreshAt = now.Add(failureBackoff(c.failures))
 		if c.hasValue() && !c.expired(now) && !c.invalidated {
 
@@ -279,7 +302,8 @@ func validateExpiring(v sdkcred.Value, now time.Time) error {
 	case v.Expiration.IsZero():
 		return errors.New("temporary credentials have no expiration")
 	case !v.Expiration.After(now):
-		return fmt.Errorf("temporary credentials already expired at %s", v.Expiration.Format(time.RFC3339))
+		// 만료 시각은 문구에 넣지 않는다. 받을 때마다 달라 status 를 다시 쓰게 한다.
+		return errors.New("temporary credentials already expired")
 	}
 
 	return nil

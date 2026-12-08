@@ -21,6 +21,10 @@ type itemFailure struct {
 
 	// temporary 외부 소스의 일시적 실패(throttling, 네트워크, 5xx). Ready=Unknown 으로 남긴다(syncFailure.temporary).
 	temporary bool
+
+	// err 조회 실패의 원본. status 에는 message 만 쓰고, 이것은 syncFailure.err 로 넘겨 로그(apierr.Detail)와
+	// errors.Is/As 에 쓴다. 문자열로만 넘기면 AWS RequestID 나 SDK 가 준 원인이 어디에도 남지 않는다.
+	err error
 }
 
 func invalidData(format string, args ...any) *itemFailure {
@@ -175,7 +179,7 @@ func resolveExternal(ctx context.Context, sources *extsrc.Registry, key string, 
 	if err != nil {
 
 		return nil, nil, &itemFailure{reason: spec.Reasons.FetchFailed, message: fmt.Sprintf("failed to fetch from %s %q: %v", spec.FetchSubject, name, err),
-			temporary: apierr.IsTemporary(err)}
+			temporary: apierr.IsTemporary(err), err: err}
 	}
 
 	val := v.Data

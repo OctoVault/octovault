@@ -50,7 +50,7 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 		val, ref, f := kind.resolve(ctx, r, k, it)
 		if f != nil {
 
-			return appliedOutput{}, reconcile.TerminalError(&syncFailure{reason: f.reason, msg: f.message, temporary: f.temporary})
+			return appliedOutput{}, reconcile.TerminalError(&syncFailure{reason: f.reason, msg: f.message, temporary: f.temporary, err: f.err})
 		}
 
 		data[k] = val
@@ -93,16 +93,7 @@ func (r *OctoVaultReconciler) applyError(ov *octovaultv1alpha1.OctoVault, kind s
 		return permanentFailure(octovaultv1alpha1.ReasonTargetNotOwned, err.Error())
 	}
 
-	f := &syncFailure{reason: octovaultv1alpha1.ReasonApplyFailed, msg: fmt.Sprintf("failed to apply %s: %v", kind, err)}
-	if isPermanentAPIError(err) {
-
-		return reconcile.TerminalError(f)
-	}
-
-	f.err = err
-	f.temporary = true
-
-	return f
+	return kubeFailure(octovaultv1alpha1.ReasonApplyFailed, fmt.Sprintf("failed to apply %s: %s", kind, kubeErrorSummary(err)), err)
 }
 
 // maxSilentTargetConflicts 대상 쓰기 conflict 를 실패로 기록하지 않고 다시 시도하는 연속 횟수.
