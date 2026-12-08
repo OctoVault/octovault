@@ -47,6 +47,57 @@ func metaOf(req *http.Request) (requestMeta, bool) {
 	return meta, ok
 }
 
+const (
+	// DefaultBaseURL GitHub API 주소. BaseURL 을 비우면 쓴다.
+	DefaultBaseURL = "https://api.github.com"
+
+	// DefaultUserAgent UserAgent 를 비우면 쓴다.
+	DefaultUserAgent = "octovault-operator"
+)
+
+// apiClientOptions Fetcher 와 AccessChecker 가 GitHub API 클라이언트를 만드는 설정. 비운 값의 기본값은
+// build 한 곳에서만 채운다.
+type apiClientOptions struct {
+	BaseURL    string
+	HTTPClient *http.Client
+	UserAgent  string
+	TokenGate  *TokenGate
+
+	// Timeout HTTPClient 가 nil 일 때 만드는 클라이언트의 요청 타임아웃.
+	Timeout time.Duration
+}
+
+// build 기본값을 채우고, 요청을 GitHub 체인(인증, rate limit 게이트, 지표)으로 감싼 클라이언트를 만든다.
+// 게이트를 비우면 실제 시계를 쓰는 전용 게이트를 만들어 돌려준다.
+func (o apiClientOptions) build() (baseURL string, hc *http.Client, gate *TokenGate) {
+
+	baseURL = strings.TrimRight(strings.TrimSpace(o.BaseURL), "/")
+	if baseURL == "" {
+
+		baseURL = DefaultBaseURL
+	}
+
+	hc = o.HTTPClient
+	if hc == nil {
+
+		hc = &http.Client{Timeout: o.Timeout}
+	}
+
+	ua := o.UserAgent
+	if ua == "" {
+
+		ua = DefaultUserAgent
+	}
+
+	gate = o.TokenGate
+	if gate == nil {
+
+		gate = NewTokenGate(nil)
+	}
+
+	return baseURL, newAPIClient(hc, baseURL, ua, gate), gate
+}
+
 // newAPIClient hc 를 복사해 Transport 를 GitHub 체인으로 감싼다. 호출자의 클라이언트는 바꾸지 않는다.
 func newAPIClient(hc *http.Client, baseURL, userAgent string, gate *TokenGate) *http.Client {
 

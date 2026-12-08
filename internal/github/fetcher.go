@@ -28,15 +28,18 @@ const (
 	kindCommits  = "commits"
 )
 
+// fetchTimeout HTTPClient 를 넘기지 않았을 때 요청 하나에 허용하는 시간.
+const fetchTimeout = 15 * time.Second
+
 // errNotFound 요청한 경로가 저장소에 없다(404).
 var errNotFound = errors.New("404 not found")
 
 type Options struct {
-	BaseURL    string       // e.g. "https://api.github.com"
-	HTTPClient *http.Client // nil = default client
+	BaseURL    string       // 비우면 DefaultBaseURL
+	HTTPClient *http.Client // nil 이면 fetchTimeout 을 건 클라이언트
 
 	Ref       string // default ref (fallback when per-call ref is empty)
-	UserAgent string // default: "octovault-operator"
+	UserAgent string // 비우면 DefaultUserAgent
 
 	// RevisionFromCommit true 면 revision 을 얻기 위해 /commits 를 추가 조회한다.
 	// false(기본)면 contents 응답에 이미 들어있는 blob SHA 를 쓴다. blob SHA 는
@@ -75,35 +78,16 @@ type etagEntry struct {
 
 func NewFetcher(opts Options) *Fetcher {
 
-	base := strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/")
-	if base == "" {
-
-		base = "https://api.github.com"
-	}
-
-	hc := opts.HTTPClient
-	if hc == nil {
-
-		hc = &http.Client{Timeout: 15 * time.Second}
-	}
-
-	ua := opts.UserAgent
-	if ua == "" {
-
-		ua = "octovault-operator"
-	}
-
-	// rate limit 에 걸린 토큰은 리셋 전까지 GitHub 를 다시 부르지 않는다. 대상 변경 이벤트나 status 기록
-	// 재시도처럼 poll 주기와 무관하게 reconcile 이 돌아도 한도가 풀리기 전에는 요청이 나가지 않는다.
-	gate := opts.TokenGate
-	if gate == nil {
-
-		gate = NewTokenGate(nil)
-	}
+	// rate limit 에 걸린 토큰은 리셋 전까지 GitHub 를 다시 부르지 않는다(TokenGate). 대상 변경 이벤트나 status
+	// 기록 재시도처럼 poll 주기와 무관하게 reconcile 이 돌아도 한도가 풀리기 전에는 요청이 나가지 않는다.
+	base, hc, _ := apiClientOptions{
+		BaseURL: opts.BaseURL, HTTPClient: opts.HTTPClient, UserAgent: opts.UserAgent,
+		TokenGate: opts.TokenGate, Timeout: fetchTimeout,
+	}.build()
 
 	return &Fetcher{
 		baseURL:            base,
-		httpClient:         newAPIClient(hc, base, ua, gate),
+		httpClient:         hc,
 		ref:                strings.TrimSpace(opts.Ref),
 		revisionFromCommit: opts.RevisionFromCommit,
 		conditional:        !opts.DisableConditionalRequests,

@@ -206,8 +206,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	gitUA := "octovault-operator"
-
 	gitBase, gitRef := cfg.Git.APIURL, cfg.Git.Ref
 
 	// GIT_CRED_TTL 은 자격증명 검증 결과를 신뢰하는 기간이다. OctoRepository 컨트롤러의 재검증 주기와 같은 값을
@@ -220,7 +218,6 @@ func main() {
 
 	orgChecker := github.NewAccessChecker(github.AccessOptions{
 		BaseURL:   gitBase,
-		UserAgent: gitUA,
 		TTL:       credTTL,
 		TokenGate: tokenGate,
 	})
@@ -246,9 +243,7 @@ func main() {
 
 	gitFetcher := github.NewFetcher(github.Options{
 		BaseURL:            gitBase,
-		HTTPClient:         nil, // 기본 타임아웃 15s
 		Ref:                gitRef,
-		UserAgent:          gitUA,
 		RevisionFromCommit: revisionFromCommit,
 		TokenGate:          tokenGate,
 	})

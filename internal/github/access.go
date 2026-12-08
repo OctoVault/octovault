@@ -39,9 +39,9 @@ const (
 )
 
 type AccessOptions struct {
-	BaseURL      string
-	HTTPClient   *http.Client
-	UserAgent    string
+	BaseURL      string       // 비우면 DefaultBaseURL
+	HTTPClient   *http.Client // nil 이면 probeTimeout 을 건 클라이언트
+	UserAgent    string       // 비우면 DefaultUserAgent
 	TTL          time.Duration
 	NegativeTTL  time.Duration
 	TransientTTL time.Duration
@@ -185,23 +185,10 @@ type accessEntry struct {
 
 func NewAccessChecker(opts AccessOptions) *AccessChecker {
 
-	base := strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/")
-	if base == "" {
-
-		base = "https://api.github.com"
-	}
-
-	hc := opts.HTTPClient
-	if hc == nil {
-
-		hc = &http.Client{Timeout: probeTimeout}
-	}
-
-	ua := opts.UserAgent
-	if ua == "" {
-
-		ua = "octovault-operator"
-	}
+	base, hc, gate := apiClientOptions{
+		BaseURL: opts.BaseURL, HTTPClient: opts.HTTPClient, UserAgent: opts.UserAgent,
+		TokenGate: opts.TokenGate, Timeout: probeTimeout,
+	}.build()
 
 	ttl := opts.TTL
 	if ttl <= 0 {
@@ -221,15 +208,9 @@ func NewAccessChecker(opts AccessOptions) *AccessChecker {
 		transientTTL = DefaultAccessTransientTTL
 	}
 
-	gate := opts.TokenGate
-	if gate == nil {
-
-		gate = NewTokenGate(nil)
-	}
-
 	return &AccessChecker{
 		baseURL:      base,
-		httpClient:   newAPIClient(hc, base, ua, gate),
+		httpClient:   hc,
 		ttl:          ttl,
 		negativeTTL:  negTTL,
 		transientTTL: transientTTL,
