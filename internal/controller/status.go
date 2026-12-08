@@ -22,14 +22,12 @@ const ReasonNamespaceNotAllowed = "NamespaceNotAllowed"
 // syncedStatus 적용 결과를 반영한 Synced 상태. 기록은 호출자가 한다.
 func (r *OctoVaultReconciler) syncedStatus(ov *octovaultv1alpha1.OctoVault, out appliedOutput) octovaultv1alpha1.OctoVaultStatus {
 
-	now := metav1.Now()
 	next := ov.Status
 	next.ObservedGeneration = ov.Generation
 	next.Phase = octovaultv1alpha1.OVPhaseSynced
 	next.Message = ""
 	next.ObservedRevision = out.rev
 	next.ObservedRef = r.effectiveRef(ov)
-	next.LastSyncedTime = &now
 	next.ResolvedType = out.resolvedType
 	next.TargetUID = string(out.targetUID)
 	next.ExternalRefs = out.extRefs
@@ -40,6 +38,15 @@ func (r *OctoVaultReconciler) syncedStatus(ov *octovaultv1alpha1.OctoVault, out 
 
 		next.Message = statusMessage(revisionUnresolvedMessage(out))
 		next.Conditions = upsertReadyCondition(next.Conditions, ov.Generation, metav1.ConditionTrue, ReasonRevisionUnresolved, next.Message)
+	}
+
+	// LastSyncedTime 지금의 동기화 결과를 처음 기록한 시각. 결과(리비전, 대상, 외부 참조, Ready)가 바뀔 때만
+	// 새로 찍는다. poll 마다 찍으면 결과가 같아도 매번 status 를 써야 한다. 결과가 그대로인지는
+	// observedRevision 과 Ready 의 lastTransitionTime 으로도 볼 수 있다.
+	if next.LastSyncedTime == nil || !statusEqualOV(withoutGeneration(ov.Status), withoutGeneration(next)) {
+
+		now := metav1.Now()
+		next.LastSyncedTime = &now
 	}
 
 	return next
@@ -135,7 +142,8 @@ func withoutGeneration(s octovaultv1alpha1.OctoVaultStatus) octovaultv1alpha1.Oc
 	return s
 }
 
-// statusEqualOV 기록할 만큼 바뀌었는지 본다. LastSyncedTime 은 동기화마다 바뀌므로 보지 않는다.
+// statusEqualOV 기록할 만큼 바뀌었는지 본다. LastSyncedTime 은 결과가 바뀔 때만 찍으므로(syncedStatus)
+// 보지 않는다. 결과가 같으면 시각도 같다.
 func statusEqualOV(a, b octovaultv1alpha1.OctoVaultStatus) bool {
 
 	return sameStatus(a, b, func(s *octovaultv1alpha1.OctoVaultStatus) *[]metav1.Condition {

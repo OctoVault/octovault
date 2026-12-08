@@ -24,7 +24,7 @@ var schemaFingerprints = map[string]map[int]string{
 	"octovault.it_octorepositories.yaml": {
 		1: "c4855370901cff24e743b5f9272a927ad0abf7dadb816bd1828ccaf09cc7fbcf",
 		2: "c4855370901cff24e743b5f9272a927ad0abf7dadb816bd1828ccaf09cc7fbcf",
-		3: "356f9efc9b27e743e7ad4383cfad72c72fd79a76616aacb4c6dd8f8951902ada", // status.lastHandledReconcileAt 추가
+		3: "1e263a2a9a4e27c2a915d8212711134b1496bb01919f028b023fceccacb3960f", // status.lastHandledReconcileAt 추가, 쓰지 않던 status.lastCheckedTime 제거
 	},
 	"octovault.it_octovaults.yaml": {
 		1: "21c67c2c6fac055396807c4ef3645bd0de844f7067e7502e8359fabcbc5b2fa3",

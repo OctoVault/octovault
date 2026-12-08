@@ -156,7 +156,6 @@ type OctoRepositoryStatus struct {
 	Message          string             `json:"message,omitempty"`
 	Conditions       []metav1.Condition `json:"conditions,omitempty"`
 	SyncedSecretName string             `json:"syncedSecretName,omitempty"`
-	LastCheckedTime  *metav1.Time       `json:"lastCheckedTime,omitempty"`
 
 	// LastHandledReconcileAt 마지막으로 처리한 reconcile.octovault.it/requestedAt annotation 의 값.
 	// +optional

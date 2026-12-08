@@ -185,6 +185,8 @@ status:
   # (costs one extra GitHub request per poll).
   observedRevision: 5b32c1f...
   resolvedType: ConfigMap
+  # when the current result (revision, target, external refs, Ready) was first recorded;
+  # polls that find the same result do not move it
   lastSyncedTime: 2025-09-01T03:20:10Z
   conditions:
     - type: Ready
@@ -368,7 +370,8 @@ Breaking changes to check before upgrading:
   ```
 
 - **The CRDs must be upgraded first (schema revision 3).** Revision 3 adds `status.lastHandledReconcileAt`
-  (see [Reconciling on demand](#reconciling-on-demand)). The controller refuses to start until both CRDs carry
+  (see [Reconciling on demand](#reconciling-on-demand)) and removes `OctoRepository.status.lastCheckedTime`,
+  which was never set; use the `Ready` condition's `lastTransitionTime`. The controller refuses to start until both CRDs carry
   `octovault.it/schema-revision: "3"`; apply `charts/octovault/crds/` before the new controller.
 
 - **`status.appliedDataHash` is removed, and the CRDs must be upgraded first (schema revision 2).** It was an

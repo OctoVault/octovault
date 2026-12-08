@@ -116,6 +116,8 @@ type OctoVaultStatus struct {
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
+	// LastSyncedTime 지금의 동기화 결과(리비전, 대상, 외부 참조, Ready)를 처음 기록한 시각. 같은 결과를
+	// 다시 확인한 poll 에서는 바뀌지 않는다. 실패해도 지우지 않는다(마지막으로 성공한 결과의 시각).
 	// +optional
 	LastSyncedTime *metav1.Time `json:"lastSyncedTime,omitempty"`
 

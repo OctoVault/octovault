@@ -375,12 +375,11 @@ func repoStatusWithoutGeneration(s octovaultv1alpha1.OctoRepositoryStatus) octov
 	return s
 }
 
-// statusEqual 기록할 만큼 바뀌었는지 본다(sameStatus). LastCheckedTime 은 시각이므로 보지 않는다.
+// statusEqual 기록할 만큼 바뀌었는지 본다(sameStatus).
 func statusEqual(a, b octovaultv1alpha1.OctoRepositoryStatus) bool {
 
 	return sameStatus(a, b, func(s *octovaultv1alpha1.OctoRepositoryStatus) *[]metav1.Condition {
 
-		s.LastCheckedTime = nil
 		return &s.Conditions
 	})
 }
