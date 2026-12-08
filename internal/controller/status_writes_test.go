@@ -124,7 +124,7 @@ func TestControllerOptions_UseTheRateLimiter(t *testing.T) {
 	for range 20 {
 		last = repoOpts.RateLimiter.When(req)
 	}
-	assert.Equal(t, pollInterval, last, "OctoRepository retries never wait longer than its recheck interval")
+	assert.Equal(t, DefaultCredentialRecheckInterval, last, "OctoRepository retries never wait longer than its recheck interval")
 }
 
 func TestSettle(t *testing.T) {

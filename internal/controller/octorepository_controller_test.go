@@ -5,7 +5,6 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"os"
 	"testing"
 	"time"
 
@@ -467,12 +466,9 @@ func TestOctoRepository_Success_Synced(t *testing.T) {
 }
 
 // Optionally, ensure poll interval env var is respected (non-critical)
-func TestOctoRepository_PollInterval_FromEnv(t *testing.T) {
-	_ = os.Setenv("GIT_CRED_TTL", "2m")
-	defer func() {
-		_ = os.Unsetenv("GIT_CRED_TTL")
-	}()
+// 재검증 주기는 main 이 GIT_CRED_TTL 로 넘긴다. 넘기지 않으면 기본값이다.
+func TestOctoRepository_RecheckInterval(t *testing.T) {
 
-	// 이 테스트는 단순 존재 확인용으로 두고, 실제 값 비교는 생략한다.
-	require.NotZero(t, pollInterval)
+	require.Equal(t, DefaultCredentialRecheckInterval, (&OctoRepositoryReconciler{}).recheckInterval())
+	require.Equal(t, 2*time.Minute, (&OctoRepositoryReconciler{RecheckInterval: 2 * time.Minute}).recheckInterval())
 }

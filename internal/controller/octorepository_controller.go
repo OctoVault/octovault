@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"time"
 
 	ghclient "github.com/octovault/octovault/internal/github"
@@ -64,6 +63,10 @@ type OctoRepositoryReconciler struct {
 
 	// SecretCache 라벨로 범위를 좁힌 Secret 캐시. 자격증명 Secret 을 여기서 먼저 찾는다. nil 이면 API 서버만 쓴다.
 	SecretCache client.Reader
+
+	// RecheckInterval 자격증명 재검증 주기(GIT_CRED_TTL). Checker 의 캐시 TTL 과 같은 값을 준다. 0 이면
+	// DefaultCredentialRecheckInterval.
+	RecheckInterval time.Duration
 }
 
 // DefaultCredentialRecheckInterval 자격증명 재검증 주기.
@@ -72,10 +75,15 @@ type OctoRepositoryReconciler struct {
 // 1분이던 이전 기본값은 OctoRepository 하나당 시간당 60~120 요청을 소모했다.
 const DefaultCredentialRecheckInterval = 10 * time.Minute
 
-var (
-	// pollInterval GIT_CRED_TTL 로 조정한다. Checker 의 캐시 TTL 과 같은 값을 쓴다.
-	pollInterval = ParseDurationOr(os.Getenv("GIT_CRED_TTL"), DefaultCredentialRecheckInterval)
-)
+// recheckInterval 자격증명 재검증 주기.
+func (r *OctoRepositoryReconciler) recheckInterval() time.Duration {
+	if r.RecheckInterval > 0 {
+
+		return r.RecheckInterval
+	}
+
+	return DefaultCredentialRecheckInterval
+}
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
@@ -116,7 +124,7 @@ func (r *OctoRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	res, err := r.sync(ctx, &orepo)
 
-	return settle(ctx, res, err, pollInterval, func(f *syncFailure) {
+	return settle(ctx, res, err, r.recheckInterval(), func(f *syncFailure) {
 		r.setFailed(&orepo, f)
 	})
 }
@@ -143,7 +151,7 @@ func (r *OctoRepositoryReconciler) sync(ctx context.Context, orepo *octovaultv1a
 
 	r.setSynced(orepo, syncedAccess{secretName: orepo.Spec.CredentialsRef.Name, result: access})
 
-	return ctrl.Result{RequeueAfter: pollInterval}, nil
+	return ctrl.Result{RequeueAfter: r.recheckInterval()}, nil
 }
 
 // ---- Helpers (same file) ----------------------------------------------------
@@ -204,7 +212,7 @@ func (r *OctoRepositoryReconciler) checkAccess(ctx context.Context, o *octovault
 		return access, reconcile.TerminalError(&syncFailure{
 			reason:     octovaultv1alpha1.ReasonAccessCheckFailed,
 			msg:        te.Summary(),
-			retryAfter: min(pollInterval, te.RetryAfter),
+			retryAfter: min(r.recheckInterval(), te.RetryAfter),
 			err:        err,
 			temporary:  true,
 		})
@@ -348,7 +356,7 @@ func (r *OctoRepositoryReconciler) controllerOptions() controller.Options {
 
 	return controller.Options{
 		MaxConcurrentReconciles: r.maxWorkers(),
-		RateLimiter:             newRateLimiter(func(reconcile.Request) time.Duration { return pollInterval }),
+		RateLimiter:             newRateLimiter(func(reconcile.Request) time.Duration { return r.recheckInterval() }),
 	}
 }
 

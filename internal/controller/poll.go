@@ -60,20 +60,3 @@ func pollIntervalOf(ov *octovaultv1alpha1.OctoVault) time.Duration {
 
 	return max(v, MinPollInterval)
 }
-
-// ParseDurationOr 비었거나, 파싱에 실패하거나, 0 이하면 기본값을 쓴다.
-func ParseDurationOr(s string, d time.Duration) time.Duration {
-
-	s = strings.TrimSpace(s)
-	if s == "" {
-
-		return d
-	}
-
-	if v, err := time.ParseDuration(s); err == nil && v > 0 {
-
-		return v
-	}
-
-	return d
-}

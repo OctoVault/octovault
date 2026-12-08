@@ -367,6 +367,10 @@ controller:
 
 Breaking changes to check before upgrading:
 
+- **Invalid environment settings stop the controller.** A value that could not be read used to fall back to the
+  default without notice (`AWS_SM_TTL=30` ran with `1m`, `MAX_WORKERS=four` with `1`, an oversized cache size was
+  capped); the controller now refuses to start and names each bad variable. Every `controller.env` key is now
+  rendered: keys the chart did not list (such as `REQUIRE_ALLOWED_NAMESPACES`) used to be dropped.
 - **`GIT_SCHEMA_FILE` is removed.** It never did anything: no schema validator was ever wired in, so the file was
   not fetched. The chart no longer has `controller.env.GIT_SCHEMA_FILE`, and the `ValidateFailed` reason is gone.
 - **External items reject fields their type does not use.** `withDecryption` on an `AwsSecretManager` or
@@ -576,17 +580,24 @@ kubectl apply -f config/crd/bases/      # CRDs
 | `AWS_REGION`             | Region override for AWS SM (empty → SDK default/IRSA)         | *(auto)*                 |
 | `AWS_SM_TTL`             | AWS SM cache TTL (Go duration)                                | `1m`                     |
 | `AWS_PS_TTL`             | AWS Parameter Store cache TTL (Go duration)                   | `1m`                     |
-| `AWS_CACHE_MAX_ENTRIES`  | Entries per AWS lookup cache (one per provider). Each distinct secret/parameter is one entry; Parameter Store counts each `withDecryption` setting separately. Raise it if `octovault_external_cache_evictions_total` keeps growing. Capped at 100000; an invalid value is logged and the default is used. | `1024` |
+| `AWS_CACHE_MAX_ENTRIES`  | Entries per AWS lookup cache (one per provider). Each distinct secret/parameter is one entry; Parameter Store counts each `withDecryption` setting separately. Raise it if `octovault_external_cache_evictions_total` keeps growing. At most 100000. | `1024` |
 | `NCP_SM_ENABLED`         | Enable NCP Secret Manager. When off, nothing is sent to NCP and the other `NCP_*` settings are not read. When on, an invalid NCP configuration stops the controller at startup. A value that is not a boolean is an error, not "off". | `false` |
 | `NCP_SM_TTL`             | NCP cache TTL (Go duration), for values and for the name → ID map. | `1m` |
-| `NCP_CACHE_MAX_ENTRIES`  | Entries in the NCP value cache. Same cap and fallback as `AWS_CACHE_MAX_ENTRIES`. | `1024` |
+| `NCP_CACHE_MAX_ENTRIES`  | Entries in the NCP value cache. At most 100000. | `1024` |
 | `NCLOUD_ACCESS_KEY_ID` / `NCLOUD_SECRET_KEY` | NCP static keys from environment variables. | *(none)* |
 | `NCLOUD_ACCESS_KEY_ID_FILE` / `NCLOUD_SECRET_KEY_FILE` | NCP static keys from files (a mounted `Secret`); re-read when the files change. Setting both these and the variables above is an error. | *(none)* |
 | `NCP_USE_SERVER_ROLE`    | Use the VPC server's Server Role when no other NCP credential source is set. | `false` |
 | `REQUIRE_EXTERNAL_SECRET_ALLOWLIST` | Same as the `--require-external-secret-allowlist` flag: an external secret is fetched only if the `OctoRepository`'s `spec.externalSecrets` has an entry for its provider that matches the name and applies to the `OctoVault`'s namespace. Either the flag or this variable turns it on; a value that is not a boolean stops the controller at startup. The Helm chart sets it from `controller.tenancy.requireExternalSecretAllowlist`. | `false` |
 | `REQUIRE_ALLOWED_NAMESPACES` | Same as the `--require-allowed-namespaces` flag: an `OctoRepository` with an empty `allowedNamespaces` may not be used from any namespace. Either the flag or this variable turns it on; neither can turn off what the other turned on. A value that is not a boolean stops the controller at startup. The Helm chart sets it from `controller.tenancy.requireAllowedNamespaces`. | `false` |
 
-With the chart, these come from `controller.env` (and `controller.ncp`). `controller.extraEnv` entries
+| `MAX_WORKERS`            | Concurrent reconciles per controller. Takes precedence over `--max-workers`. | `1` |
+
+All of these are read once at startup. An empty value means "not set". A value that cannot be read (a duration
+without a unit such as `30`, `0s`, a number that is not a positive integer or is over the cap, a boolean such as
+`yes`) stops the controller with an error naming every bad variable, instead of falling back to the default.
+
+With the chart, these come from `controller.env` (and `controller.ncp`, `controller.tenancy`). Every key in
+`controller.env` is rendered, including ones the chart does not list in its `values.yaml`. `controller.extraEnv` entries
 (`name` with `value` or `valueFrom`) are added after them in their order; an entry with a name that is already
 set replaces it in place, so every variable is rendered once (e.g. read `GIT_REF` from a ConfigMap with
 `valueFrom`). The chart orders the list so that every `$(VAR)` reference comes after the variable it names, as

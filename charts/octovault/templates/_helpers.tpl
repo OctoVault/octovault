@@ -265,7 +265,8 @@ numbers as float64, and toString would render 2000000 as 2e+06), else its string
 
 {{/*
 octovault.env renders the manager container's env as a YAML list, each name exactly once:
-1. The chart-managed variables (controller.env, controller.ncp), then controller.extraEnv in its order.
+1. The chart-managed variables (controller.env: the documented keys first, then any other key in name order;
+   controller.ncp; controller.tenancy), then controller.extraEnv in its order.
 2. A name that is already in the list is replaced where it is (the first position wins, the last value wins), so an
    extraEnv override stays where the chart put the variable and earlier references to it keep seeing it.
 3. Kubernetes expands $(VAR) only from variables defined earlier in the list. The list is ordered so that every
@@ -289,6 +290,17 @@ default for integer settings and "" for the others, as before.
 {{- $vars = append $vars (dict "name" . "value" $value) -}}
 {{- end -}}
 {{- $vars = append $vars (dict "name" "AWS_CACHE_MAX_ENTRIES" "value" (include "octovault.intEnvFrom" (list $env "AWS_CACHE_MAX_ENTRIES" 1024))) -}}
+{{- /* 그 밖의 controller.env 키도 그대로 렌더링한다. 예전에는 위 목록에 없는 키(REQUIRE_ALLOWED_NAMESPACES 등)를
+       조용히 버려, 켰다고 믿은 설정이 꺼진 채 배포됐다. 값의 형식은 컨트롤러가 시작할 때 검사한다(잘못되면 시작하지 않는다). */ -}}
+{{- $known := list "MAX_WORKERS" "GIT_CRED_TTL" "GIT_API_URL" "GIT_REF" "GIT_REVISION_FROM_COMMIT" "AWS_REGION" "AWS_SM_TTL" "AWS_PS_TTL" "AWS_CACHE_MAX_ENTRIES" -}}
+{{- range $name := keys $env | sortAlpha -}}
+{{- if not (has $name $known) -}}
+{{- if not (regexMatch "^[-._a-zA-Z][-._a-zA-Z0-9]*$" $name) -}}
+{{- fail (printf "controller.env has the key %q, which is not a valid environment variable name" $name) -}}
+{{- end -}}
+{{- $vars = append $vars (dict "name" $name "value" (include "octovault.envValue" (index $env $name))) -}}
+{{- end -}}
+{{- end -}}
 {{- /* NCP off: no NCP variable at all (the controller's default is off too). */ -}}
 {{- with (include "octovault.ncp" .) | fromYaml -}}
 {{- $vars = append $vars (dict "name" "NCP_SM_ENABLED" "value" "true") -}}

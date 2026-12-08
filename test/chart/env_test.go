@@ -307,3 +307,20 @@ func TestEnv_IntegerSettings(t *testing.T) {
 	assertRejected(t, map[string]any{"controller": map[string]any{"env": map[string]any{"MAX_WORKERS": 1.5}}},
 		"controller.env.MAX_WORKERS", "non-integer value 1.5")
 }
+
+// controller.env 의 모든 키가 컨테이너에 도착한다. 예전에는 차트가 아는 키만 렌더링해, 예를 들어
+// --set controller.env.REQUIRE_ALLOWED_NAMESPACES=true 가 조용히 빠졌다.
+func TestEnv_RendersEveryKey(t *testing.T) {
+
+	env := envOf(t, manager(t, deployment(t, map[string]any{"controller": map[string]any{
+		"env": map[string]any{"REQUIRE_ALLOWED_NAMESPACES": true, "NCP_SM_TTL": "5m", "GIT_REF": "dev"},
+	}})))
+
+	assert.Equal(t, "true", env["REQUIRE_ALLOWED_NAMESPACES"].Value)
+	assert.Equal(t, "5m", env["NCP_SM_TTL"].Value)
+	assert.Equal(t, "dev", env["GIT_REF"].Value)
+
+	out, err := render(t, map[string]any{"controller": map[string]any{"env": map[string]any{"BAD NAME": "x"}}})
+	require.Error(t, err, out)
+	assert.Contains(t, out, "not a valid environment variable name")
+}
