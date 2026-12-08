@@ -31,12 +31,12 @@ func TestTokenGate_SharesRejectedToken(t *testing.T) {
 	c := NewAccessChecker(AccessOptions{HTTPClient: hc, TokenGate: gate})
 	src := mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml"})
 
-	_, _, _, err := f.Fetch(context.Background(), src, "revoked")
+	_, _, err := f.Fetch(context.Background(), src, "revoked")
 	require.True(t, IsAccessDenied(err), "got %v", err)
 	require.Len(t, stub.requests, 1)
 
 	require.True(t, IsAccessDenied(c.Check(context.Background(), "github.com/acme", "revoked")))
-	_, _, _, err = f.Fetch(context.Background(), src, "revoked")
+	_, _, err = f.Fetch(context.Background(), src, "revoked")
 	require.True(t, IsAccessDenied(err), "got %v", err)
 	require.Len(t, stub.requests, 1, "the rejected token is not sent again")
 
@@ -45,6 +45,6 @@ func TestTokenGate_SharesRejectedToken(t *testing.T) {
 
 	sent := len(stub.requests)
 	now = now.Add(RejectedTokenTTL)
-	_, _, _, _ = f.Fetch(context.Background(), src, "revoked")
+	_, _, _ = f.Fetch(context.Background(), src, "revoked")
 	require.Greater(t, len(stub.requests), sent, "the token is tried again after the TTL")
 }

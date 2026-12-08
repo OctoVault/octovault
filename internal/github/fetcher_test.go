@@ -66,7 +66,7 @@ func b64WithNewline(s string) string {
 
 // ---- tests -------------------------------------------------------------------
 
-func TestFetcher_Fetch_PerCallRef_AndSchema_CommitWins(t *testing.T) {
+func TestFetcher_Fetch_PerCallRef_CommitWins(t *testing.T) {
 	ctx := context.Background()
 
 	const (
@@ -78,7 +78,6 @@ func TestFetcher_Fetch_PerCallRef_AndSchema_CommitWins(t *testing.T) {
 	)
 
 	valuesB64 := b64WithNewline("k: v\n")
-	schemaB64 := b64WithNewline(`{"type":"object"}`)
 	blobSHA := "blobsha1234567"
 	commitSHA := "commitsha42"
 
@@ -88,7 +87,6 @@ func TestFetcher_Fetch_PerCallRef_AndSchema_CommitWins(t *testing.T) {
 	f := NewFetcher(Options{
 		BaseURL:            "https://api.github.com",
 		HTTPClient:         client,
-		SchemaFileName:     "validator.schema.json",
 		Ref:                "main", // default ref (should be overridden by per-call ref)
 		UserAgent:          "utest",
 		RevisionFromCommit: true,
@@ -109,18 +107,6 @@ func TestFetcher_Fetch_PerCallRef_AndSchema_CommitWins(t *testing.T) {
 				Type:     "file",
 			}), nil
 		}
-		// schema
-		if strings.HasSuffix(u.Path, "/repos/"+owner+"/"+repo+"/contents/app/validator.schema.json") {
-			require.Equal(t, perRef, qs.Get("ref"))
-			return jsonResp(http.StatusOK, contentResp{
-				Encoding: "base64",
-				Content:  schemaB64,
-				SHA:      "schemasha",
-				Name:     "validator.schema.json",
-				Path:     "app/validator.schema.json",
-				Type:     "file",
-			}), nil
-		}
 		// commits
 		if strings.HasSuffix(u.Path, "/repos/"+owner+"/"+repo+"/commits") {
 			require.Equal(t, "app/values.yaml", qs.Get("path"))
@@ -131,10 +117,9 @@ func TestFetcher_Fetch_PerCallRef_AndSchema_CommitWins(t *testing.T) {
 		return jsonResp(http.StatusNotFound, nil), nil
 	}
 
-	values, schema, rev, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/" + owner, Repository: repo, Path: valuesPath, Ref: perRef}), token)
+	values, rev, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/" + owner, Repository: repo, Path: valuesPath, Ref: perRef}), token)
 	require.NoError(t, err)
 	require.Equal(t, []byte("k: v\n"), values)
-	require.Equal(t, []byte(`{"type":"object"}`), schema)
 	require.Equal(t, commitSHA, rev) // commit sha가 우선
 
 	// Authorization/User-Agent 헤더가 붙는지 간단 확인
@@ -166,7 +151,6 @@ func TestFetcher_Fetch_CommitLookupFailure_ReturnsContentWithoutRevision(t *test
 	f := NewFetcher(Options{
 		BaseURL:            "https://api.github.com",
 		HTTPClient:         client,
-		SchemaFileName:     "validator.schema.json",
 		Ref:                defRef,
 		RevisionFromCommit: true,
 	})
@@ -183,10 +167,6 @@ func TestFetcher_Fetch_CommitLookupFailure_ReturnsContentWithoutRevision(t *test
 				SHA:      blobSHA,
 				Path:     contentsPath(r),
 			}), nil
-		case strings.HasSuffix(u.Path, "/repos/"+owner+"/"+repo+"/contents/app/validator.schema.json"):
-			require.Equal(t, defRef, q.Get("ref"))
-			// 스키마는 отсутств → 404 허용
-			return jsonResp(http.StatusNotFound, nil), nil
 		case strings.HasSuffix(u.Path, "/repos/"+owner+"/"+repo+"/commits"):
 			return jsonResp(http.StatusBadGateway, nil), nil
 		default:
@@ -194,11 +174,10 @@ func TestFetcher_Fetch_CommitLookupFailure_ReturnsContentWithoutRevision(t *test
 		}
 	}
 
-	values, schema, rev, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/" + owner, Repository: repo, Path: valuesPath, Ref: ""}), token)
+	values, rev, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/" + owner, Repository: repo, Path: valuesPath, Ref: ""}), token)
 	_, ok := AsRevisionLookupError(err)
 	require.True(t, ok, "got %v", err)
 	require.Equal(t, []byte("foo: bar\n"), values, "받은 내용은 그대로 돌려줘야 한다")
-	require.Nil(t, schema)
 	require.Empty(t, rev, "blob SHA 로 대신하면 안 된다")
 	require.NotEqual(t, blobSHA, rev)
 }
@@ -219,7 +198,7 @@ func TestFetcher_Fetch_NoCommitForPath_ReturnsContentWithoutRevision(t *testing.
 
 	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}, RevisionFromCommit: true})
 
-	values, _, rev, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
+	values, rev, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
 	_, ok := AsRevisionLookupError(err)
 	require.True(t, ok, "got %v", err)
 	require.ErrorContains(t, err, "no commit found")
@@ -241,7 +220,7 @@ func TestFetcher_Fetch_404_OnValues(t *testing.T) {
 		return jsonResp(http.StatusOK, nil), nil
 	}
 
-	_, _, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/org", Repository: "repo", Path: "values.yaml", Ref: ""}), "t")
+	_, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/org", Repository: "repo", Path: "values.yaml", Ref: ""}), "t")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "fetch values.yaml failed")
 	require.Contains(t, err.Error(), "404 not found")
@@ -255,7 +234,6 @@ func TestFetcher_Fetch_DefaultRefUsed_WhenPerCallEmpty(t *testing.T) {
 	f := NewFetcher(Options{
 		BaseURL:            "https://api.github.com",
 		HTTPClient:         client,
-		SchemaFileName:     "validator.schema.json",
 		Ref:                "default-branch",
 		RevisionFromCommit: true,
 	})
@@ -273,9 +251,6 @@ func TestFetcher_Fetch_DefaultRefUsed_WhenPerCallEmpty(t *testing.T) {
 				SHA:      "blob-1",
 				Path:     contentsPath(r),
 			}), nil
-		case strings.Contains(r.URL.Path, "/contents/validator.schema.json"):
-			require.Equal(t, "default-branch", q.Get("ref"))
-			return jsonResp(http.StatusNotFound, nil), nil
 		case strings.Contains(r.URL.Path, "/commits"):
 			require.Equal(t, "default-branch", q.Get("sha"))
 			require.Equal(t, "values.yaml", q.Get("path"))
@@ -286,10 +261,9 @@ func TestFetcher_Fetch_DefaultRefUsed_WhenPerCallEmpty(t *testing.T) {
 		}
 	}
 
-	v, s, rev, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/x", Repository: "y", Path: "values.yaml", Ref: ""}), "tok")
+	v, rev, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/x", Repository: "y", Path: "values.yaml", Ref: ""}), "tok")
 	require.NoError(t, err)
 	require.Equal(t, []byte("a: 1\n"), v)
-	require.Nil(t, s)
 	require.Equal(t, "c1", rev)
 }
 
@@ -304,7 +278,6 @@ func TestFetcher_Fetch_PathEscaping(t *testing.T) {
 	client := &http.Client{Timeout: 5 * time.Second, Transport: stub}
 	f := NewFetcher(Options{
 		HTTPClient:         client,
-		SchemaFileName:     "validator.schema.json",
 		RevisionFromCommit: true,
 	})
 
@@ -323,17 +296,12 @@ func TestFetcher_Fetch_PathEscaping(t *testing.T) {
 			require.Contains(t, uq, "path="+fp)
 			return jsonResp(http.StatusOK, []commitResp{{SHA: "c1"}}), nil
 		}
-		// schema 404
-		if strings.Contains(r.URL.Path, "/contents/validator.schema.json") {
-			return jsonResp(http.StatusNotFound, nil), nil
-		}
 		return jsonResp(http.StatusNotFound, nil), nil
 	}
 
-	v, s, rev, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/octovault", Repository: "octovault", Path: "/" + fp, Ref: "main"}), "")
+	v, rev, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/octovault", Repository: "octovault", Path: "/" + fp, Ref: "main"}), "")
 	require.NoError(t, err)
 	require.Equal(t, []byte("ok\n"), v)
-	require.Nil(t, s)
 	require.Equal(t, "c1", rev)
 }
 
@@ -433,44 +401,7 @@ func TestFetcher_Fetch_TooLargeForbiddenIsNotAPermissionError(t *testing.T) {
 		return resp, nil
 	}
 
-	_, _, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "big.yaml", Ref: ""}), "tok")
+	_, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "big.yaml", Ref: ""}), "tok")
 	require.ErrorContains(t, err, "larger than 1MB")
 	require.NotContains(t, err.Error(), "lacks access")
-}
-
-// 스키마 파일이 없으면 무시하지만, 그 밖의 이유로 받지 못하면 조용히 검증을 끄지 않고 실패한다.
-func TestFetcher_Fetch_SchemaErrors(t *testing.T) {
-	ctx := context.Background()
-
-	for _, tc := range []struct {
-		name    string
-		schema  *http.Response
-		wantErr string
-	}{
-		{name: "missing schema is ignored", schema: jsonResp(http.StatusNotFound, nil)},
-		{name: "oversized schema fails", schema: jsonResp(http.StatusOK, contentResp{Encoding: "none", Size: 2 << 20}), wantErr: "fetch schema file"},
-		{name: "symlink schema fails", schema: jsonResp(http.StatusOK, contentResp{Type: "symlink"}), wantErr: "path is a symlink"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			stub := &stubRT{t: t}
-			stub.handler = func(r *http.Request) (*http.Response, error) {
-				if strings.HasSuffix(r.URL.Path, "/schema.json") {
-
-					return tc.schema, nil
-				}
-
-				return jsonResp(http.StatusOK, contentResp{Encoding: "base64", Content: b64WithNewline("a: b"), SHA: "sha", Path: contentsPath(r)}), nil
-			}
-
-			f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}, SchemaFileName: "schema.json"})
-			_, _, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "app/values.yaml", Ref: ""}), "tok")
-			if tc.wantErr == "" {
-
-				require.NoError(t, err)
-				return
-			}
-
-			require.ErrorContains(t, err, tc.wantErr)
-		})
-	}
 }

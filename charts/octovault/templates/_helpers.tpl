@@ -271,7 +271,6 @@ octovault.env renders the manager container's env as a YAML list, each name exac
 3. Kubernetes expands $(VAR) only from variables defined earlier in the list. The list is ordered so that every
    reference to a variable in the list comes after that variable (a stable topological sort: without references the
    order of steps 1-2 is kept). A reference cycle fails rendering. $$(VAR) is an escape and is not a reference.
-GIT_SCHEMA_FILE is rendered only when set (as before); the controller treats empty and unset the same.
 A missing controller.env key (helm upgrade --reuse-values from a release that predates it) renders the chart
 default for integer settings and "" for the others, as before.
 */}}
@@ -281,15 +280,13 @@ default for integer settings and "" for the others, as before.
 {{- $vars := list
   (dict "name" "MAX_WORKERS" "value" (include "octovault.intEnvFrom" (list $env "MAX_WORKERS" 1)))
 -}}
-{{- range list "GIT_CRED_TTL" "GIT_API_URL" "GIT_REF" "GIT_REVISION_FROM_COMMIT" "GIT_SCHEMA_FILE" "AWS_REGION" "AWS_SM_TTL" "AWS_PS_TTL" -}}
+{{- range list "GIT_CRED_TTL" "GIT_API_URL" "GIT_REF" "GIT_REVISION_FROM_COMMIT" "AWS_REGION" "AWS_SM_TTL" "AWS_PS_TTL" -}}
 {{- $value := include "octovault.envValue" (index $env .) -}}
 {{- if eq . "GIT_REVISION_FROM_COMMIT" -}}
 {{- /* 컨트롤러는 "true" 외에는 모두 꺼짐으로 읽으므로, 오타("yes")가 조용히 꺼지지 않게 엄격하게 읽는다. */ -}}
 {{- $value = ternary "true" "false" (eq (include "octovault.bool" (list (index $env .) "controller.env.GIT_REVISION_FROM_COMMIT")) "true") -}}
 {{- end -}}
-{{- if or $value (ne . "GIT_SCHEMA_FILE") -}}
 {{- $vars = append $vars (dict "name" . "value" $value) -}}
-{{- end -}}
 {{- end -}}
 {{- $vars = append $vars (dict "name" "AWS_CACHE_MAX_ENTRIES" "value" (include "octovault.intEnvFrom" (list $env "AWS_CACHE_MAX_ENTRIES" 1024))) -}}
 {{- /* NCP off: no NCP variable at all (the controller's default is off too). */ -}}

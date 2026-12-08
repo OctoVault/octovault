@@ -226,12 +226,6 @@
                 }
               ]
             },
-            "GIT_SCHEMA_FILE": {
-              "type": [
-                "string",
-                "number"
-              ]
-            },
             "AWS_REGION": {
               "type": [
                 "string",

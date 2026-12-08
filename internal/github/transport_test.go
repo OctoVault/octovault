@@ -49,7 +49,7 @@ func TestTokenGate_SharedBetweenFetcherAndChecker(t *testing.T) {
 	f := NewFetcher(Options{HTTPClient: hc, TokenGate: gate})
 	c := NewAccessChecker(AccessOptions{HTTPClient: hc, TokenGate: gate})
 
-	_, _, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "limited")
+	_, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "limited")
 	_, limited := AsRateLimitError(err)
 	require.True(t, limited)
 	require.Len(t, stub.requests, 1)

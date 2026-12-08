@@ -70,7 +70,7 @@ type countingFetcher struct {
 	calls int
 }
 
-func (f *countingFetcher) Fetch(ctx context.Context, src ghclient.ContentRef, token string) ([]byte, []byte, string, error) {
+func (f *countingFetcher) Fetch(ctx context.Context, src ghclient.ContentRef, token string) ([]byte, string, error) {
 
 	f.calls++
 

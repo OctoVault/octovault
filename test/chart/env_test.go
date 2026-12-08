@@ -36,7 +36,6 @@ func TestEnv_Defaults(t *testing.T) {
 	assert.Equal(t, "main", env["GIT_REF"].Value)
 	assert.Equal(t, "false", env["GIT_REVISION_FROM_COMMIT"].Value)
 	assert.Equal(t, "1024", env["AWS_CACHE_MAX_ENTRIES"].Value)
-	assert.NotContains(t, env, "GIT_SCHEMA_FILE", "rendered only when set")
 	for name := range env {
 
 		assert.NotRegexp(t, "^(NCP|NCLOUD)_", name, "NCP is off by default")
@@ -46,17 +45,17 @@ func TestEnv_Defaults(t *testing.T) {
 func TestEnv_ExtraEnvOverridesChartValue(t *testing.T) {
 
 	c := manager(t, deployment(t, map[string]any{"controller": map[string]any{
-		"env": map[string]any{"GIT_SCHEMA_FILE": "values.schema.json"},
+		"env": map[string]any{"GIT_API_URL": "https://ghe.example.com/api/v3"},
 		"extraEnv": []any{
 			map[string]any{"name": "GIT_REF", "value": "develop"},
-			map[string]any{"name": "GIT_SCHEMA_FILE", "value": "other.json"},
+			map[string]any{"name": "GIT_API_URL", "value": "https://other.example.com/api/v3"},
 			map[string]any{"name": "MAX_WORKERS", "value": 4},
 		},
 	}}))
 	env := envOf(t, c) // 중복이면 실패한다.
 
 	assert.Equal(t, "develop", env["GIT_REF"].Value)
-	assert.Equal(t, "other.json", env["GIT_SCHEMA_FILE"].Value)
+	assert.Equal(t, "https://other.example.com/api/v3", env["GIT_API_URL"].Value)
 	assert.Equal(t, "4", env["MAX_WORKERS"].Value)
 }
 

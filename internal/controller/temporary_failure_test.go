@@ -19,9 +19,9 @@ import (
 // failingFetcher err 로 실패한다.
 type failingFetcher struct{ err error }
 
-func (f failingFetcher) Fetch(context.Context, ghclient.ContentRef, string) ([]byte, []byte, string, error) {
+func (f failingFetcher) Fetch(context.Context, ghclient.ContentRef, string) ([]byte, string, error) {
 
-	return nil, nil, "", f.err
+	return nil, "", f.err
 }
 
 // 일시적 실패(5xx, 네트워크)는 대상이 낡았다는 뜻이 아니다. Ready=Unknown 으로 남기고 phase 와

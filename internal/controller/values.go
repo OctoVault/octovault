@@ -55,20 +55,6 @@ type valuesItem struct {
 	Stage string `yaml:"stage"`
 }
 
-func (r *OctoVaultReconciler) validate(valuesYAML, schemaJSON []byte) *syncFailure {
-	if r.Validator == nil {
-
-		return nil
-	}
-
-	if err := r.Validator.Validate(valuesYAML, schemaJSON); err != nil {
-
-		return &syncFailure{reason: octovaultv1alpha1.ReasonValidateFailed, msg: fmt.Sprintf("failed to validate values: %v", err)}
-	}
-
-	return nil
-}
-
 // parseValues values.yaml 을 풀고 검사한다. metadata.type 은 여기서 한 번 targetKind 로 바꾸므로, 그 뒤로는
 // 검사하지 않은 문자열로 종류를 찾는 곳이 없다.
 func parseValues(valuesYAML []byte) (valuesDoc, targetKind, *syncFailure) {

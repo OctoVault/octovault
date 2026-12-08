@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"path"
 	"strings"
 	"time"
 
@@ -26,7 +25,6 @@ const maxErrorBodyBytes = 4 << 10
 // 요청 종류. 메트릭 라벨이자, 응답을 어떻게 해석할지 정하는 데 쓴다.
 const (
 	kindContents = "contents"
-	kindSchema   = "schema"
 	kindCommits  = "commits"
 )
 
@@ -36,11 +34,6 @@ var errNotFound = errors.New("404 not found")
 type Options struct {
 	BaseURL    string       // e.g. "https://api.github.com"
 	HTTPClient *http.Client // nil = default client
-
-	// SchemaFileName 비우면 스키마를 아예 조회하지 않는다.
-	// Validator 가 설정되지 않은 배포에서는 반드시 비워야 한다. 그렇지 않으면
-	// 쓰이지도 않는 파일 때문에 폴링마다 요청 1개를 낭비한다.
-	SchemaFileName string
 
 	Ref       string // default ref (fallback when per-call ref is empty)
 	UserAgent string // default: "octovault-operator"
@@ -65,7 +58,6 @@ type Options struct {
 type Fetcher struct {
 	baseURL            string
 	httpClient         *http.Client
-	schemaFileName     string
 	ref                string
 	revisionFromCommit bool
 	conditional        bool
@@ -112,7 +104,6 @@ func NewFetcher(opts Options) *Fetcher {
 	return &Fetcher{
 		baseURL:            base,
 		httpClient:         newAPIClient(hc, base, ua, gate),
-		schemaFileName:     strings.TrimSpace(opts.SchemaFileName),
 		ref:                strings.TrimSpace(opts.Ref),
 		revisionFromCommit: opts.RevisionFromCommit,
 		conditional:        !opts.DisableConditionalRequests,
@@ -122,16 +113,16 @@ func NewFetcher(opts Options) *Fetcher {
 
 // 컨트롤러 인터페이스 준수
 var _ interface {
-	Fetch(context.Context, ContentRef, string) ([]byte, []byte, string, error)
+	Fetch(context.Context, ContentRef, string) ([]byte, string, error)
 } = (*Fetcher)(nil)
 
-// Fetch values.yaml 과 (설정했다면) 같은 디렉터리의 스키마 파일, revision 을 받는다.
+// Fetch values.yaml 과 그 revision 을 받는다.
 //
 // src 는 ParseContentRef 로 검증한 값이어야 한다. 영값이면 요청을 보내지 않는다.
-func (f *Fetcher) Fetch(ctx context.Context, src ContentRef, token string) ([]byte, []byte, string, error) {
+func (f *Fetcher) Fetch(ctx context.Context, src ContentRef, token string) ([]byte, string, error) {
 	if !src.valid() {
 
-		return nil, nil, "", fmt.Errorf("%w: ContentRef must come from ParseContentRef", ErrInvalidReference)
+		return nil, "", fmt.Errorf("%w: ContentRef must come from ParseContentRef", ErrInvalidReference)
 	}
 
 	// per-call ref > default ref
@@ -145,32 +136,10 @@ func (f *Fetcher) Fetch(ctx context.Context, src ContentRef, token string) ([]by
 	values, blobSHA, err := f.fetchContentBase64(ctx, f.contentRequest(src, src.path, refParam, token, kindContents))
 	if err != nil {
 
-		return nil, nil, "", fmt.Errorf("fetch values.yaml failed: %w", err)
+		return nil, "", fmt.Errorf("fetch values.yaml failed: %w", err)
 	}
 
-	// 2) schema (optional) — SchemaFileName 이 비어있으면 요청을 보내지 않는다.
-	var schema []byte
-	if f.schemaFileName != "" {
-
-		// path.Join 은 ".." 를 조용히 풀어 다른 디렉터리를 가리키게 하므로, 이어 붙인 뒤 같은 규칙으로 검증한다.
-		schemaPath, pErr := ParseFilePath(dirOf(src.path) + "/" + f.schemaFileName)
-		if pErr != nil {
-
-			return nil, nil, "", fmt.Errorf("schema file %q: %w", f.schemaFileName, pErr)
-		}
-
-		// 스키마 파일이 없으면(404) 검증 없이 진행한다. 그 밖의 오류(1MB 초과, symlink, 권한, rate limit)를
-		// 무시하면 검증이 아무 표시 없이 꺼지므로 동기화를 실패시킨다.
-		s, _, sErr := f.fetchContentBase64(ctx, f.contentRequest(src, schemaPath, refParam, token, kindSchema))
-		switch {
-		case sErr == nil:
-			schema = s
-		case !errors.Is(sErr, errNotFound):
-			return nil, nil, "", fmt.Errorf("fetch schema file %s failed: %w", schemaPath, sErr)
-		}
-	}
-
-	// 3) revision — 기본은 blob SHA. RevisionFromCommit 일 때만 커밋을 추가 조회한다.
+	// 2) revision — 기본은 blob SHA. RevisionFromCommit 일 때만 커밋을 추가 조회한다.
 	//
 	// 커밋 조회가 실패해도 blob SHA 로 대신하지 않는다. revision 은 대상의 라벨이 되므로, 조회가 한 번
 	// 실패할 때마다 commit SHA 와 blob SHA 를 오가며 내용이 같아도 대상을 갱신하고 롤아웃을 일으킨다.
@@ -189,13 +158,13 @@ func (f *Fetcher) Fetch(ctx context.Context, src ContentRef, token string) ([]by
 		})
 		if cErr != nil {
 
-			return values, schema, "", &RevisionLookupError{Err: cErr}
+			return values, "", &RevisionLookupError{Err: cErr}
 		}
 
 		rev = sha
 	}
 
-	return values, schema, rev, nil
+	return values, rev, nil
 }
 
 // RevisionLookupError 내용은 받았지만 커밋 revision 을 알아내지 못했다(RevisionFromCommit).
@@ -405,7 +374,7 @@ func (f *Fetcher) doJSON(ctx context.Context, cr contentRequest) ([]byte, error)
 
 	// 1MB 초과는 파일 내용을 받는 요청에서만 생긴다. 공통 분류기에 두면 접근 프로브나 /commits 의 403 까지
 	// 파일 크기 문제로 보고한다.
-	if resp.StatusCode == http.StatusForbidden && (cr.kind == kindContents || cr.kind == kindSchema) && isTooLarge(resp) {
+	if resp.StatusCode == http.StatusForbidden && cr.kind == kindContents && isTooLarge(resp) {
 
 		return nil, errTooLarge
 	}
@@ -422,17 +391,6 @@ func (f *Fetcher) doJSON(ctx context.Context, cr contentRequest) ([]byte, error)
 func (f *Fetcher) apiURL(p string) string {
 
 	return strings.TrimRight(f.baseURL, "/") + p
-}
-
-func dirOf(fp string) string {
-
-	dir := path.Dir("/" + fp)
-	if dir == "/" || dir == "." {
-
-		return ""
-	}
-
-	return strings.TrimPrefix(dir, "/")
 }
 
 func escapePath(pth string) string {

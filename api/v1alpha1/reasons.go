@@ -57,8 +57,6 @@ const (
 	ReasonRepositoryOwnerMismatch = "RepositoryOwnerMismatch"
 	// ReasonFetchFailed values.yaml 을 받지 못했다.
 	ReasonFetchFailed = "FetchFailed"
-	// ReasonValidateFailed values.yaml 이 스키마 검증에 실패했다.
-	ReasonValidateFailed = "ValidateFailed"
 	// ReasonParseFailed values.yaml 을 YAML 로 읽을 수 없다.
 	ReasonParseFailed = "ParseFailed"
 	// ReasonInvalidType metadata.type 이 ConfigMap 이나 Secret 이 아니다.

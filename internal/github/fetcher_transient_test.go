@@ -27,8 +27,8 @@ func TestFetcher_TransportFailure_HasStableMessage(t *testing.T) {
 	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}})
 	src := mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml"})
 
-	_, _, _, first := f.Fetch(context.Background(), src, "tok")
-	_, _, _, second := f.Fetch(context.Background(), src, "tok")
+	_, _, first := f.Fetch(context.Background(), src, "tok")
+	_, _, second := f.Fetch(context.Background(), src, "tok")
 
 	require.Error(t, first)
 	require.Equal(t, first.Error(), second.Error())

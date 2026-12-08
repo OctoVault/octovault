@@ -285,20 +285,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	// 스키마 검증기가 없으므로 스키마 조회는 기본 비활성이다.
-	// 받아와도 쓰이지 않으므로 폴링마다 요청 1개를 낭비하고, 파일이 없는 레포에서는
-	// 매 폴링마다 404 를 유발한다(404 도 rate limit 에 카운트된다).
-	// 검증기를 붙인 뒤에는 GIT_SCHEMA_FILE 로 파일명을 지정해 다시 켤 수 있다.
-	var validator controller.Validator // TODO: 스키마 검증기 주입 지점
-
-	schemaFileName := strings.TrimSpace(os.Getenv("GIT_SCHEMA_FILE"))
-	if schemaFileName != "" && validator == nil {
-
-		// 쓰지 않을 스키마 때문에 요청을 보내거나, 그 조회가 실패했다고 동기화를 실패시키지 않는다.
-		setupLog.Info("GIT_SCHEMA_FILE is ignored: no schema validator is configured", "file", schemaFileName)
-		schemaFileName = ""
-	}
-
 	// GIT_REVISION_FROM_COMMIT=true 로 두면 revision 을 커밋 SHA 로 기록하되
 	// 폴링마다 /commits 요청이 1개 추가된다. 기본은 contents 응답의 blob SHA 를 쓴다.
 	revisionFromCommit := strings.EqualFold(strings.TrimSpace(os.Getenv("GIT_REVISION_FROM_COMMIT")), "true")
@@ -306,7 +292,6 @@ func main() {
 	gitFetcher := github.NewFetcher(github.Options{
 		BaseURL:            gitBase,
 		HTTPClient:         nil, // 기본 타임아웃 15s
-		SchemaFileName:     schemaFileName,
 		Ref:                gitRef,
 		UserAgent:          gitUA,
 		RevisionFromCommit: revisionFromCommit,
@@ -314,7 +299,6 @@ func main() {
 	})
 
 	setupLog.Info("github fetcher configured",
-		"schemaFetch", schemaFileName != "",
 		"revisionFromCommit", revisionFromCommit,
 		"credentialCheckTTL", credTTL)
 
@@ -379,7 +363,6 @@ func main() {
 		AwsPS:     awsPSProv,
 		NcpSM:     ncpSMProv,
 
-		Validator:  validator,
 		DefaultRef: gitRef,
 
 		RequireAllowedNamespaces:       requireNamespaces,

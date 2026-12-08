@@ -30,12 +30,12 @@ type staticFetcher struct {
 	rev   string
 }
 
-func (f *staticFetcher) Fetch(ctx context.Context, src ghclient.ContentRef, token string) ([]byte, []byte, string, error) {
+func (f *staticFetcher) Fetch(ctx context.Context, src ghclient.ContentRef, token string) ([]byte, string, error) {
 	if b, ok := f.files[src.Path()]; ok {
-		return b, nil, f.rev, nil
+		return b, f.rev, nil
 	}
 	// not found → 컨트롤러에서 rev==""면 sha256 폴백 사용
-	return nil, nil, "", nil
+	return nil, "", nil
 }
 
 // --- 샘플 values.yaml ---------------------------------------------------------

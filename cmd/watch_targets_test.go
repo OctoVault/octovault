@@ -30,13 +30,13 @@ type mapFetcher struct {
 	calls atomic.Int32
 }
 
-func (m *mapFetcher) Fetch(ctx context.Context, src ghclient.ContentRef, token string) ([]byte, []byte, string, error) {
+func (m *mapFetcher) Fetch(ctx context.Context, src ghclient.ContentRef, token string) ([]byte, string, error) {
 
 	m.calls.Add(1)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	return m.files[src.Path()], nil, "rev1", nil
+	return m.files[src.Path()], "rev1", nil
 }
 
 func (m *mapFetcher) set(path string, b []byte) {

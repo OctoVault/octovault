@@ -50,8 +50,8 @@ type GitFetcher interface {
 	// Fetch fetches values.yaml from the given GitHub repository.
 	// src 는 ghclient.ParseContentRef 로 검증한 저장소, 경로, ref 다.
 	//
-	// err 가 github.RevisionLookupError 면 내용(valuesYAML, schemaJSON)은 유효하고 revision 만 알아내지 못한 것이다.
-	Fetch(ctx context.Context, src ghclient.ContentRef, token string) (valuesYAML []byte, schemaJSON []byte, revision string, err error)
+	// err 가 github.RevisionLookupError 면 내용(valuesYAML)은 유효하고 revision 만 알아내지 못한 것이다.
+	Fetch(ctx context.Context, src ghclient.ContentRef, token string) (valuesYAML []byte, revision string, err error)
 }
 
 // RevisionUnresolved 커밋 revision 을 알아내지 못한 채 바뀐 내용을 적용했을 때 대상 라벨과 status 에 기록하는 값.
@@ -63,10 +63,6 @@ const RevisionUnresolved = "unresolved"
 type gitRevision struct {
 	value     string
 	lookupErr error
-}
-
-type Validator interface {
-	Validate(valuesYAML []byte, schemaJSON []byte) error
 }
 
 // 외부 소스 provider 는 값을 가져오기만 한다. jsonKey 추출은 파이프라인(resolveExternalItem)이 jsonkey.Extract 로
@@ -85,10 +81,9 @@ type AwsParamProvider interface {
 
 type OctoVaultReconciler struct {
 	client.Client
-	Scheme    *runtime.Scheme
-	Recorder  events.EventRecorder
-	Git       GitFetcher
-	Validator Validator
+	Scheme   *runtime.Scheme
+	Recorder events.EventRecorder
+	Git      GitFetcher
 
 	Workers int
 
@@ -261,7 +256,7 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 	ctx = withExternalSecretPolicy(ctx, newExternalSecretPolicy(access.orepo, ov.Namespace, r.RequireExternalSecretAllowlist))
 
 	// 2) Fetch values.yaml
-	valuesYAML, schemaJSON, rev, err := r.tryFetch(ctx, access)
+	valuesYAML, rev, err := r.tryFetch(ctx, access)
 	if err != nil {
 
 		return ctrl.Result{}, err
@@ -270,11 +265,6 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 	// revision 은 라벨 값으로도 쓰이므로 라벨에 허용되지 않는 ':' 를 쓰지 않는다.
 	if rev.value == "" && rev.lookupErr == nil {
 		rev.value = "sha256-" + shortSHA(valuesYAML)
-	}
-
-	if f := r.validate(valuesYAML, schemaJSON); f != nil {
-
-		return ctrl.Result{}, reconcile.TerminalError(f)
 	}
 
 	// 3) parse values.yaml
@@ -405,9 +395,9 @@ func contentRefFailure(orepo *octovaultv1alpha1.OctoRepository, err error) error
 
 // tryFetch values.yaml 을 받는다. 실패는 poll 주기에(rate limit 이면 GitHub 이 알려준 리셋 시각에) 다시 본다.
 // 에러를 돌려 백오프로 재시도하면 실패할 때마다 GitHub 을 다시 부른다.
-func (r *OctoVaultReconciler) tryFetch(ctx context.Context, access repoAccess) ([]byte, []byte, gitRevision, error) {
+func (r *OctoVaultReconciler) tryFetch(ctx context.Context, access repoAccess) ([]byte, gitRevision, error) {
 
-	valuesYAML, schemaJSON, rev, err := r.fetch(ctx, access.content, access.token)
+	valuesYAML, rev, err := r.fetch(ctx, access.content, access.token)
 
 	// 내용은 받았고 커밋 revision 만 알아내지 못했다. 동기화는 그대로 진행한다. 커밋 조회가 rate limit 에
 	// 걸렸어도 마찬가지다. 다음 조회는 Fetcher 가 리셋 시각까지 막고, 그때 아래의 RateLimited 로 물러난다.
@@ -416,7 +406,7 @@ func (r *OctoVaultReconciler) tryFetch(ctx context.Context, access repoAccess) (
 		logf.FromContext(ctx).Info("commit revision lookup failed; syncing the fetched values without a resolved revision",
 			"repository", access.content.Repo(), "path", access.content.Path(), "error", lookupErr.Error())
 
-		return valuesYAML, schemaJSON, gitRevision{lookupErr: lookupErr}, nil
+		return valuesYAML, gitRevision{lookupErr: lookupErr}, nil
 	}
 
 	if err != nil {
@@ -425,11 +415,11 @@ func (r *OctoVaultReconciler) tryFetch(ctx context.Context, access repoAccess) (
 		// poll 주기로 계속 찔러보면 secondary rate limit 까지 유발한다.
 		if retryAfter, limited := ghclient.RetryAfterFor(err); limited {
 
-			return nil, nil, gitRevision{}, reconcile.TerminalError(&syncFailure{reason: octovaultv1alpha1.ReasonRateLimited, msg: fmt.Sprintf("github rate limit: %v", err), retryAfter: retryAfter, temporary: true})
+			return nil, gitRevision{}, reconcile.TerminalError(&syncFailure{reason: octovaultv1alpha1.ReasonRateLimited, msg: fmt.Sprintf("github rate limit: %v", err), retryAfter: retryAfter, temporary: true})
 		}
 
 		// 네트워크 오류, 타임아웃, 5xx 는 Ready=Unknown 으로 남긴다. 어느 쪽이든 poll 주기에 다시 본다.
-		return nil, nil, gitRevision{}, reconcile.TerminalError(&syncFailure{
+		return nil, gitRevision{}, reconcile.TerminalError(&syncFailure{
 			reason:    octovaultv1alpha1.ReasonFetchFailed,
 			msg:       fmt.Sprintf("failed to fetch values: %v", err),
 			err:       err,
@@ -437,7 +427,7 @@ func (r *OctoVaultReconciler) tryFetch(ctx context.Context, access repoAccess) (
 		})
 	}
 
-	return valuesYAML, schemaJSON, gitRevision{value: rev}, nil
+	return valuesYAML, gitRevision{value: rev}, nil
 }
 
 // revisionFor 대상 라벨과 status 에 기록할 revision.
@@ -479,10 +469,10 @@ func (r *OctoVaultReconciler) effectiveRef(ov *octovaultv1alpha1.OctoVault) stri
 	return strings.TrimSpace(r.DefaultRef)
 }
 
-func (r *OctoVaultReconciler) fetch(ctx context.Context, src ghclient.ContentRef, token string) ([]byte, []byte, string, error) {
+func (r *OctoVaultReconciler) fetch(ctx context.Context, src ghclient.ContentRef, token string) ([]byte, string, error) {
 	if r.Git == nil {
 
-		return nil, nil, "", fmt.Errorf("git fetcher not configured")
+		return nil, "", fmt.Errorf("git fetcher not configured")
 	}
 
 	return r.Git.Fetch(ctx, src, token)
