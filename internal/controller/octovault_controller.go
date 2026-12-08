@@ -111,6 +111,11 @@ type OctoVaultReconciler struct {
 
 	// DefaultRef spec.gitRef 가 비었을 때 Git 이 쓰는 ref(GIT_REF). status.observedRef 표시에만 쓴다.
 	DefaultRef string
+
+	// RequireAllowedNamespaces true 면 spec.allowedNamespaces 가 빈 OctoRepository 는 어떤 네임스페이스도
+	// 쓸 수 없다(fail-closed). 모든 네임스페이스를 허용하려면 "*" 를 넣어야 한다. false(기본)면 빈 목록은
+	// 모든 네임스페이스를 허용한다(--require-allowed-namespaces, REQUIRE_ALLOWED_NAMESPACES).
+	RequireAllowedNamespaces bool
 }
 
 // +kubebuilder:rbac:groups=octovault.it,resources=octovaults,verbs=get;list;watch;create;update;patch;delete
@@ -310,9 +315,9 @@ func (r *OctoVaultReconciler) loadRepoAndToken(ctx context.Context, ov *octovaul
 
 	// 자격증명 Secret 을 읽기 전에 막아야 한다. 허용되지 않은 네임스페이스가
 	// 다른 팀의 토큰으로 private repo 를 읽는 경로가 된다.
-	if !namespaceAllowed(&orepo, ov.Namespace) {
+	if !namespaceAllowed(orepo.Spec.AllowedNamespaces, ov.Namespace, r.RequireAllowedNamespaces) {
 
-		return nil, "", permanentFailure("NamespaceNotAllowed", fmt.Sprintf("OctoRepository %q does not allow namespace %q", orepo.Name, ov.Namespace))
+		return nil, "", permanentFailure(ReasonNamespaceNotAllowed, namespaceNotAllowedMessage(&orepo, ov.Namespace))
 	}
 
 	// "owner/repo" 의 owner 가 OctoRepository 의 조직과 다르면 조용히 다른 조직에서 받아오게 된다.
@@ -399,14 +404,27 @@ func (r *OctoVaultReconciler) fetch(ctx context.Context, org, repo, path, ref, t
 	return r.Git.Fetch(ctx, org, repo, path, ref, token)
 }
 
-// namespaceAllowed AllowedNamespaces 가 비어 있으면 모든 네임스페이스를 허용한다.
-func namespaceAllowed(orepo *octovaultv1alpha1.OctoRepository, ns string) bool {
-	if len(orepo.Spec.AllowedNamespaces) == 0 {
+// namespaceAllowed allowed 에 ns 나 "*"(AllNamespaces)가 있으면 허용한다. 목록이 비어 있으면
+// requireList 가 false 일 때만(기본) 모든 네임스페이스를 허용한다.
+func namespaceAllowed(allowed []string, ns string, requireList bool) bool {
+	if len(allowed) == 0 {
 
-		return true
+		return !requireList
 	}
 
-	return slices.Contains(orepo.Spec.AllowedNamespaces, ns)
+	return slices.Contains(allowed, octovaultv1alpha1.AllNamespaces) || slices.Contains(allowed, ns)
+}
+
+// namespaceNotAllowedMessage NamespaceNotAllowed 메시지. 목록이 비어서 거부됐다면(strict 모드) 무엇을
+// 고쳐야 하는지 알려 준다. 빈 목록이 "모두 허용"이던 기본 동작과 헷갈리지 않게 한다.
+func namespaceNotAllowedMessage(orepo *octovaultv1alpha1.OctoRepository, ns string) string {
+	if len(orepo.Spec.AllowedNamespaces) == 0 {
+
+		return fmt.Sprintf("OctoRepository %q has no allowedNamespaces and the controller requires them "+
+			"(--require-allowed-namespaces): add %q, or %q to allow every namespace", orepo.Name, ns, octovaultv1alpha1.AllNamespaces)
+	}
+
+	return fmt.Sprintf("OctoRepository %q does not allow namespace %q", orepo.Name, ns)
 }
 
 // repositoryOwner "owner/repo" 에서 owner 를 꺼낸다. owner 가 없으면 false.

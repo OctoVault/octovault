@@ -110,11 +110,11 @@ spec:
   credentialsRef:
     namespace: octovault-system
     name: my-org-credentials
-  allowedNamespaces:                 # optional; empty = any namespace
+  allowedNamespaces:                 # optional; empty = any namespace (unless --require-allowed-namespaces)
     - team-a
     - team-b
 ```
-`allowedNamespaces` limits which namespaces' `OctoVault`s may use this `OctoRepository`. Leaving it empty (or unset) allows every namespace. Entries are exact namespace names: no wildcards, prefixes or label selectors. The token can read every repository it has access to, so set this in multi-tenant clusters. An `OctoVault` in an unlisted namespace fails with reason `NamespaceNotAllowed`. Because an older
+`allowedNamespaces` limits which namespaces' `OctoVault`s may use this `OctoRepository`. Leaving it empty (or unset) allows every namespace, unless the controller runs with `--require-allowed-namespaces` (see [Permissions & security](#permissions--security)): then an empty list allows no namespace. Entries are exact namespace names, plus `"*"`, which allows every namespace in either mode; there are no other wildcards, prefixes or label selectors. Once the CRDs from this release are applied, the API server rejects any entry that is not a namespace name or `"*"`, such as `team-*`. With an older CRD (for example after a `helm upgrade`, which does not update `crds/`) such an entry is accepted and treated as a literal namespace name that matches nothing, so the namespaces it was meant to cover fail with `NamespaceNotAllowed`. The token can read every repository it has access to, so set this in multi-tenant clusters. An `OctoVault` in an unlisted namespace fails with reason `NamespaceNotAllowed`. Because an older
 `OctoRepository` CRD would silently drop the field (and so allow every namespace), the controller checks the
 installed CRD at startup and refuses to start until it is updated (`kubectl apply -f charts/octovault/crds/`).
 It re-checks every minute while running and exits if an older CRD has been applied since, so the restart is refused
@@ -390,6 +390,14 @@ Breaking changes to check before upgrading:
   kubectl apply -f charts/octovault/crds/
   ```
 
+  The new CRD only accepts namespace names and `"*"` in `allowedNamespaces`. Fix entries that are neither
+  (for example `team-*`, which never matched anything) before applying it: on clusters without CRD validation
+  ratcheting (Kubernetes before 1.30, or with the `CRDValidationRatcheting` feature gate off) every update of
+  such an `OctoRepository` is rejected, even one that only changes a label, until the entry is fixed.
+- **`"*"` in `allowedNamespaces` needs this release.** Earlier releases read `"*"` as a literal namespace
+  name. Before rolling back, replace `"*"` with the namespace names, or every `OctoVault` using that
+  `OctoRepository` fails with `NamespaceNotAllowed` on the older controller.
+
 - **Targets no longer carry an `ownerReference`.** Earlier versions made each target a dependent of its
   `OctoVault`. On the first reconcile after the upgrade, before anything is fetched and even if the sync
   then fails, every target the `OctoVault` created (found through its owner labels, including ones left
@@ -459,6 +467,7 @@ kubectl apply -f config/crd/bases/      # CRDs
 | `NCLOUD_ACCESS_KEY_ID` / `NCLOUD_SECRET_KEY` | NCP static keys from environment variables. | *(none)* |
 | `NCLOUD_ACCESS_KEY_ID_FILE` / `NCLOUD_SECRET_KEY_FILE` | NCP static keys from files (a mounted `Secret`); re-read when the files change. Setting both these and the variables above is an error. | *(none)* |
 | `NCP_USE_SERVER_ROLE`    | Use the VPC server's Server Role when no other NCP credential source is set. | `false` |
+| `REQUIRE_ALLOWED_NAMESPACES` | Same as the `--require-allowed-namespaces` flag: an `OctoRepository` with an empty `allowedNamespaces` may not be used from any namespace. Either the flag or this variable turns it on; neither can turn off what the other turned on. A value that is not a boolean stops the controller at startup. | `false` |
 
 With the chart, these come from `controller.env` (and `controller.ncp`). `controller.extraEnv` entries
 (`name` with `value` or `valueFrom`) are added after them in their order; an entry with a name that is already
@@ -583,6 +592,7 @@ reset instead of continuing to poll. Status moves to `Failed` with reason `RateL
 
 ## Permissions & security
 
+- **Namespace access to `OctoRepository` credentials.** By default an `OctoRepository` with no `allowedNamespaces` can be used by an `OctoVault` in any namespace, so anyone who can create an `OctoVault` can read every repository its token can. To fail closed instead, run the controller with `--require-allowed-namespaces` (or `REQUIRE_ALLOWED_NAMESPACES=true`): an empty list then allows no namespace, and each `OctoRepository` must list its namespaces, or `"*"` to allow all of them on purpose. Existing `OctoRepository`s with an empty list stop syncing (reason `NamespaceNotAllowed`, with a message naming the flag) until a list is added, so add the lists before turning it on. Turning it on only stops future syncs: targets that earlier syncs created in namespaces that are now not allowed are not deleted and stay readable there. Delete them by hand if access must be revoked. With the Helm chart, pass the flag through `controller.extraArgs`.
 - **GitHub PAT** in a K8s `Secret`.
     - Scopes:
         - public repos only → PAT optional,
