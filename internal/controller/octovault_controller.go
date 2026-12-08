@@ -131,8 +131,6 @@ type OctoVaultReconciler struct {
 
 func (r *OctoVaultReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.Result, retErr error) {
 
-	logger := logf.FromContext(ctx)
-
 	var ov octovaultv1alpha1.OctoVault
 	if err := r.Get(ctx, req.NamespacedName, &ov); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -144,46 +142,14 @@ func (r *OctoVaultReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
-	// 삭제 중이면 대상 리소스에서 이 OctoVault 의 소유 표시(owner-uid, 이전 버전의 ownerReference)를 지워
-	// 대상을 남긴 뒤 파이널라이저를 지운다.
 	if !ov.DeletionTimestamp.IsZero() {
-		if controllerutil.ContainsFinalizer(&ov, FinalizerOV) {
 
-			// 실패한 채로 파이널라이저를 지우면 소유 표시가 남는다. 이전 버전의 ownerReference 가 남은
-			// 대상은 GC 로 삭제될 수 있다.
-			if err := r.orphanTargets(ctx, &ov); err != nil {
-
-				logger.Error(err, "failed to orphan targets; keeping finalizer")
-				// 삭제가 끝나지 않는 이유를 kubectl describe 로 볼 수 있게 남긴다(같은 이벤트는 모아서 센다).
-				r.Recorder.Eventf(&ov, nil, corev1.EventTypeWarning, "ReleaseTargetsFailed", ActionDelete,
-					"deletion is waiting: could not release targets: %v", err)
-				return ctrl.Result{}, err
-			}
-
-			controllerutil.RemoveFinalizer(&ov, FinalizerOV)
-
-			if err := r.Update(ctx, &ov); err != nil {
-
-				logger.Error(err, "failed to remove finalizer")
-				return ctrl.Result{}, err
-			}
-		}
-
-		// 남겨 둔 기록을 지워, 지워진 OctoVault 의 항목이 메모리에 쌓이지 않게 한다.
-		r.states.forget(req.NamespacedName)
-
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, r.finalize(ctx, &ov)
 	}
 
-	// 파이널라이저 보장
-	if !controllerutil.ContainsFinalizer(&ov, FinalizerOV) {
+	if err := r.ensureFinalizer(ctx, &ov); err != nil {
 
-		controllerutil.AddFinalizer(&ov, FinalizerOV)
-		if err := r.Update(ctx, &ov); err != nil {
-
-			logger.Error(err, "failed to add finalizer")
-			return ctrl.Result{}, err
-		}
+		return ctrl.Result{}, err
 	}
 
 	// status 는 reconcile 동안 메모리에서만 고치고, 끝날 때 바뀐 것이 있으면 한 번 쓴다(writeStatus).
@@ -223,6 +189,51 @@ func (r *OctoVaultReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	return settle(ctx, res, err, poll, func(f *syncFailure) {
 		ov.Status = fail(ov.Status, ov.Generation, f)
 	})
+}
+
+// finalize 삭제 중인 OctoVault 의 대상 리소스에서 소유 표시(owner-uid, 이전 버전의 ownerReference)를 지워 대상을
+// 남긴 뒤 파이널라이저를 지운다.
+func (r *OctoVaultReconciler) finalize(ctx context.Context, ov *octovaultv1alpha1.OctoVault) error {
+	if controllerutil.ContainsFinalizer(ov, FinalizerOV) {
+
+		// 실패한 채로 파이널라이저를 지우면 소유 표시가 남는다. 이전 버전의 ownerReference 가 남은
+		// 대상은 GC 로 삭제될 수 있다.
+		if err := r.orphanTargets(ctx, ov); err != nil {
+
+			// 삭제가 끝나지 않는 이유를 kubectl describe 로 볼 수 있게 남긴다(같은 이벤트는 모아서 센다).
+			r.Recorder.Eventf(ov, nil, corev1.EventTypeWarning, "ReleaseTargetsFailed", ActionDelete,
+				"deletion is waiting: could not release targets: %v", err)
+
+			return fmt.Errorf("release targets (keeping the finalizer): %w", err)
+		}
+
+		controllerutil.RemoveFinalizer(ov, FinalizerOV)
+		if err := r.Update(ctx, ov); err != nil {
+
+			return fmt.Errorf("remove finalizer: %w", err)
+		}
+	}
+
+	// 남겨 둔 기록을 지워, 지워진 OctoVault 의 항목이 메모리에 쌓이지 않게 한다.
+	r.states.forget(client.ObjectKeyFromObject(ov))
+
+	return nil
+}
+
+// ensureFinalizer 삭제될 때 대상을 놓아줄 수 있도록 파이널라이저를 붙인다.
+func (r *OctoVaultReconciler) ensureFinalizer(ctx context.Context, ov *octovaultv1alpha1.OctoVault) error {
+	if controllerutil.ContainsFinalizer(ov, FinalizerOV) {
+
+		return nil
+	}
+
+	controllerutil.AddFinalizer(ov, FinalizerOV)
+	if err := r.Update(ctx, ov); err != nil {
+
+		return fmt.Errorf("add finalizer: %w", err)
+	}
+
+	return nil
 }
 
 // sync values.yaml 을 받아 대상에 적용하고 ov.Status 를 고친다(기록은 Reconcile 이 한다).
