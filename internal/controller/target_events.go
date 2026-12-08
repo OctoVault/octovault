@@ -1,7 +1,8 @@
 package controller
 
 import (
-	corev1 "k8s.io/api/core/v1"
+	"encoding/json"
+
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -50,16 +51,45 @@ func targetChanged(oldObj, newObj client.Object) bool {
 		return true
 	}
 
-	// Secret 은 메타데이터만 watch 하므로 데이터 변경은 여기서 보이지 않는다(poll 주기에 맞춘다).
-	oldCM, okOld := oldObj.(*corev1.ConfigMap)
-	newCM, okNew := newObj.(*corev1.ConfigMap)
-	if okOld && okNew {
+	// watch 는 메타데이터만 받으므로 값(data, binaryData)은 보이지 않는다. 값을 바꾼 쓰기는 managedFields 에 쓴 주체의
+	// 항목으로 남으므로, 컨트롤러가 아닌 주체가 값 필드에 쓴 기록이 바뀌었는지로 손으로 고친 값을 알아챈다. 다른 주체가
+	// 메타데이터만 고친 쓰기는 값 필드를 갖지 않아 여기에 걸리지 않는다.
+	return !equality.Semantic.DeepEqual(foreignValueWrites(oldObj), foreignValueWrites(newObj))
+}
 
-		// applyConfigMap 과 같은 기준(equality.Semantic: nil 과 빈 맵을 같게 본다)으로 비교한다.
-		return !equality.Semantic.DeepEqual(oldCM.Data, newCM.Data) || !equality.Semantic.DeepEqual(oldCM.BinaryData, newCM.BinaryData)
+// valueFields 대상의 값이 담기는 최상위 필드(managedFields 표기). Secret 의 stringData 는 저장되지 않고 data 로 남는다.
+var valueFields = []string{"f:data", "f:binaryData"}
+
+// foreignValueWrites 컨트롤러가 아닌 field manager 가 값 필드에 쓴 managedFields 항목.
+func foreignValueWrites(obj client.Object) []metav1.ManagedFieldsEntry {
+
+	var out []metav1.ManagedFieldsEntry
+	for _, e := range obj.GetManagedFields() {
+		if ownUpdateManager(e.Manager) || e.FieldsV1 == nil {
+
+			continue
+		}
+
+		var top map[string]json.RawMessage
+		if err := json.Unmarshal(e.FieldsV1.GetRawBytes(), &top); err != nil {
+
+			// 읽을 수 없는 항목은 값을 바꿨을 수 있는 것으로 본다(놓치는 것보다 한 번 더 reconcile 하는 편이 낫다).
+			out = append(out, e)
+
+			continue
+		}
+
+		for _, f := range valueFields {
+			if _, ok := top[f]; ok {
+
+				out = append(out, e)
+
+				break
+			}
+		}
 	}
 
-	return false
+	return out
 }
 
 func controllerUID(obj client.Object) string {
