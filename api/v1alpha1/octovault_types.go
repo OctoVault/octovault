@@ -74,9 +74,9 @@ type OctoVaultSpec struct {
 	// +kubebuilder:validation:Required
 	OctoRepositoryRef LocalObjectRef `json:"octoRepositoryRef"`
 
-	// 저장소 이름: "repo" 또는 "owner/repo". owner 는 "." 로 시작할 수 없고, 저장소 이름은 "." 나 ".." 일 수 없다
+	// 저장소 이름: "repo" 또는 "owner/repo". owner 는 "." 로 시작할 수 없고 39자 이하이며, 저장소 이름은 "." 나 ".." 일 수 없다
 	// (internal/github 의 OwnerNamePattern, RepositoryNamePattern 과 같은 규칙).
-	// +kubebuilder:validation:Pattern=`^([A-Za-z0-9_-][A-Za-z0-9_.-]*\/)?([A-Za-z0-9_-][A-Za-z0-9_.-]*|\.[A-Za-z0-9_-][A-Za-z0-9_.-]*|\.\.[A-Za-z0-9_.-]+)$`
+	// +kubebuilder:validation:Pattern=`^([A-Za-z0-9_-][A-Za-z0-9_.-]{0,38}\/)?([A-Za-z0-9_-][A-Za-z0-9_.-]*|\.[A-Za-z0-9_-][A-Za-z0-9_.-]*|\.\.[A-Za-z0-9_.-]+)$`
 	Repository string `json:"repository"`
 
 	// values.yaml 위치 ("path/to/values.yaml"). 빈 세그먼트("a//b")와 "." 나 ".." 세그먼트는 쓸 수 없다.
@@ -169,7 +169,7 @@ type OctoVaultStatus struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Namespaced,shortName=ov;ovl
-// +kubebuilder:metadata:annotations="octovault.it/schema-revision=4"
+// +kubebuilder:metadata:annotations="octovault.it/schema-revision=5"
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="OctoRepositoryRef",type=string,JSONPath=`.spec.octoRepositoryRef.name`
 // +kubebuilder:printcolumn:name="Repo",type=string,JSONPath=`.spec.repository`

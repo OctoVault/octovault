@@ -4,7 +4,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.23.0
-    octovault.it/schema-revision: "4"
+    octovault.it/schema-revision: "5"
   name: octovaults.octovault.it
 spec:
   group: octovault.it
@@ -75,7 +75,11 @@ spec:
                 description: GitHub 자격 증명 소스 (OctoRepository)
                 properties:
                   name:
+                    description: Name 가리키는 객체(OctoRepository)의 이름. DNS-1123 subdomain
+                      이다(253자 이하, 소문자, 숫자, '-', '.').
+                    maxLength: 253
                     minLength: 1
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                     type: string
                 required:
                 - name
@@ -102,9 +106,9 @@ spec:
                   rule: duration(self) >= duration('0s')
               repository:
                 description: |-
-                  저장소 이름: "repo" 또는 "owner/repo". owner 는 "." 로 시작할 수 없고, 저장소 이름은 "." 나 ".." 일 수 없다
+                  저장소 이름: "repo" 또는 "owner/repo". owner 는 "." 로 시작할 수 없고 39자 이하이며, 저장소 이름은 "." 나 ".." 일 수 없다
                   (internal/github 의 OwnerNamePattern, RepositoryNamePattern 과 같은 규칙).
-                pattern: ^([A-Za-z0-9_-][A-Za-z0-9_.-]*\/)?([A-Za-z0-9_-][A-Za-z0-9_.-]*|\.[A-Za-z0-9_-][A-Za-z0-9_.-]*|\.\.[A-Za-z0-9_.-]+)$
+                pattern: ^([A-Za-z0-9_-][A-Za-z0-9_.-]{0,38}\/)?([A-Za-z0-9_-][A-Za-z0-9_.-]*|\.[A-Za-z0-9_-][A-Za-z0-9_.-]*|\.\.[A-Za-z0-9_.-]+)$
                 type: string
               targetName:
                 description: |-

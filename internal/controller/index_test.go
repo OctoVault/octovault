@@ -68,3 +68,39 @@ func TestIndex_FindOreposBySecretName(t *testing.T) {
 	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: "a"}, &got))
 	require.Equal(t, "github.com/org1", got.Spec.Organization)
 }
+
+// recordingReader 받은 Get 의 키를 기록한다.
+type recordingReader struct {
+	client.Reader
+	keys []client.ObjectKey
+}
+
+func (r *recordingReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+
+	r.keys = append(r.keys, key)
+
+	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
+// 자격증명 Secret 의 인덱스 키(Secret 이 바뀌면 깨울 OctoRepository 를 찾는 키)와 토큰을 읽는 키는 같은 값이다.
+// 이전에는 인덱스만 공백을 떼서, 공백이 든 참조("team-a ")는 Secret 이벤트로 깨어나도 Get 이 다른 키를 찾아
+// CredentialsNotFound 로 남았다.
+func TestCredentialsKey_IndexAndReaderAgree(t *testing.T) {
+
+	for _, ref := range []octovaultv1alpha1.NamespacedObjectRef{
+		{Namespace: "team-a", Name: "pat"},
+		{Namespace: "team-a ", Name: " pat"},
+	} {
+
+		orepo := &octovaultv1alpha1.OctoRepository{
+			ObjectMeta: metav1.ObjectMeta{Name: "orepo"},
+			Spec:       octovaultv1alpha1.OctoRepositorySpec{CredentialsRef: ref},
+		}
+		rec := &recordingReader{Reader: newFakeClient(t, newScheme(t))}
+		_, err := repositoryToken(context.Background(), rec, orepo)
+		require.Error(t, err)
+		require.Len(t, rec.keys, 1)
+
+		require.Equal(t, []string{rec.keys[0].String()}, credentialsRefKey(orepo), "%+v", ref)
+	}
+}

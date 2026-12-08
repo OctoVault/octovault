@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"strings"
 	"sync"
 
 	"k8s.io/apimachinery/pkg/types"
@@ -26,18 +25,24 @@ const (
 	IndexOctoRepositoryRef = "spec.octoRepositoryRef.name"
 )
 
-// credentialsRefKey IndexCredentialsRef 의 키. 비어 있는 참조는 색인하지 않는다.
+// credentialsKey orepo 의 자격증명 Secret. 인덱스(credentialsRefKey)와 토큰을 읽는 곳(repositoryToken)이 이것
+// 하나를 써서, Secret 이벤트로 찾은 OctoRepository 가 같은 Secret 을 읽는다. 값을 고치지 않는다(공백을 떼지
+// 않는다). CRD 가 형식을 검사하고, 검사 전에 만들어진 객체는 두 곳에서 똑같이 없는 Secret 이 된다.
+func credentialsKey(orepo *octovaultv1alpha1.OctoRepository) types.NamespacedName {
+
+	return types.NamespacedName{Namespace: orepo.Spec.CredentialsRef.Namespace, Name: orepo.Spec.CredentialsRef.Name}
+}
+
+// credentialsRefKey IndexCredentialsRef 의 키("<namespace>/<name>"). 비어 있는 참조는 색인하지 않는다.
 func credentialsRefKey(obj client.Object) []string {
 
-	o := obj.(*octovaultv1alpha1.OctoRepository)
-	ns := strings.TrimSpace(o.Spec.CredentialsRef.Namespace)
-	name := strings.TrimSpace(o.Spec.CredentialsRef.Name)
-	if ns == "" || name == "" {
+	key := credentialsKey(obj.(*octovaultv1alpha1.OctoRepository))
+	if key.Namespace == "" || key.Name == "" {
 
 		return nil
 	}
 
-	return []string{ns + "/" + name}
+	return []string{key.String()}
 }
 
 // octoRepositoryRefKey IndexOctoRepositoryRef 의 키.
@@ -93,7 +98,7 @@ func ensureIndexes(mgr ctrl.Manager) error {
 func octoRepositoriesUsing(ctx context.Context, c client.Reader, secret types.NamespacedName) ([]string, error) {
 
 	var list octovaultv1alpha1.OctoRepositoryList
-	if err := c.List(ctx, &list, client.MatchingFields{IndexCredentialsRef: secret.Namespace + "/" + secret.Name}); err != nil {
+	if err := c.List(ctx, &list, client.MatchingFields{IndexCredentialsRef: secret.String()}); err != nil {
 
 		return nil, err
 	}

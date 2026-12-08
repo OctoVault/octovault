@@ -5,6 +5,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -35,8 +36,8 @@ type Config struct {
 
 // Git GitHub 설정.
 type Git struct {
-	// APIURL GIT_API_URL. 비우면 https://api.github.com.
-	APIURL string
+	// APIURL GIT_API_URL. nil 이면 github.DefaultBaseURL. host 가 있는 https 절대 URL 만 받고 끝의 / 는 뗀다(apiURL).
+	APIURL *url.URL
 	// Ref GIT_REF. spec.gitRef 가 빈 OctoVault 가 쓰는 ref. 비우면 저장소의 기본 브랜치.
 	Ref string
 	// CredTTL GIT_CRED_TTL. 자격증명 검사 결과를 믿는 기간이자 OctoRepository 재검증 주기.
@@ -95,7 +96,7 @@ func Load(getenv func(string) string) (Config, error) {
 		RequireAllowedNamespaces:       e.boolean("REQUIRE_ALLOWED_NAMESPACES"),
 		RequireExternalSecretAllowlist: e.boolean("REQUIRE_EXTERNAL_SECRET_ALLOWLIST"),
 		Git: Git{
-			APIURL:             e.str("GIT_API_URL"),
+			APIURL:             e.apiURL("GIT_API_URL"),
 			Ref:                e.str("GIT_REF"),
 			CredTTL:            e.duration("GIT_CRED_TTL", github.DefaultAccessTTL),
 			RevisionFromCommit: e.boolean("GIT_REVISION_FROM_COMMIT"),
@@ -147,6 +148,40 @@ func (e *envReader) str(key string) string {
 
 func (e *envReader) fail(key, v, want string) {
 	e.errs = append(e.errs, fmt.Errorf("%s=%q is not %s", key, v, want))
+}
+
+// apiURL 비어 있으면 nil. host 가 있는 https 절대 URL 만 받는다. 이 주소로 토큰을 보내므로 http 는 받지 않고,
+// userinfo, query, fragment 는 API 경로를 붙이면 깨지거나 뜻이 바뀌므로 받지 않는다. 끝의 / 는 뗀다
+// ("https://ghe.example.com/api/v3/" 와 "https://ghe.example.com/api/v3" 는 같은 주소다).
+//
+// 에러 메시지에는 userinfo 를 가린 값(url.URL.Redacted)을 쓴다. 비밀번호가 시작 로그에 남지 않게 한다.
+func (e *envReader) apiURL(key string) *url.URL {
+
+	v := e.str(key)
+	if v == "" {
+
+		return nil
+	}
+
+	u, err := url.Parse(v)
+	if err != nil {
+
+		// 읽지 못한 값에는 Redacted 를 쓸 수 없다. authority 의 userinfo 를 직접 가린다.
+		e.fail(key, redactUserinfo(v), "a URL")
+		return nil
+	}
+
+	if u.Scheme != "https" || u.Opaque != "" || u.Hostname() == "" || u.User != nil ||
+		u.RawQuery != "" || u.ForceQuery || strings.Contains(v, "#") {
+
+		e.fail(key, u.Redacted(), "an https URL with a host and no credentials, query or fragment, such as https://ghe.example.com/api/v3")
+		return nil
+	}
+
+	u.Path = strings.TrimRight(u.Path, "/")
+	u.RawPath = strings.TrimRight(u.RawPath, "/")
+
+	return u
 }
 
 // boolean 비어 있으면 false. strconv.ParseBool 이 받는 값(true, false, 1, 0, ...)만 받는다.
@@ -206,4 +241,29 @@ func (e *envReader) positiveInt(key string, def, maxVal int) int {
 	}
 
 	return n
+}
+
+// redactUserinfo url.Parse 가 읽지 못한 URL 문자열에서 authority 의 userinfo 를 가린다. 에러 메시지에 비밀번호가
+// 남지 않게 하려는 것으로, 읽을 수 있는 URL 은 url.URL.Redacted 를 쓴다.
+func redactUserinfo(v string) string {
+	rest := v
+	prefix := ""
+	if i := strings.Index(v, "://"); i >= 0 {
+
+		prefix, rest = v[:i+3], v[i+3:]
+	}
+
+	authorityEnd := strings.IndexAny(rest, "/?#")
+	if authorityEnd < 0 {
+
+		authorityEnd = len(rest)
+	}
+
+	at := strings.LastIndex(rest[:authorityEnd], "@")
+	if at < 0 {
+
+		return v
+	}
+
+	return prefix + "xxxxx" + rest[at:]
 }

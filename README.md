@@ -370,6 +370,57 @@ controller:
 
 Breaking changes to check before upgrading:
 
+- **The CRDs must be upgraded first (schema revision 5).** Revision 5 checks references by the name rules of what
+  they point at, and bounds the GitHub owner and every list:
+  - `OctoRepository`: `spec.credentialsRef.namespace` must be a namespace name (DNS-1123 label: lowercase
+    letters, digits and `-`, at most 63 characters) and `spec.credentialsRef.name` a Secret name (DNS-1123
+    subdomain: also `.`, at most 253). The owner in `spec.organization` is at most 39 characters, GitHub's limit
+    for user and organization names. `spec.allowedNamespaces` and each rule's `namespaces` under
+    `spec.externalSecrets` hold at most 1024 entries (use `"*"` for more), and each `spec.externalSecrets`
+    provider list (`awsSecretsManager`, `awsParameterStore`, `ncpSecretManager`) at most 256.
+  - `OctoVault`: `spec.octoRepositoryRef.name` must be an `OctoRepository` name (DNS-1123 subdomain, at most 253)
+    and the owner in `spec.repository` (`owner/repo`) at most 39 characters.
+
+  Fix or delete the objects that break these rules **before** applying the new CRDs. On clusters without CRD
+  validation ratcheting (Kubernetes before 1.30, or with the `CRDValidationRatcheting` feature gate off) every
+  update of such an object is rejected, even one that only changes a label, until the field is fixed. That
+  includes the controller's finalizer removal, so deleting such an `OctoVault` hangs in `Terminating`. With
+  ratcheting, updates that leave the offending field unchanged still pass. Such a reference or owner could never
+  be found anyway, except that a `credentialsRef` with stray spaces used to match through a trimmed index; it is
+  now reported as a missing Secret, so remove the spaces. This lists every object to fix and the fields to change
+  (needs `jq`; it prints nothing when there is nothing to fix):
+
+  ```bash
+  kubectl get octorepositories.octovault.it -o json | jq -r '
+    def dns_label: length <= 63 and test("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$");
+    def dns_subdomain: length <= 253 and test("^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$");
+    .items[] | .metadata.name as $n | .spec as $s | [
+      if ($s.credentialsRef.namespace | dns_label) then empty else "credentialsRef.namespace" end,
+      if ($s.credentialsRef.name | dns_subdomain) then empty else "credentialsRef.name" end,
+      if ($s.organization | ltrimstr("github.com/") | length) > 39 then "organization" else empty end,
+      if ($s.allowedNamespaces // [] | length) > 1024 then "allowedNamespaces" else empty end,
+      ($s.externalSecrets // {} | to_entries[] | .key as $p
+        | (if (.value // [] | length) > 256 then "externalSecrets.\($p)" else empty end),
+          (.value // [] | .[] | select((.namespaces | length) > 1024) | "externalSecrets.\($p)[\(.pattern)].namespaces"))
+    ] | select(length > 0) | "OctoRepository \($n): \(join(", "))"'
+
+  kubectl get octovaults.octovault.it -A -o json | jq -r '
+    def dns_subdomain: length <= 253 and test("^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$");
+    .items[] | "\(.metadata.namespace)/\(.metadata.name)" as $n | .spec as $s | [
+      if ($s.octoRepositoryRef.name | dns_subdomain) then empty else "octoRepositoryRef.name" end,
+      if ($s.repository | contains("/")) and ($s.repository | split("/")[0] | length) > 39
+        then "repository" else empty end
+    ] | select(length > 0) | "OctoVault \($n): \(join(", "))"'
+  ```
+
+  The controller refuses to start until both CRDs carry `octovault.it/schema-revision: "5"`; apply
+  `charts/octovault/crds/` before the new controller.
+
+- **`GIT_API_URL` must be an `https` URL.** The value was used as written, so a URL without a scheme
+  (`ghe.example.com/api/v3`) left every `OctoVault` retrying a network error, and `http://` sent the token in plain
+  text. The controller now refuses to start unless it is an `https` URL with a host and no credentials, query or
+  fragment (a trailing `/` is ignored), and the chart schema rejects the same values.
+
 - **The CRDs must be upgraded first (schema revision 4).** Revision 4 rejects at admission what could never sync:
   a `spec.targetName` that is not a valid ConfigMap/Secret name (DNS-1123 subdomain: lowercase letters, digits,
   `-` and `.`, at most 253 characters) and a `spec.pollInterval` too large to be a duration. `status.conditions`
@@ -598,7 +649,7 @@ kubectl apply -f config/crd/bases/      # CRDs
 | Env var                      | Purpose                                                       | Default                  |
 |------------------------------|---------------------------------------------------------------|--------------------------|
 | `GIT_CRED_TTL`           | How long a PAT access check is trusted, and the `OctoRepository` recheck period. At most one GitHub probe per period. | `10m`                    |
-| `GIT_API_URL`            | GitHub API base (`https://api.github.com` or GHES URL)        | `https://api.github.com` |
+| `GIT_API_URL`            | GitHub API base (`https://api.github.com` or a GHES `https` URL such as `https://ghe.example.com/api/v3`) | `https://api.github.com` |
 | `GIT_REF`                | **Global** default git ref if `OctoVault.spec.gitRef` is empty | *(none)*                 |
 | `GIT_REVISION_FROM_COMMIT` | Record `observedRevision` as the latest commit SHA. Costs **one extra request per poll**; when `false`, the blob SHA from the `contents` response is used instead. If the commit lookup fails, the fetched values are still synced and the blob SHA is never used in its place: when the applied data is unchanged the previous revision is kept (the target is not rewritten), otherwise the revision is recorded as `unresolved` until a later lookup succeeds. Either way `Ready` stays `True` with reason `RevisionUnresolved`. | `false`                  |
 | `AWS_REGION`             | Region override for AWS SM (empty → SDK default/IRSA)         | *(auto)*                 |

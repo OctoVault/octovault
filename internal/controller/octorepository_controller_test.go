@@ -95,7 +95,7 @@ func (s *stubTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 func testChecker() *ghclient.AccessChecker {
 
 	return ghclient.NewAccessChecker(ghclient.AccessOptions{
-		BaseURL:    "https://api.github.com",
+		BaseURL:    ghclient.DefaultBaseURL(),
 		HTTPClient: &http.Client{Transport: defaultClientTransport{}},
 	})
 }

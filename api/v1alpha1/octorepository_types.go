@@ -48,8 +48,8 @@ type OctoRepositorySpec struct {
 	// More info: https://book.kubebuilder.io/reference/markers/crd-validation.html
 
 	// Organization is the GitHub organization or user that owns the repository.
-	// owner 는 "." 로 시작할 수 없다(internal/github 의 OwnerNamePattern 과 같은 규칙).
-	// +kubebuilder:validation:Pattern=`^github\.com\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$`
+	// owner 는 "." 로 시작할 수 없고 39자 이하다(internal/github 의 OwnerNamePattern 과 같은 규칙).
+	// +kubebuilder:validation:Pattern=`^github\.com\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,38}$`
 	Organization string `json:"organization"`
 
 	// CredentialsRef is a reference to the Secret Object which stores credentials to GitHub repository.
@@ -61,8 +61,10 @@ type OctoRepositorySpec struct {
 	// multi-tenant clusters. Entries are exact namespace names; "*" allows every namespace.
 	// When empty, OctoVaults in any namespace may use it, unless the controller runs with
 	// --require-allowed-namespaces, in which case an empty list allows no namespace.
+	// At most 1024 entries; use "*" for more.
 	// +optional
 	// +listType=set
+	// +kubebuilder:validation:MaxItems=1024
 	// +kubebuilder:validation:items:MinLength=1
 	// +kubebuilder:validation:items:MaxLength=63
 	// +kubebuilder:validation:items:Pattern=`^(\*|[a-z0-9]([-a-z0-9]*[a-z0-9])?)$`
@@ -104,23 +106,28 @@ type OctoRepositorySpec struct {
 // that ID: name globs never match an ID.
 type ExternalSecretsAllowlist struct {
 	// AwsSecretsManager entries for AwsSecretManager items (a secret name or ARN, as written).
+	// At most 256 entries.
 	// +optional
 	// +listType=map
 	// +listMapKey=pattern
+	// +kubebuilder:validation:MaxItems=256
 	AwsSecretsManager []ExternalSecretRule `json:"awsSecretsManager,omitempty"`
 
 	// AwsParameterStore entries for AwsParameterStore items (a parameter name or ARN, as written).
+	// At most 256 entries.
 	// +optional
 	// +listType=map
 	// +listMapKey=pattern
+	// +kubebuilder:validation:MaxItems=256
 	AwsParameterStore []ExternalSecretRule `json:"awsParameterStore,omitempty"`
 
 	// NcpSecretManager entries for NcpSecretManager items. Patterns match the value written in
 	// `name`, which is either a secret name or a secret ID: an item that references a secret by
-	// ID is allowed only by an entry equal to that ID.
+	// ID is allowed only by an entry equal to that ID. At most 256 entries.
 	// +optional
 	// +listType=map
 	// +listMapKey=pattern
+	// +kubebuilder:validation:MaxItems=256
 	NcpSecretManager []ExternalSecretRule `json:"ncpSecretManager,omitempty"`
 }
 
@@ -143,8 +150,10 @@ type ExternalSecretRule struct {
 	// Namespaces the entry applies to: exact namespace names, or "*" for every namespace the
 	// OctoRepository's allowedNamespaces lets in. Required, so that an entry written for one
 	// tenant is not opened to the other namespaces sharing the OctoRepository by accident.
+	// At most 1024 entries, like allowedNamespaces.
 	// +listType=set
 	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=1024
 	// +kubebuilder:validation:items:MinLength=1
 	// +kubebuilder:validation:items:MaxLength=63
 	// +kubebuilder:validation:items:Pattern=`^(\*|[a-z0-9]([-a-z0-9]*[a-z0-9])?)$`
@@ -179,7 +188,7 @@ type OctoRepositoryStatus struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Cluster,shortName=orepo;or
-// +kubebuilder:metadata:annotations="octovault.it/schema-revision=4"
+// +kubebuilder:metadata:annotations="octovault.it/schema-revision=5"
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Owner",type=string,JSONPath=`.spec.organization`
 // +kubebuilder:printcolumn:name="Secret",type=string,JSONPath=`.spec.credentialsRef.name`

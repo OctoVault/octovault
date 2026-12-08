@@ -7,7 +7,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
@@ -25,7 +24,7 @@ import (
 // reader 는 이 라벨로 범위를 좁힌 캐시다. 캐시가 없는 구성(테스트)에서도 같은 규칙이 되도록 라벨을 다시 확인한다.
 func repositoryToken(ctx context.Context, reader client.Reader, orepo *octovaultv1alpha1.OctoRepository) (string, error) {
 
-	key := types.NamespacedName{Namespace: orepo.Spec.CredentialsRef.Namespace, Name: orepo.Spec.CredentialsRef.Name}
+	key := credentialsKey(orepo)
 	where := fmt.Sprintf("Secret %s for OctoRepository %q", key, orepo.Name)
 
 	var sec corev1.Secret

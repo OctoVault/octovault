@@ -135,7 +135,7 @@ func TestDo_PassesNonRateLimit403BodyThrough(t *testing.T) {
 		return resp, nil
 	}
 
-	hc := newAPIClient(&http.Client{Transport: stub}, "https://api.github.com", "ua", NewTokenGate(nil))
+	hc := newAPIClient(&http.Client{Transport: stub}, DefaultBaseURL(), "ua", NewTokenGate(nil))
 
 	req, err := newRequest(context.Background(), "https://api.github.com/x", "contents", "tok")
 	require.NoError(t, err)
@@ -226,7 +226,7 @@ func TestAPIClient_KeepsTokenOnSameHostRedirect_IgnoringDefaultPortAndCase(t *te
 		return jsonResp(http.StatusOK, []any{}), nil
 	}
 
-	c := NewAccessChecker(AccessOptions{BaseURL: "https://ghe.corp:443/api/v3", HTTPClient: &http.Client{Transport: stub}})
+	c := NewAccessChecker(AccessOptions{BaseURL: mustURL(t, "https://ghe.corp:443/api/v3"), HTTPClient: &http.Client{Transport: stub}})
 
 	require.NoError(t, checkErr(c.CheckAccess(ctx, "github.com/acme", "secret-token")))
 	require.Len(t, stub.requests, 2)
@@ -258,7 +258,7 @@ func TestAPIClient_DoesNotFollowRedirectToAnotherOrigin(t *testing.T) {
 				return jsonResp(http.StatusOK, []any{}), nil
 			}
 
-			c := NewAccessChecker(AccessOptions{BaseURL: "https://ghe.corp/api/v3", HTTPClient: &http.Client{Transport: stub}})
+			c := NewAccessChecker(AccessOptions{BaseURL: mustURL(t, "https://ghe.corp/api/v3"), HTTPClient: &http.Client{Transport: stub}})
 
 			err := checkErr(c.CheckAccess(context.Background(), "github.com/acme", "secret-token"))
 			require.True(t, IsAccessDenied(err), "got %v", err)
@@ -270,34 +270,6 @@ func TestAPIClient_DoesNotFollowRedirectToAnotherOrigin(t *testing.T) {
 				require.Equal(t, "https://ghe.corp", r.URL.Scheme+"://"+r.URL.Host, "followed a redirect to %s", location)
 			}
 		})
-	}
-}
-
-// http 로 설정한 API 가 같은 호스트의 https 로 보내면 따라가지 않되, 무엇을 고칠지(GIT_API_URL) 알려 준다.
-func TestAPIClient_HTTPSUpgradeNamesTheFix(t *testing.T) {
-
-	stub := &stubRT{t: t}
-	stub.handler = func(r *http.Request) (*http.Response, error) {
-		if r.URL.Scheme == "http" {
-
-			resp := jsonResp(http.StatusMovedPermanently, nil)
-			resp.Header.Set("Location", "https://ghe.corp"+r.URL.RequestURI())
-			resp.Request = r // http.Transport 처럼 응답에 요청을 단다(Location 을 그 URL 기준으로 푼다).
-
-			return resp, nil
-		}
-
-		return jsonResp(http.StatusOK, []any{}), nil
-	}
-
-	c := NewAccessChecker(AccessOptions{BaseURL: "http://ghe.corp/api/v3", HTTPClient: &http.Client{Transport: stub}})
-
-	err := checkErr(c.CheckAccess(context.Background(), "github.com/acme", "secret-token"))
-	require.True(t, IsAccessDenied(err), "got %v", err)
-	require.Contains(t, err.Error(), "set GIT_API_URL to https")
-	for _, r := range stub.requests {
-
-		require.Equal(t, "http", r.URL.Scheme, "followed the redirect")
 	}
 }
 
@@ -319,7 +291,7 @@ func TestFetcher_IgnoresBodyBehindCrossOriginRedirect(t *testing.T) {
 			SHA: "sha", Path: contentsPath(r)}), nil
 	}
 
-	f := NewFetcher(Options{BaseURL: "https://ghe.corp/api/v3", HTTPClient: &http.Client{Transport: stub}})
+	f := NewFetcher(Options{BaseURL: mustURL(t, "https://ghe.corp/api/v3"), HTTPClient: &http.Client{Transport: stub}})
 
 	values, _, err := f.Fetch(context.Background(), mustContentRef(t, ContentSpec{
 		Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: "main",
@@ -328,36 +300,6 @@ func TestFetcher_IgnoresBodyBehindCrossOriginRedirect(t *testing.T) {
 	require.Empty(t, values)
 	require.True(t, IsAccessDenied(err), "got %v", err)
 	require.Len(t, stub.requests, 1)
-}
-
-// base URL 에서 origin 을 알 수 없으면 비교할 기준이 없으므로 리다이렉트를 따라가지 않는다.
-func TestAPIClient_UnknownBaseHost_FollowsNoRedirect(t *testing.T) {
-
-	stub := &stubRT{t: t}
-	stub.handler = func(r *http.Request) (*http.Response, error) {
-		if r.URL.Host == "api.github.com" {
-
-			resp := jsonResp(http.StatusFound, nil)
-			resp.Header.Set("Location", "https://elsewhere.example/x")
-
-			return resp, nil
-		}
-
-		return jsonResp(http.StatusOK, nil), nil
-	}
-
-	hc := newAPIClient(&http.Client{Transport: stub}, "", "ua", NewTokenGate(nil))
-
-	req, err := newRequest(context.Background(), "https://api.github.com/x", "contents", "secret-token")
-	require.NoError(t, err)
-
-	resp, err := hc.do(req)
-	require.NoError(t, err)
-	drainAndClose(resp)
-
-	require.Equal(t, http.StatusFound, resp.StatusCode)
-	require.Len(t, stub.requests, 1)
-	require.Equal(t, "Bearer secret-token", stub.requests[0].Header.Get("Authorization"))
 }
 
 // 요청 수 메트릭은 논리적인 요청 하나당 한 번, 최종 상태 코드로 센다. 따라간 리다이렉트는 세지 않는다.
@@ -378,7 +320,7 @@ func TestDo_CountsOneRequestPerCall_NotPerRedirectHop(t *testing.T) {
 		return jsonResp(http.StatusOK, nil), nil
 	}
 
-	hc := newAPIClient(&http.Client{Transport: stub}, "https://api.github.com", "ua", NewTokenGate(nil))
+	hc := newAPIClient(&http.Client{Transport: stub}, DefaultBaseURL(), "ua", NewTokenGate(nil))
 	ok, moved := requestsSince(kind, "200"), requestsSince(kind, "301")
 
 	req, err := newRequest(context.Background(), "https://api.github.com/old", kind, "tok")
@@ -409,7 +351,7 @@ func TestDo_CountsRateLimitedResponseOnce_NotGateRefusals(t *testing.T) {
 		return resp, nil
 	}
 
-	hc := newAPIClient(&http.Client{Transport: stub}, "https://api.github.com", "ua", NewTokenGate(func() time.Time { return now }))
+	hc := newAPIClient(&http.Client{Transport: stub}, DefaultBaseURL(), "ua", NewTokenGate(func() time.Time { return now }))
 	limited := requestsSince(kind, "403")
 
 	for range 2 {

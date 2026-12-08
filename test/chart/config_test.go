@@ -2,6 +2,7 @@ package chart
 
 import (
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -35,7 +36,7 @@ func TestConfig_DefaultsLoad(t *testing.T) {
 	assert.Equal(t, config.Config{
 		MaxWorkers: 1,
 		Git: config.Git{
-			APIURL: "https://api.github.com", Ref: "main", CredTTL: 10 * time.Minute,
+			APIURL: &url.URL{Scheme: "https", Host: "api.github.com"}, Ref: "main", CredTTL: 10 * time.Minute,
 		},
 		AWS: config.AWS{SMTTL: 3 * time.Minute, PSTTL: 3 * time.Minute, CacheMaxEntries: 1024},
 	}, c)

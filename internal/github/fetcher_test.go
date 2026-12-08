@@ -42,6 +42,15 @@ func jsonResp(status int, v any) *http.Response {
 	}
 }
 
+func mustURL(t *testing.T, raw string) *url.URL {
+
+	t.Helper()
+	u, err := url.Parse(raw)
+	require.NoError(t, err)
+
+	return u
+}
+
 func mustContentRef(t *testing.T, spec ContentSpec) ContentRef {
 
 	t.Helper()
@@ -85,7 +94,7 @@ func TestFetcher_Fetch_PerCallRef_CommitWins(t *testing.T) {
 	client := &http.Client{Timeout: 5 * time.Second, Transport: stub}
 
 	f := NewFetcher(Options{
-		BaseURL:            "https://api.github.com",
+		BaseURL:            DefaultBaseURL(),
 		HTTPClient:         client,
 		Ref:                "main", // default ref (should be overridden by per-call ref)
 		UserAgent:          "utest",
@@ -149,7 +158,7 @@ func TestFetcher_Fetch_CommitLookupFailure_ReturnsContentWithoutRevision(t *test
 	client := &http.Client{Timeout: 5 * time.Second, Transport: stub}
 
 	f := NewFetcher(Options{
-		BaseURL:            "https://api.github.com",
+		BaseURL:            DefaultBaseURL(),
 		HTTPClient:         client,
 		Ref:                defRef,
 		RevisionFromCommit: true,
@@ -232,7 +241,7 @@ func TestFetcher_Fetch_DefaultRefUsed_WhenPerCallEmpty(t *testing.T) {
 	stub := &stubRT{t: t}
 	client := &http.Client{Timeout: 5 * time.Second, Transport: stub}
 	f := NewFetcher(Options{
-		BaseURL:            "https://api.github.com",
+		BaseURL:            DefaultBaseURL(),
 		HTTPClient:         client,
 		Ref:                "default-branch",
 		RevisionFromCommit: true,

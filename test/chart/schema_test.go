@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/octovault/octovault/internal/config/configtest"
 )
 
 // values.schema.json 은 타입과 범위가 틀린 값을 helm install/upgrade/template/lint 단계에서 거부한다.
@@ -104,6 +106,8 @@ func TestSchema_RejectsInvalidValues(t *testing.T) {
 		}}), "controller.extraEnv.0"},
 		{"GIT_REVISION_FROM_COMMIT word", ctrlEnv("GIT_REVISION_FROM_COMMIT", "yes"),
 			"controller.env.GIT_REVISION_FROM_COMMIT"},
+		// 문자열 값의 판정은 TestSchema_GitAPIURLMatchesTheController 가 공용 표로 확인한다.
+		{"GIT_API_URL number", ctrlEnv("GIT_API_URL", 443), "controller.env.GIT_API_URL"},
 		{"pullPolicy", map[string]any{"image": map[string]any{"pullPolicy": "always"}}, "image.pullPolicy"},
 		{"serviceMonitor scheme", map[string]any{"prometheus": map[string]any{
 			"serviceMonitor": map[string]any{"scheme": "tcp"},
@@ -162,6 +166,31 @@ func TestSchema_AcceptsDocumentedValues(t *testing.T) {
 
 		out, err := render(t, tc.values)
 		assert.NoError(t, err, "%s: %s", tc.name, out)
+	}
+}
+
+// GIT_API_URL 의 schema 패턴은 컨트롤러(config.Load)와 같은 값을 받고 거부해야 한다. 공용 표
+// (configtest.GitAPIURLCases)를 internal/config 의 테스트도 쓴다. 받는 값은 렌더링된 env 를 config.Load 로 다시 읽어
+// 컨트롤러가 시작하는지도 확인한다.
+func TestSchema_GitAPIURLMatchesTheController(t *testing.T) {
+
+	for _, tc := range configtest.GitAPIURLCases {
+
+		values := ctrlEnv("GIT_API_URL", tc.Value)
+		out, err := render(t, values)
+		if !tc.OK {
+
+			if assert.Error(t, err, "%q: the schema accepted what the controller refuses", tc.Value) {
+
+				assertSchemaError(t, out, "controller.env.GIT_API_URL")
+			}
+			continue
+		}
+		if assert.NoError(t, err, "%q: the schema refused what the controller accepts: %s", tc.Value, out) {
+
+			_, err = loadRendered(t, values)
+			assert.NoError(t, err, "%q", tc.Value)
+		}
 	}
 }
 

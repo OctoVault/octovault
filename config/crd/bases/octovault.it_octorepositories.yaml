@@ -4,7 +4,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.23.0
-    octovault.it/schema-revision: "4"
+    octovault.it/schema-revision: "5"
   name: octorepositories.octovault.it
 spec:
   group: octovault.it
@@ -63,11 +63,13 @@ spec:
                   multi-tenant clusters. Entries are exact namespace names; "*" allows every namespace.
                   When empty, OctoVaults in any namespace may use it, unless the controller runs with
                   --require-allowed-namespaces, in which case an empty list allows no namespace.
+                  At most 1024 entries; use "*" for more.
                 items:
                   maxLength: 63
                   minLength: 1
                   pattern: ^(\*|[a-z0-9]([-a-z0-9]*[a-z0-9])?)$
                   type: string
+                maxItems: 1024
                 type: array
                 x-kubernetes-list-type: set
               credentialsRef:
@@ -75,10 +77,18 @@ spec:
                   stores credentials to GitHub repository.
                 properties:
                   name:
+                    description: Name 가리키는 객체(Secret)의 이름. DNS-1123 subdomain 이다(253자
+                      이하, 소문자, 숫자, '-', '.').
+                    maxLength: 253
                     minLength: 1
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                     type: string
                   namespace:
+                    description: Namespace 가리키는 객체의 네임스페이스. 네임스페이스 이름이므로 DNS-1123
+                      label 이다(63자 이하, 소문자, 숫자, '-').
+                    maxLength: 63
                     minLength: 1
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                     type: string
                 required:
                 - name
@@ -96,8 +106,9 @@ spec:
                   OctoVault in the same namespace fetches from.
                 properties:
                   awsParameterStore:
-                    description: AwsParameterStore entries for AwsParameterStore items
-                      (a parameter name or ARN, as written).
+                    description: |-
+                      AwsParameterStore entries for AwsParameterStore items (a parameter name or ARN, as written).
+                      At most 256 entries.
                     items:
                       description: |-
                         ExternalSecretRule allows the external secrets whose name matches Pattern to the OctoVaults
@@ -108,11 +119,13 @@ spec:
                             Namespaces the entry applies to: exact namespace names, or "*" for every namespace the
                             OctoRepository's allowedNamespaces lets in. Required, so that an entry written for one
                             tenant is not opened to the other namespaces sharing the OctoRepository by accident.
+                            At most 1024 entries, like allowedNamespaces.
                           items:
                             maxLength: 63
                             minLength: 1
                             pattern: ^(\*|[a-z0-9]([-a-z0-9]*[a-z0-9])?)$
                             type: string
+                          maxItems: 1024
                           minItems: 1
                           type: array
                           x-kubernetes-list-type: set
@@ -134,13 +147,15 @@ spec:
                       - namespaces
                       - pattern
                       type: object
+                    maxItems: 256
                     type: array
                     x-kubernetes-list-map-keys:
                     - pattern
                     x-kubernetes-list-type: map
                   awsSecretsManager:
-                    description: AwsSecretsManager entries for AwsSecretManager items
-                      (a secret name or ARN, as written).
+                    description: |-
+                      AwsSecretsManager entries for AwsSecretManager items (a secret name or ARN, as written).
+                      At most 256 entries.
                     items:
                       description: |-
                         ExternalSecretRule allows the external secrets whose name matches Pattern to the OctoVaults
@@ -151,11 +166,13 @@ spec:
                             Namespaces the entry applies to: exact namespace names, or "*" for every namespace the
                             OctoRepository's allowedNamespaces lets in. Required, so that an entry written for one
                             tenant is not opened to the other namespaces sharing the OctoRepository by accident.
+                            At most 1024 entries, like allowedNamespaces.
                           items:
                             maxLength: 63
                             minLength: 1
                             pattern: ^(\*|[a-z0-9]([-a-z0-9]*[a-z0-9])?)$
                             type: string
+                          maxItems: 1024
                           minItems: 1
                           type: array
                           x-kubernetes-list-type: set
@@ -177,6 +194,7 @@ spec:
                       - namespaces
                       - pattern
                       type: object
+                    maxItems: 256
                     type: array
                     x-kubernetes-list-map-keys:
                     - pattern
@@ -185,7 +203,7 @@ spec:
                     description: |-
                       NcpSecretManager entries for NcpSecretManager items. Patterns match the value written in
                       `name`, which is either a secret name or a secret ID: an item that references a secret by
-                      ID is allowed only by an entry equal to that ID.
+                      ID is allowed only by an entry equal to that ID. At most 256 entries.
                     items:
                       description: |-
                         ExternalSecretRule allows the external secrets whose name matches Pattern to the OctoVaults
@@ -196,11 +214,13 @@ spec:
                             Namespaces the entry applies to: exact namespace names, or "*" for every namespace the
                             OctoRepository's allowedNamespaces lets in. Required, so that an entry written for one
                             tenant is not opened to the other namespaces sharing the OctoRepository by accident.
+                            At most 1024 entries, like allowedNamespaces.
                           items:
                             maxLength: 63
                             minLength: 1
                             pattern: ^(\*|[a-z0-9]([-a-z0-9]*[a-z0-9])?)$
                             type: string
+                          maxItems: 1024
                           minItems: 1
                           type: array
                           x-kubernetes-list-type: set
@@ -222,6 +242,7 @@ spec:
                       - namespaces
                       - pattern
                       type: object
+                    maxItems: 256
                     type: array
                     x-kubernetes-list-map-keys:
                     - pattern
@@ -230,8 +251,8 @@ spec:
               organization:
                 description: |-
                   Organization is the GitHub organization or user that owns the repository.
-                  owner 는 "." 로 시작할 수 없다(internal/github 의 OwnerNamePattern 과 같은 규칙).
-                pattern: ^github\.com\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$
+                  owner 는 "." 로 시작할 수 없고 39자 이하다(internal/github 의 OwnerNamePattern 과 같은 규칙).
+                pattern: ^github\.com\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,38}$
                 type: string
             required:
             - credentialsRef

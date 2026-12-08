@@ -33,7 +33,7 @@ func newTestChecker(t *testing.T, stub *stubRT, now *time.Time) *AccessChecker {
 	t.Helper()
 
 	return NewAccessChecker(AccessOptions{
-		BaseURL:    "https://api.github.com",
+		BaseURL:    DefaultBaseURL(),
 		HTTPClient: &http.Client{Timeout: 5 * time.Second, Transport: stub},
 		TTL:        10 * time.Minute,
 		TokenGate:  NewTokenGate(func() time.Time { return *now }),
@@ -209,7 +209,7 @@ func TestAccessChecker_CachesFailureWithinNegativeTTL(t *testing.T) {
 	}
 
 	c := NewAccessChecker(AccessOptions{
-		BaseURL:     "https://api.github.com",
+		BaseURL:     DefaultBaseURL(),
 		HTTPClient:  &http.Client{Timeout: 5 * time.Second, Transport: stub},
 		TTL:         10 * time.Minute,
 		NegativeTTL: 5 * time.Minute,
@@ -520,7 +520,7 @@ func TestAccessChecker_ConcurrentChecks_ShareOneProbe(t *testing.T) {
 		var calls atomic.Int32
 
 		c := NewAccessChecker(AccessOptions{
-			BaseURL: "https://api.github.com",
+			BaseURL: DefaultBaseURL(),
 			HTTPClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 
 				calls.Add(1)

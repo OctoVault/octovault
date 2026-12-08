@@ -1,6 +1,7 @@
 package config
 
 import (
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/octovault/octovault/internal/config/configtest"
 	"github.com/octovault/octovault/internal/extsrc/ttlcache"
 	"github.com/octovault/octovault/internal/github"
 )
@@ -57,7 +59,7 @@ func TestLoad_Values(t *testing.T) {
 		RequireAllowedNamespaces:       true,
 		RequireExternalSecretAllowlist: true,
 		Git: Git{
-			APIURL: "https://ghe.example.com/api/v3", Ref: "main", CredTTL: 2 * time.Minute, RevisionFromCommit: true,
+			APIURL: &url.URL{Scheme: "https", Host: "ghe.example.com", Path: "/api/v3"}, Ref: "main", CredTTL: 2 * time.Minute, RevisionFromCommit: true,
 		},
 		AWS: AWS{
 			Region: "ap-northeast-2", SMTTL: 3 * time.Minute, PSTTL: 90 * time.Second, CacheMaxEntries: 4096,
@@ -96,6 +98,36 @@ func TestLoad_RejectsWhatItCannotRead(t *testing.T) {
 
 	_, err = Load(envMap(map[string]string{"NCP_SM_ENABLED": "ture"}))
 	assert.ErrorContains(t, err, "is not a boolean", "a typo must not turn NCP off silently")
+}
+
+// 끝의 / 는 떼고 읽는다. 포트가 있는 GHES 주소도 받는다.
+func TestLoad_GitAPIURL_TrimsTrailingSlash(t *testing.T) {
+
+	c, err := Load(envMap(map[string]string{"GIT_API_URL": " https://ghe.example.com:8443/api/v3/ "}))
+	require.NoError(t, err)
+	assert.Equal(t, "https://ghe.example.com:8443/api/v3", c.Git.APIURL.String())
+}
+
+// GIT_API_URL 은 시작할 때 한 번 해석한다. 토큰을 보내는 주소이므로 https 절대 URL 만 받는다. 이전에는 문자열
+// 그대로 받아 scheme 이 없거나(ghe.example.com/api/v3) ftp:// 이면 모든 요청이 network error 로 끝없이 재시도됐고,
+// http:// 이면 토큰이 평문으로 나갔다. 판정은 공용 표를 따른다. test/chart 가 같은 표로 차트 schema 를 확인한다.
+func TestLoad_GitAPIURLCases(t *testing.T) {
+
+	for _, tc := range configtest.GitAPIURLCases {
+
+		c, err := Load(envMap(map[string]string{"GIT_API_URL": tc.Value}))
+		if tc.OK {
+
+			assert.NoError(t, err, "%q", tc.Value)
+			assert.Equal(t, strings.TrimSpace(tc.Value) == "", c.Git.APIURL == nil, "%q", tc.Value)
+			continue
+		}
+		if assert.Error(t, err, "%q", tc.Value) {
+
+			assert.Contains(t, err.Error(), "GIT_API_URL=", tc.Value)
+			assert.NotContains(t, err.Error(), "s3cr3t", "the password leaked into the error")
+		}
+	}
 }
 
 // NCP 를 켜지 않았으면 NCP 설정은 읽지 않는다. 쓰지 않는 설정 때문에 시작을 막지 않는다.

@@ -39,7 +39,7 @@ const (
 )
 
 type AccessOptions struct {
-	BaseURL      string       // 비우면 DefaultBaseURL
+	BaseURL      *url.URL     // nil 이면 DefaultBaseURL. host 가 있는 절대 URL(GIT_API_URL 은 config.Load 가 검사한다)
 	HTTPClient   *http.Client // nil 이면 probeTimeout 을 건 클라이언트
 	UserAgent    string       // 비우면 DefaultUserAgent
 	TTL          time.Duration

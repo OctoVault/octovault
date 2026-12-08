@@ -9,10 +9,10 @@ import (
 
 // GitHub 저장소 좌표의 형식. CRD 의 kubebuilder 패턴도 같은 규칙이어야 한다(cmd 의 CRD 패턴 테스트가 비교한다).
 //
-// owner 는 "." 로 시작할 수 없다. 저장소 이름은 ".github" 처럼 "." 로 시작할 수 있지만 "." 와 ".." 는 아니다.
+// owner 는 "." 로 시작할 수 없고 39자 이하다(GitHub 과 GHES 의 사용자, 조직 이름 상한). 저장소 이름은 ".github" 처럼 "." 로 시작할 수 있지만 "." 와 ".." 는 아니다.
 // 둘 다 URL 경로 세그먼트로 들어가므로, 세그먼트로 해석되는 "." 와 ".." 를 받으면 다른 엔드포인트를 가리킨다.
 const (
-	OwnerNamePattern      = `[A-Za-z0-9_-][A-Za-z0-9_.-]*`
+	OwnerNamePattern      = `[A-Za-z0-9_-][A-Za-z0-9_.-]{0,38}`
 	RepositoryNamePattern = `([A-Za-z0-9_-][A-Za-z0-9_.-]*|\.[A-Za-z0-9_-][A-Za-z0-9_.-]*|\.\.[A-Za-z0-9_.-]+)`
 
 	// OrganizationHost OctoRepository.spec.organization 의 접두사.
