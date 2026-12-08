@@ -3,7 +3,6 @@ package github
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"strings"
 
 	"github.com/octovault/octovault/internal/lru"
 )
@@ -13,17 +12,15 @@ const DefaultCacheEntries = lru.DefaultEntries
 
 // tokenFingerprint 토큰의 비가역 지문. 캐시 키, rate limit 기억, 메트릭 라벨이 모두 이 값에서 나온다.
 // 토큰 원문은 키/라벨/로그 어디에도 남기지 않는다.
+//
+// 토큰 없는 요청은 없다. 두 컨트롤러는 토큰을 tokenFromSecret 으로만 읽고, 그것은 빈 토큰 대신 에러를 돌려준다.
 type tokenFingerprint struct {
-	sum       [sha256.Size]byte
-	anonymous bool
+	sum [sha256.Size]byte
 }
 
 func fingerprintOf(token string) tokenFingerprint {
 
-	return tokenFingerprint{
-		sum:       sha256.Sum256([]byte(token)),
-		anonymous: strings.TrimSpace(token) == "",
-	}
+	return tokenFingerprint{sum: sha256.Sum256([]byte(token))}
 }
 
 // scopedKey 같은 대상이라도 자격증명이 다르면 응답이 달라질 수 있으므로 지문을 키에 포함한다.
@@ -37,10 +34,6 @@ func (f tokenFingerprint) scopedKey(subject string) string {
 // label 메트릭 라벨용 짧은 지문(32비트). 짧아서 두 토큰이 겹칠 수 있으므로 식별 키로는 쓰지 않는다.
 // rate limit 기억은 지문 전체(tokenFingerprint 자체)를 키로 쓴다.
 func (f tokenFingerprint) label() string {
-	if f.anonymous {
-
-		return "anonymous"
-	}
 
 	return hex.EncodeToString(f.sum[:4])
 }

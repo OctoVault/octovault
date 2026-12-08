@@ -193,7 +193,7 @@ func (r *OctoRepositoryReconciler) checkAccess(ctx context.Context, o *octovault
 		return access, reconcile.TerminalError(&syncFailure{reason: octovaultv1alpha1.ReasonRateLimited, msg: err.Error(), retryAfter: retryAfter, temporary: true})
 	}
 
-	if ghclient.IsAccessDenied(err) {
+	if _, ok := errors.AsType[*ghclient.AccessDeniedError](err); ok {
 
 		return access, permanentFailure(octovaultv1alpha1.ReasonAccessDenied, err.Error())
 	}
@@ -205,7 +205,7 @@ func (r *OctoRepositoryReconciler) checkAccess(ctx context.Context, o *octovault
 	// status 에는 시도마다 같은 요약만 쓴다. 원본 에러에는 접속한 IP 와 포트가 들어 있어, 그대로 쓰면
 	// 재시도할 때마다 status 를 다시 쓰고 Warning 이벤트를 새로 남긴다. 원본 에러는 err 로 남겨 settle 의
 	// 로그에 찍힌다.
-	if te, ok := ghclient.AsTransientAccessError(err); ok {
+	if te, ok := errors.AsType[*ghclient.TransientAccessError](err); ok {
 
 		return access, reconcile.TerminalError(&syncFailure{
 			reason:     octovaultv1alpha1.ReasonAccessCheckFailed,

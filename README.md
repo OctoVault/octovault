@@ -657,7 +657,7 @@ kubectl apply -f config/crd/bases/      # CRDs
 
 | Env var                      | Purpose                                                       | Default                  |
 |------------------------------|---------------------------------------------------------------|--------------------------|
-| `GIT_CRED_TTL`           | How long a PAT access check is trusted, and the `OctoRepository` recheck period. At most one GitHub probe per period. | `10m`                    |
+| `GIT_CRED_TTL`           | How long a PAT access check is trusted, and the `OctoRepository` recheck period. At most one GitHub probe per period. A successful check is not trusted while the token is rate limited or after any request with it got `401`. | `10m`                    |
 | `GIT_API_URL`            | GitHub API base (`https://api.github.com` or a GHES `https` URL such as `https://ghe.example.com/api/v3`) | `https://api.github.com` |
 | `GIT_REF`                | **Global** default git ref if `OctoVault.spec.gitRef` is empty | *(none)*                 |
 | `GIT_REVISION_FROM_COMMIT` | Record `observedRevision` as the latest commit SHA. Costs **one extra request per poll**; when `false`, the blob SHA from the `contents` response is used instead. If the commit lookup fails, the fetched values are still synced and the blob SHA is never used in its place: when the applied data is unchanged the previous revision is kept (the target is not rewritten), otherwise the revision is recorded as `unresolved` until a later lookup succeeds. Either way `Ready` stays `True` with reason `RevisionUnresolved`. | `false`                  |
@@ -790,7 +790,9 @@ At the defaults (`pollInterval: 5m`, `GIT_CRED_TTL: 10m`), a single `OctoVault` 
 
 The controller reads `X-RateLimit-Remaining`, `X-RateLimit-Reset` and `Retry-After`,
 distinguishes a primary limit from a secondary one, and requeues only after the reported
-reset instead of continuing to poll. Status moves to `Failed` with reason `RateLimited`
+reset instead of continuing to poll. A successful response that reports `X-RateLimit-Remaining: 0` for
+the `core` resource also stops requests with that token until the reset, instead of spending one more
+request to get the `403`. Status moves to `Failed` with reason `RateLimited`
 (distinct from `AccessDenied`, which means the token genuinely lacks access). A probe that
 fails for a reason unrelated to the token — a network error, a timeout, a `408` or a GitHub `5xx` —
 is reported as `AccessCheckFailed` and retried after a minute. That result is cached for the
@@ -935,7 +937,7 @@ spec:
   like a name, so `*` crosses neither `:` nor `/`. An NCP item matches
   on whatever `name` holds, a secret name or a 64-character secret ID. Allowing an NCP secret by name does
   not allow the same secret by ID, and globs never match an ID (an ID is hex, so a name glob could match
-  someone else's ID): list each ID exactly if items use it.
+  someone else's ID): list each ID exactly if items use it, or use `**` alone, which allows every ID too.
 - An `AwsParameterStore` item that reads a Secrets Manager secret through
   `/aws/reference/secretsmanager/<secret-id>` (also written as a parameter ARN) is checked against
   `awsSecretsManager`, with `<secret-id>` as the name, not against `awsParameterStore`. Written as a parameter
@@ -994,6 +996,7 @@ spec:
 | `octovault_github_rate_limit_remaining{resource,credential}` | gauge | `X-RateLimit-Remaining` as last seen, per credential fingerprint, until the window resets |
 | `octovault_github_rate_limit_total{resource,credential}` | gauge | `X-RateLimit-Limit` |
 | `octovault_github_rate_limit_reset_timestamp_seconds{resource,credential}` | gauge | Unix time at which the window resets |
+| `octovault_github_rate_limit_label_collisions` | gauge | Usage values not reported because another token has the same `credential` fingerprint; that label then shows the token with the fewest remaining requests |
 | `octovault_github_requests_total{kind,code}` | counter | Requests issued, by endpoint kind and status code |
 | `octovault_github_conditional_hits_total{kind}` | counter | `304` responses — these do **not** consume rate limit |
 | `octovault_github_rate_limited_total{kind}` | counter | Requests rejected by a primary or secondary rate limit |

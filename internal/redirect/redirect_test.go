@@ -198,3 +198,23 @@ func TestIsRedirect(t *testing.T) {
 		require.False(t, IsRedirect(code), code)
 	}
 }
+
+// 같은 origin 안의 루프로 MaxRequests 번 보낸 뒤 멈춘 응답만 Exhausted 다. 다른 origin 이라서 멈춘 응답은 아니다.
+func TestExhausted_OnlyForALoopWithinTheOrigin(t *testing.T) {
+
+	rec := &recorder{}
+	loop := httptest.NewServer(rec.handler(func(path string) string { return path }))
+	defer loop.Close()
+
+	resp := get(t, SameOrigin(loop.Client(), originOf(t, loop.URL)), loop.URL+"/x")
+	require.Equal(t, http.StatusFound, resp.StatusCode)
+	require.Len(t, rec.paths, MaxRequests)
+	require.True(t, Exhausted(resp))
+
+	away := httptest.NewServer(rec.handler(func(string) string { return "https://elsewhere.example/x" }))
+	defer away.Close()
+
+	resp = get(t, SameOrigin(away.Client(), originOf(t, away.URL)), away.URL+"/x")
+	require.Equal(t, http.StatusFound, resp.StatusCode)
+	require.False(t, Exhausted(resp))
+}

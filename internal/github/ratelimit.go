@@ -23,7 +23,8 @@ const (
 
 	// SecondaryRateLimitBackoff Retry-After 없이 secondary rate limit 을 받았을 때의 첫 대기 시간. GitHub 는 이때
 	// 최소 1분을 기다리고, 계속 걸리면 대기 시간을 지수적으로 늘리라고 안내한다. 연속으로 걸릴 때마다 두 배로
-	// 늘리고 MaxRateLimitBackoff 를 넘지 않는다. 같은 토큰의 요청이 한 번이라도 통과하면 처음부터 센다.
+	// 늘리고 MaxRateLimitBackoff 를 넘지 않는다. 마지막 대기 구간이 열린 뒤에 보낸 같은 토큰의 요청이 한 번이라도
+	// 통과하면 처음부터 센다.
 	SecondaryRateLimitBackoff = time.Minute
 )
 
@@ -48,6 +49,8 @@ type RateLimit struct {
 
 // RateLimitError rate limit 으로 거절된 요청. 호출자는 RetryAfter 만큼 기다려야 한다.
 type RateLimitError struct {
+	// StatusCode GitHub 가 돌려준 상태 코드(403/429). 성공 응답에서 할당량을 다 쓴 것을 알고 보내지 않은
+	// 요청이면, 보냈을 때 GitHub 가 돌려줄 403 이다.
 	StatusCode int
 	Kind       LimitKind
 	Snapshot   RateLimit
@@ -75,20 +78,9 @@ func (e *RateLimitError) Error() string {
 	return fmt.Sprintf("%d %s rate limit exhausted; retry after %s", e.StatusCode, e.Kind, retry)
 }
 
-// AsRateLimitError 에러 체인에서 RateLimitError 를 꺼낸다.
-func AsRateLimitError(err error) (*RateLimitError, bool) {
-	var rle *RateLimitError
-	if errors.As(err, &rle) {
-
-		return rle, true
-	}
-
-	return nil, false
-}
-
 // RetryAfterFor rate limit 에러라면 권장 대기 시간을 반환한다.
 func RetryAfterFor(err error) (time.Duration, bool) {
-	if rle, ok := AsRateLimitError(err); ok {
+	if rle, ok := errors.AsType[*RateLimitError](err); ok {
 
 		return rle.RetryAfter, true
 	}

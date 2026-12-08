@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -184,7 +185,7 @@ func TestFetcher_Fetch_CommitLookupFailure_ReturnsContentWithoutRevision(t *test
 	}
 
 	values, rev, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/" + owner, Repository: repo, Path: valuesPath, Ref: ""}), token)
-	_, ok := AsRevisionLookupError(err)
+	_, ok := errors.AsType[*RevisionLookupError](err)
 	require.True(t, ok, "got %v", err)
 	require.Equal(t, []byte("foo: bar\n"), values, "받은 내용은 그대로 돌려줘야 한다")
 	require.Empty(t, rev, "blob SHA 로 대신하면 안 된다")
@@ -208,7 +209,7 @@ func TestFetcher_Fetch_NoCommitForPath_ReturnsContentWithoutRevision(t *testing.
 	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}, RevisionFromCommit: true})
 
 	values, rev, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
-	_, ok := AsRevisionLookupError(err)
+	_, ok := errors.AsType[*RevisionLookupError](err)
 	require.True(t, ok, "got %v", err)
 	require.ErrorContains(t, err, "no commit found")
 	require.Equal(t, []byte("a: 1"), values)

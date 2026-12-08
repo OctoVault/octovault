@@ -304,13 +304,14 @@ func TestExternalSecretAllowlist_ParameterStoreSecretsManagerReference(t *testin
 }
 
 // NCP 시크릿 ID 는 hex 라 이름용 glob 이 다른 시크릿의 ID 와도 맞을 수 있다. ID 는 목록에 그대로 적혀야 허용한다.
+// "**" 하나는 모든 것을 일부러 허용하는 값이라 예외다(TestExternalSecretAllowlist_DoubleStarAllowsEveryProvider).
 func TestExternalSecretAllowlist_NcpIDNeedsExactEntry(t *testing.T) {
 
 	ncp := &fakeNcpProvider{values: map[string]map[string]string{ncpTestSecretID: {"active": "v"}}}
 	rec := &OctoVaultReconciler{NcpSM: ncp}
 	item := valuesItem{Type: "NcpSecretManager", Name: ncpTestSecretID}
 
-	for _, pattern := range []string{ncpTestSecretID[:1] + "*", ncpTestSecretID[:4] + "**", "**"} {
+	for _, pattern := range []string{ncpTestSecretID[:1] + "*", ncpTestSecretID[:4] + "**", ncpTestSecretID[:1] + "**", "*"} {
 
 		_, _, f := rec.resolveSecretItem(allowlistCtx(&octovaultv1alpha1.ExternalSecretsAllowlist{NcpSecretManager: rulesFor(anyNamespace, pattern)}, true), "K", item)
 		require.NotNil(t, f, pattern)
@@ -319,6 +320,30 @@ func TestExternalSecretAllowlist_NcpIDNeedsExactEntry(t *testing.T) {
 	assert.Empty(t, ncp.calls)
 
 	_, _, f := rec.resolveSecretItem(allowlistCtx(&octovaultv1alpha1.ExternalSecretsAllowlist{NcpSecretManager: rulesFor(anyNamespace, ncpTestSecretID)}, true), "K", item)
+	require.Nil(t, f)
+	assert.Len(t, ncp.calls, 1)
+}
+
+// "**" 하나는 provider 와 이름의 형태(NCP ID, ARN, 이름)에 상관없이 모두 허용한다. README 와 CRD 설명이 약속하는
+// 뜻이다. NCP ID 를 막아도 같은 시크릿을 이름으로 읽을 수 있으므로 막아서 지키는 것이 없다.
+func TestExternalSecretAllowlist_DoubleStarAllowsEveryProvider(t *testing.T) {
+
+	cases := []struct{ provider, name string }{
+		{extsrc.ProviderNcpSecretManager, ncpTestSecretID},
+		{extsrc.ProviderNcpSecretManager, "team-a-db"},
+		{extsrc.ProviderAwsSecretsManager, "arn:aws:secretsmanager:ap-northeast-2:999999999999:secret:db-AbCdEf"},
+		{extsrc.ProviderAwsSecretsManager, "team-a/db"},
+		{extsrc.ProviderAwsParameterStore, "/team-a/db"},
+	}
+	for _, tc := range cases {
+
+		assert.True(t, allowedBy(tc.provider, "**", tc.name), "%s %s", tc.provider, tc.name)
+	}
+
+	ncp := &fakeNcpProvider{values: map[string]map[string]string{ncpTestSecretID: {"active": "v"}}}
+	rec := &OctoVaultReconciler{NcpSM: ncp}
+	_, _, f := rec.resolveSecretItem(allowlistCtx(&octovaultv1alpha1.ExternalSecretsAllowlist{NcpSecretManager: rulesFor(anyNamespace, "**")}, true),
+		"K", valuesItem{Type: "NcpSecretManager", Name: ncpTestSecretID})
 	require.Nil(t, f)
 	assert.Len(t, ncp.calls, 1)
 }

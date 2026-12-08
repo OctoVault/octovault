@@ -431,7 +431,7 @@ func (r *OctoVaultReconciler) tryFetch(ctx context.Context, access repoAccess) (
 
 	// 내용은 받았고 커밋 revision 만 알아내지 못했다. 동기화는 그대로 진행한다. 커밋 조회가 rate limit 에
 	// 걸렸어도 마찬가지다. 다음 조회는 Fetcher 가 리셋 시각까지 막고, 그때 아래의 RateLimited 로 물러난다.
-	if lookupErr, ok := ghclient.AsRevisionLookupError(err); ok {
+	if lookupErr, ok := errors.AsType[*ghclient.RevisionLookupError](err); ok {
 
 		logf.FromContext(ctx).Info("commit revision lookup failed; syncing the fetched values without a resolved revision",
 			"repository", access.content.Repo(), "path", access.content.Path(), "error", lookupErr.Error())

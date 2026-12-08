@@ -200,22 +200,25 @@ func isARN(name string) bool {
 
 // allowedBy pattern 이 provider 의 name 을 허용하는지.
 //
+// "**" 하나는 모든 것을 일부러 허용하는 값이라 provider 와 name 의 형태(NCP ID, ARN)에 상관없이 가장 먼저 허용한다.
+// 아래의 ID·ARN 규칙은 이름용 패턴이 뜻하지 않게 맞는 것을 막는 규칙이지, 모두 허용한 목록을 좁히는 규칙이 아니다.
+//
 // NCP 는 name 이 16자 이상이면 시크릿 ID 로 읽는다(ncpsm.IsSecretIDRef). ID 는 hex 라 이름용 패턴("d*", "cafe**")이
 // 다른 팀 시크릿의 ID 와도 맞을 수 있으므로, ID 는 목록에 그대로 적힌 경우에만 허용한다.
 //
 // AWS 이름은 컨트롤러 자격증명의 계정과 리전에서 찾지만, ARN 은 다른 계정(리소스 정책으로 공유된 시크릿)도
 // 가리킬 수 있다. 그래서 ARN 은 "arn:" 으로 시작하는 패턴으로만 허용한다(arnMatches). 이름 패턴이 ARN 원문에
 // glob 으로 맞으면 "*" 하나가 "arn:aws:secretsmanager:...:999999999999:secret:db-AbCdEf" 같은 다른 계정의 ARN 과도
-// 맞는다. "**" 하나만은 예외다. 모든 이름을 일부러 허용하는 값이므로 ARN 도 허용한다.
+// 맞는다.
 func allowedBy(provider, pattern, name string) bool {
-	if provider == extsrc.ProviderNcpSecretManager && ncpsm.IsSecretIDRef(name) {
-
-		return pattern == name
-	}
-
 	if pattern == "**" {
 
 		return true
+	}
+
+	if provider == extsrc.ProviderNcpSecretManager && ncpsm.IsSecretIDRef(name) {
+
+		return pattern == name
 	}
 
 	if isARN(name) || isARN(pattern) {

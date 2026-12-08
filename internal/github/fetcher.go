@@ -192,18 +192,6 @@ func (e *RevisionLookupError) Unwrap() error {
 	return e.Err
 }
 
-// AsRevisionLookupError 에러 체인에서 RevisionLookupError 를 꺼낸다.
-func AsRevisionLookupError(err error) (*RevisionLookupError, bool) {
-
-	var rle *RevisionLookupError
-	if errors.As(err, &rle) {
-
-		return rle, true
-	}
-
-	return nil, false
-}
-
 // contentRequest src 저장소의 fp 파일을 받는 contents API 요청.
 func (f *Fetcher) contentRequest(src ContentRef, fp, refParam, token, kind string) contentRequest {
 

@@ -32,12 +32,12 @@ func TestTokenGate_SharesRejectedToken(t *testing.T) {
 	src := mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml"})
 
 	_, _, err := f.Fetch(context.Background(), src, "revoked")
-	require.True(t, IsAccessDenied(err), "got %v", err)
+	require.ErrorAs(t, err, new(*AccessDeniedError), "got %v", err)
 	require.Len(t, stub.requests, 1)
 
-	require.True(t, IsAccessDenied(checkErr(c.CheckAccess(context.Background(), "github.com/acme", "revoked"))))
+	require.ErrorAs(t, checkErr(c.CheckAccess(context.Background(), "github.com/acme", "revoked")), new(*AccessDeniedError))
 	_, _, err = f.Fetch(context.Background(), src, "revoked")
-	require.True(t, IsAccessDenied(err), "got %v", err)
+	require.ErrorAs(t, err, new(*AccessDeniedError), "got %v", err)
 	require.Len(t, stub.requests, 1, "the rejected token is not sent again")
 
 	require.NoError(t, checkErr(c.CheckAccess(context.Background(), "github.com/acme", "rotated")))
@@ -47,4 +47,39 @@ func TestTokenGate_SharesRejectedToken(t *testing.T) {
 	now = now.Add(RejectedTokenTTL)
 	_, _, _ = f.Fetch(context.Background(), src, "revoked")
 	require.Greater(t, len(stub.requests), sent, "the token is tried again after the TTL")
+}
+
+// 토큰이 유효한지는 TokenGate 한 곳이 정한다. 다른 클라이언트가 401 을 받았거나 토큰이 rate limit 대기 중이면, 캐시에
+// 남은 성공으로 접근 가능하다고 보고하지 않는다. 그러지 않으면 OctoVault 가 모두 401 로 실패하는 동안에도
+// OctoRepository 는 GIT_CRED_TTL 내내 접근 가능하다고 보고한다. 게이트가 막는 동안 요청은 나가지 않는다.
+func TestAccessChecker_CachedSuccessYieldsToTokenGate(t *testing.T) {
+
+	now := time.Unix(1_700_000_000, 0)
+	gate := NewTokenGate(func() time.Time { return now })
+	stub := &stubRT{t: t}
+	stub.handler = func(*http.Request) (*http.Response, error) {
+		return jsonResp(http.StatusOK, []any{}), nil
+	}
+	c := NewAccessChecker(AccessOptions{HTTPClient: &http.Client{Transport: stub}, TokenGate: gate})
+	check := func(token string) error {
+		return checkErr(c.CheckAccess(context.Background(), "github.com/acme", token))
+	}
+
+	require.NoError(t, check("revoked"))
+	require.NoError(t, check("limited"))
+	sent := len(stub.requests)
+
+	require.Nil(t, observeOn(gate, "revoked", jsonResp(http.StatusUnauthorized, nil)))
+	err := check("revoked")
+	require.ErrorAs(t, err, new(*AccessDeniedError), "got %v", err)
+
+	require.NotNil(t, observeOn(gate, "limited", secondaryLimited()))
+	_, limited := RetryAfterFor(check("limited"))
+	require.True(t, limited)
+	require.Equal(t, sent, len(stub.requests), "the gate refuses without sending")
+
+	// 대기가 끝나면 다시 확인한다.
+	now = now.Add(SecondaryRateLimitBackoff)
+	require.NoError(t, check("limited"))
+	require.Greater(t, len(stub.requests), sent)
 }

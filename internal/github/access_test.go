@@ -390,12 +390,12 @@ func TestAccessChecker_TransientFailure_CachedBrieflyNotDenied(t *testing.T) {
 
 			err := checkErr(c.CheckAccess(ctx, "github.com/acme", "tok"))
 			require.Error(t, err)
-			require.False(t, IsAccessDenied(err), "일시적 실패를 접근 거부로 분류하면 안 된다")
+			require.NotErrorAs(t, err, new(*AccessDeniedError), "일시적 실패를 접근 거부로 분류하면 안 된다")
 
 			_, limited := RetryAfterFor(err)
 			require.False(t, limited)
 
-			te, ok := AsTransientAccessError(err)
+			te, ok := errors.AsType[*TransientAccessError](err)
 			require.True(t, ok, "got %v", err)
 			require.Equal(t, DefaultAccessTransientTTL, te.RetryAfter)
 			require.Len(t, stub.requests, 1, "조직 프로브가 일시적으로 실패하면 사용자 프로브를 보내지 않는다")
@@ -405,7 +405,7 @@ func TestAccessChecker_TransientFailure_CachedBrieflyNotDenied(t *testing.T) {
 			now = now.Add(20 * time.Second)
 
 			err = checkErr(c.CheckAccess(ctx, "github.com/acme", "tok"))
-			te, ok = AsTransientAccessError(err)
+			te, ok = errors.AsType[*TransientAccessError](err)
 			require.True(t, ok, "got %v", err)
 			require.Equal(t, DefaultAccessTransientTTL-20*time.Second, te.RetryAfter)
 			require.Len(t, stub.requests, 1)
@@ -441,7 +441,7 @@ func TestAccessChecker_DefinitiveDenials(t *testing.T) {
 			c := newTestChecker(t, stub, &now)
 
 			err := checkErr(c.CheckAccess(ctx, "github.com/acme", "tok"))
-			require.True(t, IsAccessDenied(err), "got %v", err)
+			require.ErrorAs(t, err, new(*AccessDeniedError), "got %v", err)
 		})
 	}
 }
@@ -465,7 +465,7 @@ func TestAccessChecker_MixedFailure_IsNotDenied(t *testing.T) {
 
 	err := checkErr(c.CheckAccess(ctx, "github.com/someone", "tok"))
 	require.Error(t, err)
-	require.False(t, IsAccessDenied(err))
+	require.NotErrorAs(t, err, new(*AccessDeniedError))
 	require.Len(t, stub.requests, 2)
 
 	require.Error(t, checkErr(c.CheckAccess(ctx, "github.com/someone", "tok")))
@@ -496,7 +496,7 @@ func TestAccessChecker_TransientSummary_IsStable(t *testing.T) {
 	for range 2 {
 
 		err := checkErr(c.CheckAccess(ctx, "github.com/acme", "tok"))
-		te, ok := AsTransientAccessError(err)
+		te, ok := errors.AsType[*TransientAccessError](err)
 		require.True(t, ok, "got %v", err)
 		require.Contains(t, apierr.Detail(err), "140.82.", "원본 에러는 로그용으로 남아야 한다")
 		require.NotContains(t, err.Error(), "140.82.", "status 로 가는 문구에는 주소가 없다")
@@ -549,7 +549,7 @@ func TestAccessChecker_ConcurrentChecks_ShareOneProbe(t *testing.T) {
 		for range callers {
 
 			err := <-errs
-			_, ok := AsTransientAccessError(err)
+			_, ok := errors.AsType[*TransientAccessError](err)
 			require.True(t, ok, "got %v", err)
 		}
 
@@ -583,7 +583,7 @@ func TestAccessChecker_PreferUser_Denied_DoesNotRepeatUserProbe(t *testing.T) {
 	revoked = true
 
 	err := checkErr(c.CheckAccess(ctx, "github.com/eugene", "tok"))
-	require.True(t, IsAccessDenied(err), "got %v", err)
+	require.ErrorAs(t, err, new(*AccessDeniedError), "got %v", err)
 	require.Len(t, stub.requests, 4, "사용자 프로브와 조직 프로브를 한 번씩만 보낸다")
 	require.Contains(t, stub.requests[2].URL.Path, "/users/eugene/repos")
 	require.Contains(t, stub.requests[3].URL.Path, "/orgs/eugene/repos")

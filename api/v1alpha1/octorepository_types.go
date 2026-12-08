@@ -103,7 +103,7 @@ type OctoRepositorySpec struct {
 // (/aws/reference/secretsmanager/<secret-id>, also as a parameter ARN) reads a Secrets Manager
 // secret, so it is checked against AwsSecretsManager with <secret-id> as the name.
 // An NcpSecretManager item that references a secret by ID is allowed only by an entry equal to
-// that ID: name globs never match an ID.
+// that ID (or by "**" alone, which allows everything): name globs never match an ID.
 type ExternalSecretsAllowlist struct {
 	// AwsSecretsManager entries for AwsSecretManager items (a secret name or ARN, as written).
 	// At most 256 entries.

@@ -28,6 +28,10 @@ type requestMeta struct {
 	kind  string
 	token string
 	fp    tokenFingerprint
+
+	// admittedAt TokenGate 가 이 요청을 보내도 된다고 허용한 시각(admit). 응답이 지금 대기 구간이 열린 뒤에 보낸
+	// 요청의 것인지 가리는 데 쓴다.
+	admittedAt time.Time
 }
 
 type requestMetaKey struct{}
@@ -122,10 +126,16 @@ func newAPIClient(hc *http.Client, base *url.URL, userAgent string, gate *TokenG
 	return apiClient{hc: c, gate: gate}
 }
 
-// drainAndClose 커넥션 재사용을 위해 남은 바디를 버리고 닫는다.
+// maxDrainBytes drainAndClose 가 커넥션을 다시 쓰려고 읽어 버리는 바디의 최대 크기. 성공 응답(조직 저장소 목록
+// per_page=1 만 해도 6KB 를 넘는다)도 끝까지 읽을 만큼 크고, 큰 바디 때문에 오래 붙잡히지 않을 만큼 작게 잡는다.
+// 이보다 남았으면 그냥 닫고 커넥션을 버린다. 오류 바디를 들여다보는 한도(maxErrorBodyBytes)와는 목적이 다르다.
+const maxDrainBytes = 64 << 10
+
+// drainAndClose 커넥션 재사용을 위해 남은 바디를 버리고 닫는다. HTTP/1.1 은 바디를 끝까지 읽어야 커넥션을 풀에
+// 돌려준다. Go 1.27 의 Transport 는 닫을 때 스스로 읽지만 go.mod 가 허용하는 Go 1.26 은 그러지 않는다.
 func drainAndClose(resp *http.Response) {
 
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBodyBytes))
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxDrainBytes))
 	_ = resp.Body.Close()
 }
 
@@ -194,6 +204,13 @@ func responseError(resp *http.Response) error {
 
 	case redirect.IsRedirect(code):
 		// Location 은 담지 않는다. 다른 호스트의 주소가 status 메시지에 남지 않게 한다.
+		if redirect.Exhausted(resp) {
+
+			// 같은 origin 안에서 끝나지 않는 리다이렉트. 다른 origin 으로 가는 리다이렉트와 고칠 곳이 다르다.
+			return &AccessDeniedError{StatusCode: code, Message: fmt.Sprintf(
+				"%d redirect not followed: stopped after %d requests in a redirect loop", code, redirect.MaxRequests)}
+		}
+
 		return &AccessDeniedError{StatusCode: code,
 			Message: fmt.Sprintf("%d redirect not followed: only redirects within the GitHub API origin are followed", code)}
 

@@ -31,6 +31,12 @@ var (
 	RateLimitResetDesc = prometheus.NewDesc("octovault_github_rate_limit_reset_timestamp_seconds",
 		"Unix timestamp at which the GitHub REST API rate limit window resets.",
 		[]string{labelResource, labelCredential}, nil)
+
+	// RateLimitLabelCollisionsDesc credential 라벨(토큰 지문의 앞 32비트)이 다른 토큰과 겹쳐 내보내지 않은 사용량
+	// 수. 라벨 하나에는 남은 수가 가장 적은 토큰의 값만 내보낸다. 0 이 아니면 위 게이지가 여러 토큰을 합친 값이다.
+	RateLimitLabelCollisionsDesc = prometheus.NewDesc("octovault_github_rate_limit_label_collisions",
+		"GitHub rate limit usage values not exported because another credential has the same credential label.",
+		nil, nil)
 )
 
 // GitHub REST API 요청 관측 지표.

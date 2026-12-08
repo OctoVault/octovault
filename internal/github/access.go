@@ -102,14 +102,6 @@ func (e *AccessDeniedError) Is(target error) bool {
 	return target == errNotFound && e.StatusCode == http.StatusNotFound
 }
 
-// IsAccessDenied 에러 체인에 확정적인 접근 거부(AccessDeniedError)가 있는지 확인한다.
-func IsAccessDenied(err error) bool {
-
-	var denied *AccessDeniedError
-
-	return errors.As(err, &denied)
-}
-
 func denied(status int, format string, args ...any) error {
 
 	return &AccessDeniedError{StatusCode: status, Message: fmt.Sprintf(format, args...)}
@@ -151,21 +143,9 @@ func (e *TransientAccessError) Unwrap() error {
 	return e.Err
 }
 
-// AsTransientAccessError 에러 체인에서 TransientAccessError 를 꺼낸다.
-func AsTransientAccessError(err error) (*TransientAccessError, bool) {
-
-	var te *TransientAccessError
-	if errors.As(err, &te) {
-
-		return te, true
-	}
-
-	return nil, false
-}
-
 // transientAccess 일시적 실패(apierr.IsTemporary)를 이 owner 의 검증 실패로 감싼다. 그 밖의 에러는 그대로 돌려준다.
 func transientAccess(spec probeSpec, err error) error {
-	if ae, ok := apierr.As(err); ok && ae.Temporary {
+	if ae, ok := errors.AsType[*apierr.Error](err); ok && ae.Temporary {
 
 		return &TransientAccessError{Subject: spec.subject, Owner: spec.owner, Cause: ae.Msg, Err: err}
 	}
@@ -235,9 +215,10 @@ func (a *AccessChecker) CheckAccess(ctx context.Context, org, token string) (Acc
 		return AccessResult{}, err
 	}
 
-	key := fingerprintOf(token).scopedKey(owner)
+	fp := fingerprintOf(token)
+	key := fp.scopedKey(owner)
 
-	if e, ok := a.fresh(key); ok {
+	if e, ok := a.fresh(key, fp); ok {
 
 		ovmetrics.CredentialCheckCacheTotal.WithLabelValues("hit").Inc()
 
@@ -263,7 +244,7 @@ func (a *AccessChecker) CheckAccess(ctx context.Context, org, token string) (Acc
 		}()
 
 		// 앞선 호출이 방금 채웠을 수 있다.
-		if e, ok := a.fresh(key); ok {
+		if e, ok := a.fresh(key, fp); ok {
 
 			return e, nil
 		}
@@ -288,10 +269,20 @@ func (a *AccessChecker) CheckAccess(ctx context.Context, org, token string) (Acc
 }
 
 // fresh 아직 만료되지 않은 캐시 항목.
-func (a *AccessChecker) fresh(key string) (accessEntry, bool) {
+//
+// 성공 항목은 TokenGate 가 이 토큰을 막고 있으면(401 로 거절했거나 rate limit 대기 중) 쓰지 않는다. 토큰이 유효한지는
+// 게이트 한 곳이 정한다. 다른 클라이언트(Fetcher)가 받은 401 을 모른 채 캐시된 성공을 돌려주면, 그 토큰을 쓰는
+// OctoVault 가 모두 실패하는 동안 OctoRepository 는 TTL 내내 접근 가능하다고 보고한다. 쓰지 않은 항목은 캐시에서
+// 놓친 것처럼 다시 검증하고, 게이트가 보내지 않고 거절한 결과가 그 자리를 채운다.
+func (a *AccessChecker) fresh(key string, fp tokenFingerprint) (accessEntry, bool) {
 
 	e, ok := a.cache.Get(key)
 	if !ok || !a.now().Before(e.expiresAt) {
+
+		return accessEntry{}, false
+	}
+
+	if e.err == nil && a.api.gate.blocks(fp) {
 
 		return accessEntry{}, false
 	}
@@ -339,7 +330,7 @@ type probeOutcome struct {
 // 값을 그대로 돌려주면 캐시에 오래 머물수록 호출자가 만료 시각을 넘겨서까지 기다린다. rate limit 은 캐시하지
 // 않는다(TokenGate 가 남은 시간으로 다시 계산해 준다).
 func cachedError(e accessEntry, now time.Time) error {
-	if te, ok := AsTransientAccessError(e.err); ok {
+	if te, ok := errors.AsType[*TransientAccessError](e.err); ok {
 
 		fresh := *te
 		fresh.RetryAfter = max(e.expiresAt.Sub(now), time.Second)
@@ -384,7 +375,7 @@ func (a *AccessChecker) probe(ctx context.Context, target probeTarget) (probeOut
 			return probeOutcome{preferUser: true, limitedToPublic: limited}, nil
 		}
 
-		if !IsAccessDenied(err) {
+		if _, ok := errors.AsType[*AccessDeniedError](err); !ok {
 
 			return probeOutcome{preferUser: true}, err
 		}
@@ -398,7 +389,7 @@ func (a *AccessChecker) probe(ctx context.Context, target probeTarget) (probeOut
 		return probeOutcome{limitedToPublic: limited}, nil
 	}
 
-	if !IsAccessDenied(orgErr) {
+	if _, ok := errors.AsType[*AccessDeniedError](orgErr); !ok {
 
 		return probeOutcome{preferUser: target.preferUser}, orgErr
 	}
@@ -412,7 +403,7 @@ func (a *AccessChecker) probe(ctx context.Context, target probeTarget) (probeOut
 		}
 	}
 
-	if !IsAccessDenied(userErr) {
+	if _, ok := errors.AsType[*AccessDeniedError](userErr); !ok {
 
 		return probeOutcome{preferUser: target.preferUser}, userErr
 	}
@@ -430,12 +421,12 @@ func (a *AccessChecker) cacheTTLFor(err error) time.Duration {
 		return a.ttl
 	}
 
-	if IsAccessDenied(err) {
+	if _, ok := errors.AsType[*AccessDeniedError](err); ok {
 
 		return a.negativeTTL
 	}
 
-	if _, ok := AsTransientAccessError(err); ok {
+	if _, ok := errors.AsType[*TransientAccessError](err); ok {
 
 		return a.transientTTL
 	}

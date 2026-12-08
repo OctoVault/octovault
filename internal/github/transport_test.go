@@ -4,11 +4,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +23,7 @@ import (
 	ovmetrics "github.com/octovault/octovault/internal/metrics"
 
 	"github.com/octovault/octovault/internal/apierr"
+	"github.com/octovault/octovault/internal/redirect"
 )
 
 // Fetcher 와 AccessChecker 가 TokenGate 를 공유하면, 한쪽이 받은 rate limit 을 다른 쪽도 지켜
@@ -50,7 +55,7 @@ func TestTokenGate_SharedBetweenFetcherAndChecker(t *testing.T) {
 	c := NewAccessChecker(AccessOptions{HTTPClient: hc, TokenGate: gate})
 
 	_, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "limited")
-	_, limited := AsRateLimitError(err)
+	_, limited := errors.AsType[*RateLimitError](err)
 	require.True(t, limited)
 	require.Len(t, stub.requests, 1)
 
@@ -60,7 +65,7 @@ func TestTokenGate_SharedBetweenFetcherAndChecker(t *testing.T) {
 	retryAfter, limited := RetryAfterFor(err)
 	require.True(t, limited)
 	require.Equal(t, 6*time.Minute, retryAfter, "RetryAfter 는 남은 시간이어야 한다")
-	_, transient := AsTransientAccessError(err)
+	_, transient := errors.AsType[*TransientAccessError](err)
 	require.False(t, transient, "게이트의 거절은 전송 실패가 아니라 rate limit 이다")
 	require.Len(t, stub.requests, 1, "검증기도 리셋 전에는 요청을 보내지 않아야 한다")
 
@@ -173,20 +178,23 @@ func TestResponseError_Classifies(t *testing.T) {
 
 			err := responseError(jsonResp(tc.status, tc.body))
 			require.ErrorContains(t, err, tc.contains)
-			require.Equal(t, tc.denied, IsAccessDenied(err))
+			_, denied := errors.AsType[*AccessDeniedError](err)
+			require.Equal(t, tc.denied, denied)
 			require.Equal(t, tc.notFound, errors.Is(err, errNotFound))
 			require.Equal(t, tc.temporary, apierr.IsTemporary(err))
 		})
 	}
 }
 
-// 토큰 지문 하나에서 캐시 키와 메트릭 라벨이 나온다. 라벨 형식은 이전과 같아야 한다(대시보드 호환).
+// 토큰 지문 하나에서 캐시 키와 메트릭 라벨이 나온다. 라벨 형식은 이전과 같아야 한다(대시보드 호환). 토큰 없는
+// 요청은 없으므로(tokenFromSecret 이 빈 토큰을 거절한다) 라벨은 언제나 지문의 앞 32비트다.
 func TestTokenFingerprint(t *testing.T) {
 
-	require.Equal(t, "anonymous", fingerprintOf("").label())
-	require.Equal(t, "anonymous", fingerprintOf("  ").label())
-	sum := sha256.Sum256([]byte("tok"))
-	require.Equal(t, hex.EncodeToString(sum[:4]), fingerprintOf("tok").label())
+	for _, token := range []string{"tok", ""} {
+
+		sum := sha256.Sum256([]byte(token))
+		require.Equal(t, hex.EncodeToString(sum[:4]), fingerprintOf(token).label())
+	}
 	require.NotEqual(t, fingerprintOf("a").scopedKey("x"), fingerprintOf("b").scopedKey("x"))
 	require.NotContains(t, fingerprintOf("tok").scopedKey("x"), "tok")
 	require.Equal(t, fingerprintOf("tok"), fingerprintOf("tok"))
@@ -205,7 +213,7 @@ func TestAccessChecker_TooLargeBodyOnProbe_IsAccessDenied(t *testing.T) {
 	c := NewAccessChecker(AccessOptions{HTTPClient: &http.Client{Transport: stub}})
 
 	err := checkErr(c.CheckAccess(ctx, "github.com/acme", "tok"))
-	require.True(t, IsAccessDenied(err), "got %v", err)
+	require.ErrorAs(t, err, new(*AccessDeniedError), "got %v", err)
 	require.NotErrorIs(t, err, errTooLarge)
 }
 
@@ -261,7 +269,7 @@ func TestAPIClient_DoesNotFollowRedirectToAnotherOrigin(t *testing.T) {
 			c := NewAccessChecker(AccessOptions{BaseURL: mustURL(t, "https://ghe.corp/api/v3"), HTTPClient: &http.Client{Transport: stub}})
 
 			err := checkErr(c.CheckAccess(context.Background(), "github.com/acme", "secret-token"))
-			require.True(t, IsAccessDenied(err), "got %v", err)
+			require.ErrorAs(t, err, new(*AccessDeniedError), "got %v", err)
 			require.NotContains(t, err.Error(), "elsewhere", "the redirect target leaked into the message")
 			// 접근 확인은 조직 프로브가 거절되면 사용자 프로브를 보낸다. 어느 요청도 리다이렉트 대상으로 가지 않는다.
 			require.NotEmpty(t, stub.requests)
@@ -271,6 +279,84 @@ func TestAPIClient_DoesNotFollowRedirectToAnotherOrigin(t *testing.T) {
 			}
 		})
 	}
+}
+
+// 같은 origin 안에서 끝나지 않는 리다이렉트(루프)는 redirect.MaxRequests 번 보낸 뒤 멈춘다. 다른 origin 으로 가는
+// 리다이렉트와 원인이 다르므로 "같은 origin 만 따라간다"는 이유로 보고하지 않는다.
+func TestAPIClient_RedirectLoopHasItsOwnReason(t *testing.T) {
+
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		http.Redirect(w, r, r.URL.Path, http.StatusFound)
+	}))
+	defer srv.Close()
+
+	c := NewAccessChecker(AccessOptions{BaseURL: mustURL(t, srv.URL), HTTPClient: srv.Client()})
+
+	err := checkErr(c.CheckAccess(context.Background(), "github.com/acme", "tok"))
+	require.ErrorAs(t, err, new(*AccessDeniedError), "got %v", err)
+	require.Contains(t, err.Error(), "redirect loop")
+	require.NotContains(t, err.Error(), "only redirects within the GitHub API origin")
+	require.Equal(t, 2*redirect.MaxRequests, hits, "the org and the user probe each stop after MaxRequests requests")
+}
+
+// 성공 응답의 바디도 끝까지 읽고 닫아야 HTTP/1.1 커넥션을 다시 쓴다. 조직 저장소 목록(per_page=1) 응답은 6KB 를
+// 넘는다. 오류 바디를 들여다보는 한도(4KiB)로 버리면 성공한 프로브마다 커넥션(GHES 면 TLS 연결)을 새로 맺는다.
+func TestAccessChecker_ReusesConnectionAfterLargeSuccessBody(t *testing.T) {
+
+	repo := map[string]string{"description": strings.Repeat("x", 6500)}
+	var conns atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode([]any{repo})
+	}))
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+
+			conns.Add(1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+
+	c := NewAccessChecker(AccessOptions{BaseURL: mustURL(t, srv.URL), HTTPClient: srv.Client()})
+	for _, owner := range []string{"github.com/acme", "github.com/other"} {
+
+		require.NoError(t, checkErr(c.CheckAccess(context.Background(), owner, "tok")))
+	}
+	require.Equal(t, int32(1), conns.Load())
+}
+
+// drainAndClose 는 성공 응답 크기의 바디를 끝까지 읽고 닫는다. Go 1.27 의 Transport 는 닫을 때 스스로 남은 바디를
+// 읽지만 go.mod 가 허용하는 Go 1.26 은 그러지 않는다.
+func TestDrainAndClose_ReadsSuccessSizedBodyToEOF(t *testing.T) {
+
+	body := &countingBody{Reader: strings.NewReader(strings.Repeat("x", 6500))}
+	drainAndClose(&http.Response{Body: body})
+	require.True(t, body.closed)
+	require.Equal(t, 6500, body.read)
+}
+
+type countingBody struct {
+	io.Reader
+	read   int
+	closed bool
+}
+
+func (b *countingBody) Read(p []byte) (int, error) {
+
+	n, err := b.Reader.Read(p)
+	b.read += n
+
+	return n, err
+}
+
+func (b *countingBody) Close() error {
+
+	b.closed = true
+
+	return nil
 }
 
 // 다른 origin 의 응답 본문은 values 로 쓰이지 않는다. https 에서 http 로 내려간 뒤 경로 위의 공격자가 돌려준
@@ -298,7 +384,7 @@ func TestFetcher_IgnoresBodyBehindCrossOriginRedirect(t *testing.T) {
 	}), "secret-token")
 	require.Error(t, err)
 	require.Empty(t, values)
-	require.True(t, IsAccessDenied(err), "got %v", err)
+	require.ErrorAs(t, err, new(*AccessDeniedError), "got %v", err)
 	require.Len(t, stub.requests, 1)
 }
 
@@ -360,7 +446,7 @@ func TestDo_CountsRateLimitedResponseOnce_NotGateRefusals(t *testing.T) {
 		require.NoError(t, err)
 
 		_, err = hc.do(req)
-		_, limited := AsRateLimitError(err)
+		_, limited := errors.AsType[*RateLimitError](err)
 		require.True(t, limited)
 	}
 

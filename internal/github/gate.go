@@ -36,7 +36,7 @@ func (c apiClient) do(req *http.Request) (*http.Response, error) {
 
 	meta, _ := metaOf(req)
 
-	if err := c.gate.admit(meta); err != nil {
+	if err := c.gate.admit(&meta); err != nil {
 
 		return nil, err
 	}
@@ -102,7 +102,11 @@ type tokenState struct {
 	limit      *RateLimitError
 	limitUntil time.Time
 
-	// streak 연속해서 연 secondary rate limit 대기 구간의 수. 대기 시간을 지수적으로 늘리는 데 쓴다.
+	// limitOpened 마지막으로 대기 구간을 연 시각.
+	limitOpened time.Time
+
+	// streak 연속해서 연 secondary rate limit 대기 구간의 수. 대기 시간을 지수적으로 늘리는 데 쓴다. 마지막 대기
+	// 구간이 열린 뒤에 허용한 요청이 통과해야 지운다.
 	streak int
 
 	// rejectedUntil 401 을 받은 토큰을 다시 보내지 않는 시각.
@@ -144,9 +148,11 @@ func unauthorizedError() *AccessDeniedError {
 }
 
 // admit 요청을 보내도 되는지. 막혀 있으면 보내지 않고 돌려줄 에러. rate limit 의 RetryAfter 는 남은 시간이다.
-func (g *TokenGate) admit(meta requestMeta) error {
+// 허용한 시각은 meta.admittedAt 에 적는다(observe 가 응답이 어느 대기 구간 뒤의 것인지 가린다).
+func (g *TokenGate) admit(meta *requestMeta) error {
 
 	now := g.now()
+	meta.admittedAt = now
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -157,19 +163,48 @@ func (g *TokenGate) admit(meta requestMeta) error {
 		return nil
 	}
 
+	reason, err := st.refusal(now)
+	if err != nil {
+
+		ovmetrics.RequestsSuppressedTotal.WithLabelValues(meta.kind, reason).Inc()
+	}
+
+	return err
+}
+
+// blocks 지금 fp 로 보내면 admit 이 거절하는지. 상태를 바꾸거나 세지 않는 읽기 전용 조회다. 이 토큰에 대해
+// 기억한 결과(캐시)를 쓰기 전에 그 결과가 게이트의 판단과 어긋나지 않는지 확인하는 데 쓴다.
+func (g *TokenGate) blocks(fp tokenFingerprint) bool {
+
+	now := g.now()
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	st := g.tokens[fp]
+	if st == nil {
+
+		return false
+	}
+
+	_, err := st.refusal(now)
+
+	return err != nil
+}
+
+// refusal 이 토큰으로 지금 보내면 안 되는 이유(suppressed 메트릭의 reason)와 돌려줄 에러. 보내도 되면 nil.
+func (st *tokenState) refusal(now time.Time) (string, error) {
 	if rle := st.activeLimit(now); rle != nil {
 
-		ovmetrics.RequestsSuppressedTotal.WithLabelValues(meta.kind, "rate_limited").Inc()
-		return rle
+		return "rate_limited", rle
 	}
 
 	if st.rejectedUntil.After(now) {
 
-		ovmetrics.RequestsSuppressedTotal.WithLabelValues(meta.kind, "rejected_token").Inc()
-		return unauthorizedError()
+		return "rejected_token", unauthorizedError()
 	}
 
-	return nil
+	return "", nil
 }
 
 // observe 최종 응답에서 이 토큰에 대해 알게 된 것을 기억한다. 응답이 rate limit 이면 호출자에게 돌려줄 에러.
@@ -178,6 +213,9 @@ func (g *TokenGate) admit(meta requestMeta) error {
 // 같은 토큰의 요청 여럿이 동시에 나가 있다가 함께 rate limit 을 받으면, 첫 응답이 대기 구간을 열고 나머지는
 // 그 구간을 그대로 쓴다. 응답마다 연속 횟수를 올리면 한 번의 버스트로 대기 시간이 곧바로 상한(1시간)까지
 // 늘어난다. GitHub 는 최소 1분을 기다리고, 기다린 뒤에도 계속 걸릴 때만 지수적으로 늘리라고 안내한다.
+//
+// 연속 횟수는 지금 대기 구간이 열린 뒤에 허용한 요청이 통과했을 때만 지운다. 그 전에 나간 요청의 성공은
+// "기다린 뒤에는 통과했다"는 뜻이 아니다. 그 응답으로 지우면 버스트가 이어지는 동안에도 대기가 1분에 머문다.
 func (g *TokenGate) observe(meta requestMeta, resp *http.Response, peek []byte) *RateLimitError {
 
 	now := g.now()
@@ -192,17 +230,29 @@ func (g *TokenGate) observe(meta requestMeta, resp *http.Response, peek []byte) 
 		st.usage[snap.Resource] = snap
 	}
 
-	// 익명 요청(토큰 없음)의 401 은 토큰에 대한 판정이 아니다. 리다이렉트는 같은 origin 으로만 따라가고 그
-	// hop 에는 토큰이 붙으므로(redirect.SameOrigin, authTransport), 최종 응답은 토큰을 보낸 요청의 응답이다.
-	if resp.StatusCode == http.StatusUnauthorized && meta.token != "" {
+	// 401 은 이 토큰에 대한 판정이다. 리다이렉트는 같은 origin 으로만 따라가고 그 hop 에도 토큰이 붙으므로
+	// (redirect.SameOrigin, authTransport), 최종 응답은 언제나 토큰을 보낸 요청의 응답이다.
+	if resp.StatusCode == http.StatusUnauthorized {
 
 		st.rejectedUntil = now.Add(RejectedTokenTTL)
 	}
 
 	limitKind, limited := isRateLimited(resp.StatusCode, resp.Header, snap, peek)
 	if !limited {
+		if meta.admittedAt.After(st.limitOpened) {
 
-		st.streak = 0
+			st.streak = 0
+		}
+
+		// 성공 응답이 core 할당량을 다 썼다고 알려 주면 다음 요청은 403 을 받는다. 리셋 시각까지 보내지 않는다.
+		// GitHub 는 x-ratelimit-reset 전에 다시 보내지 말라고 안내하고, go-github 도 보내기 전에 막는다
+		// (checkRateLimitBeforeDo). 이 응답 자체는 성공이므로 그대로 돌려준다. secondary 대기가 아니므로 연속
+		// 횟수는 바꾸지 않는다.
+		if quotaExhausted(snap, now) && st.activeLimit(now) == nil {
+
+			st.openLimit(http.StatusForbidden, LimitPrimary, snap, clampBackoff(snap.Reset.Sub(now)), now)
+		}
+
 		return nil
 	}
 
@@ -218,17 +268,31 @@ func (g *TokenGate) observe(meta requestMeta, resp *http.Response, peek []byte) 
 		st.streak++
 	}
 
-	retryAfter := retryAfterFrom(resp.Header, snap, limitKind, st.streak, now)
+	st.openLimit(resp.StatusCode, limitKind, snap, retryAfterFrom(resp.Header, snap, limitKind, st.streak, now), now)
+
+	return st.activeLimit(now)
+}
+
+// quotaExhausted 응답의 사용량이 core 할당량을 다 썼고 리셋 시각이 아직 오지 않았는지. 이 패키지의 요청(contents,
+// commits, 저장소 목록)은 모두 core 를 쓴다. 다른 자원(search 등)의 0 은 그 요청들을 막을 이유가 아니다.
+func quotaExhausted(snap RateLimit, now time.Time) bool {
+
+	return snap.Known && snap.Remaining == 0 && snap.Resource == "core" && snap.Reset.After(now)
+}
+
+// openLimit 새 대기 구간을 연다. status 는 GitHub 가 이 토큰의 요청에 돌려준(성공 응답에서 할당량을 다 쓴 것을
+// 알았으면 돌려줄) 상태 코드다.
+func (st *tokenState) openLimit(status int, kind LimitKind, snap RateLimit, retryAfter time.Duration, now time.Time) {
+
 	st.limit = &RateLimitError{
-		StatusCode: resp.StatusCode,
-		Kind:       limitKind,
+		StatusCode: status,
+		Kind:       kind,
 		Snapshot:   snap,
 		RetryAfter: retryAfter,
 		Until:      now.Add(retryAfter).Truncate(time.Second),
 	}
 	st.limitUntil = now.Add(retryAfter)
-
-	return st.activeLimit(now)
+	st.limitOpened = now
 }
 
 // touch fp 의 상태(없으면 만든다). 새 토큰을 넣을 때 잊어도 되는 토큰을 지워, 다시 쓰이지 않는 토큰(교체된
@@ -291,18 +355,26 @@ func (g *TokenGate) Describe(ch chan<- *prometheus.Desc) {
 	ch <- ovmetrics.RateLimitRemainingDesc
 	ch <- ovmetrics.RateLimitTotalDesc
 	ch <- ovmetrics.RateLimitResetDesc
+	ch <- ovmetrics.RateLimitLabelCollisionsDesc
 }
 
 // Collect prometheus.Collector. 수집할 때 기억하는 상태에서 값을 만든다. 리셋 시각이 지난 사용량과 잊은 토큰은
 // 내보내지 않는다. 응답마다 GaugeVec 에 값을 넣으면 교체된 토큰의 마지막 값이 영원히 남고(예: remaining=3),
 // 그 값으로 건 알림이 더는 쓰지 않는 토큰 때문에 계속 울린다.
+//
+// credential 라벨은 짧은 지문이라 두 토큰이 같은 라벨을 가질 수 있다(tokenFingerprint.label). Collector 는 같은
+// 이름과 라벨의 시계열을 두 번 내보내면 안 된다. 그러면 Registry.Gather 가 실패하고 /metrics 전체가 에러가 된다.
+// 그래서 (라벨, 자원)마다 남은 수가 가장 적은 사용량 하나만 내보내고(한도에 가까운 쪽을 가리지 않는다), 가린 수를
+// RateLimitLabelCollisionsDesc 로 내보낸다.
 func (g *TokenGate) Collect(ch chan<- prometheus.Metric) {
 
 	now := g.now()
 
-	g.mu.Lock()
-	defer g.mu.Unlock()
+	type series struct{ cred, resource string }
+	picked := map[series]RateLimit{}
+	collisions := 0
 
+	g.mu.Lock()
 	for fp, st := range g.tokens {
 
 		cred := fp.label()
@@ -312,15 +384,44 @@ func (g *TokenGate) Collect(ch chan<- prometheus.Metric) {
 				continue
 			}
 
-			ch <- prometheus.MustNewConstMetric(ovmetrics.RateLimitRemainingDesc, prometheus.GaugeValue, float64(snap.Remaining), res, cred)
-			if snap.Limit > 0 {
+			key := series{cred: cred, resource: res}
+			prev, dup := picked[key]
+			if dup {
 
-				ch <- prometheus.MustNewConstMetric(ovmetrics.RateLimitTotalDesc, prometheus.GaugeValue, float64(snap.Limit), res, cred)
+				collisions++
 			}
-			if !snap.Reset.IsZero() {
 
-				ch <- prometheus.MustNewConstMetric(ovmetrics.RateLimitResetDesc, prometheus.GaugeValue, float64(snap.Reset.Unix()), res, cred)
+			if !dup || tighter(snap, prev) {
+
+				picked[key] = snap
 			}
 		}
 	}
+	g.mu.Unlock()
+
+	for key, snap := range picked {
+
+		ch <- prometheus.MustNewConstMetric(ovmetrics.RateLimitRemainingDesc, prometheus.GaugeValue, float64(snap.Remaining), key.resource, key.cred)
+		if snap.Limit > 0 {
+
+			ch <- prometheus.MustNewConstMetric(ovmetrics.RateLimitTotalDesc, prometheus.GaugeValue, float64(snap.Limit), key.resource, key.cred)
+		}
+		if !snap.Reset.IsZero() {
+
+			ch <- prometheus.MustNewConstMetric(ovmetrics.RateLimitResetDesc, prometheus.GaugeValue, float64(snap.Reset.Unix()), key.resource, key.cred)
+		}
+	}
+
+	ch <- prometheus.MustNewConstMetric(ovmetrics.RateLimitLabelCollisionsDesc, prometheus.GaugeValue, float64(collisions))
+}
+
+// tighter a 가 b 보다 한도에 가까운지. 남은 수가 적은 쪽, 같으면 리셋이 늦은 쪽이다. 수집할 때마다 map 순서와
+// 상관없이 같은 값을 고르도록 순서를 정해 둔다.
+func tighter(a, b RateLimit) bool {
+	if a.Remaining != b.Remaining {
+
+		return a.Remaining < b.Remaining
+	}
+
+	return a.Reset.After(b.Reset)
 }

@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -176,7 +177,7 @@ func TestFetcher_PrimaryRateLimit_IsTypedError(t *testing.T) {
 	require.True(t, limited, "403 + remaining=0 은 rate limit 으로 분류해야 한다")
 	require.Equal(t, 12*time.Minute, retryAfter)
 
-	rle, ok := AsRateLimitError(err)
+	rle, ok := errors.AsType[*RateLimitError](err)
 	require.True(t, ok)
 	require.Equal(t, LimitPrimary, rle.Kind)
 	require.Equal(t, 5000, rle.Snapshot.Limit)
@@ -207,7 +208,7 @@ func TestFetcher_SecondaryRateLimit_UsesRetryAfter(t *testing.T) {
 	_, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "tok")
 	require.Error(t, err)
 
-	rle, ok := AsRateLimitError(err)
+	rle, ok := errors.AsType[*RateLimitError](err)
 	require.True(t, ok)
 	require.Equal(t, LimitSecondary, rle.Kind)
 	require.Equal(t, 45*time.Second, rle.RetryAfter)
@@ -234,7 +235,7 @@ func TestFetcher_Forbidden_WithQuotaLeft_IsNotRateLimit(t *testing.T) {
 	_, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "tok")
 	require.Error(t, err)
 
-	_, limited := AsRateLimitError(err)
+	_, limited := errors.AsType[*RateLimitError](err)
 	require.False(t, limited, "할당량이 남은 403 은 권한 오류로 다뤄야 한다")
 	require.Contains(t, err.Error(), "403 forbidden")
 }
@@ -255,7 +256,7 @@ func TestFetcher_TooManyRequests_IsRateLimit(t *testing.T) {
 	_, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "tok")
 	require.Error(t, err)
 
-	rle, ok := AsRateLimitError(err)
+	rle, ok := errors.AsType[*RateLimitError](err)
 	require.True(t, ok)
 	require.Equal(t, FallbackRateLimitBackoff, rle.RetryAfter, "헤더가 없으면 폴백 백오프를 쓴다")
 }
@@ -329,7 +330,7 @@ func TestTokenGate_SecondaryStreak(t *testing.T) {
 	waits := make([]time.Duration, 0, 3)
 	for range 3 {
 
-		rle, ok := AsRateLimitError(checkErr(c.CheckAccess(context.Background(), "github.com/acme", "tok")))
+		rle, ok := errors.AsType[*RateLimitError](checkErr(c.CheckAccess(context.Background(), "github.com/acme", "tok")))
 		require.True(t, ok)
 		waits = append(waits, rle.RetryAfter)
 		now = now.Add(rle.RetryAfter)
@@ -341,7 +342,7 @@ func TestTokenGate_SecondaryStreak(t *testing.T) {
 
 	// acme 의 성공은 캐시되므로 다른 owner 로 같은 토큰을 다시 보낸다.
 	limited = true
-	rle, ok := AsRateLimitError(checkErr(c.CheckAccess(context.Background(), "github.com/other", "tok")))
+	rle, ok := errors.AsType[*RateLimitError](checkErr(c.CheckAccess(context.Background(), "github.com/other", "tok")))
 	require.True(t, ok)
 	require.Equal(t, time.Minute, rle.RetryAfter, "a request that got through resets the streak")
 }
@@ -430,19 +431,19 @@ func TestFetcher_DoesNotCallGitHubBeforeRateLimitResets(t *testing.T) {
 	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}, TokenGate: NewTokenGate(func() time.Time { return now })})
 
 	_, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
-	_, isLimited := AsRateLimitError(err)
+	_, isLimited := errors.AsType[*RateLimitError](err)
 	require.True(t, isLimited)
 	require.Len(t, stub.requests, 1)
 
 	now = now.Add(20 * time.Second)
 	_, _, err = f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
-	rle, isLimited := AsRateLimitError(err)
+	rle, isLimited := errors.AsType[*RateLimitError](err)
 	require.True(t, isLimited, "still limited: answered from memory")
 	require.Len(t, stub.requests, 1, "no request may be sent before the reset")
 	require.Equal(t, 40*time.Second, rle.RetryAfter, "RetryAfter is the time left")
 
 	_, _, err = f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "other-token")
-	_, isLimited = AsRateLimitError(err)
+	_, isLimited = errors.AsType[*RateLimitError](err)
 	require.True(t, isLimited)
 	require.Len(t, stub.requests, 2, "other tokens have their own limit")
 

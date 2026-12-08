@@ -66,6 +66,31 @@ func SameOrigin(c *http.Client, origin string) *http.Client {
 	return &cp
 }
 
+// Exhausted resp 가 같은 origin 으로 가는 리다이렉트인데 이미 MaxRequests 번의 요청을 보내서 따라가지 않은
+// 것인지(리다이렉트 루프). SameOrigin 이 다른 origin 이라서 따라가지 않은 리다이렉트와 원인이 다르므로, 호출자가
+// 다른 이유로 보고할 수 있게 한다. 보낸 요청 수는 Request.Response(그 요청을 만든 리다이렉트 응답)를 거슬러 센다.
+// net/http 는 리다이렉트로 만든 요청에만 이 필드를 채운다.
+func Exhausted(resp *http.Response) bool {
+	if !IsRedirect(resp.StatusCode) || resp.Request == nil || resp.Request.URL == nil {
+
+		return false
+	}
+
+	loc, err := resp.Location()
+	if err != nil || Origin(loc) != Origin(resp.Request.URL) {
+
+		return false
+	}
+
+	sent := 1
+	for req := resp.Request; req.Response != nil && req.Response.Request != nil; req = req.Response.Request {
+
+		sent++
+	}
+
+	return sent >= MaxRequests
+}
+
 // Never c 를 복사해 어떤 리다이렉트도 따라가지 않게 한다. 서명한 요청처럼 다른 경로나 호스트로 다시 보내면
 // 안 되는 클라이언트가 쓴다. 호출자의 클라이언트는 바꾸지 않는다.
 func Never(c *http.Client) *http.Client {

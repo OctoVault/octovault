@@ -585,7 +585,7 @@ func TestFileSource_FailureIsPermanent(t *testing.T) {
 
 	_, err = c.Key(context.Background())
 	require.Error(t, err)
-	_, ok := apierr.As(err)
+	_, ok := errors.AsType[*apierr.Error](err)
 	require.True(t, ok, "classified through apierr")
 	require.False(t, apierr.IsTemporary(err))
 }
