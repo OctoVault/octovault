@@ -28,6 +28,7 @@ import (
 	"github.com/octovault/octovault/internal/extsrc/ttlcache"
 	ovmetrics "github.com/octovault/octovault/internal/metrics"
 	"github.com/octovault/octovault/internal/ncp/signer"
+	"github.com/octovault/octovault/internal/redirect"
 
 	"github.com/octovault/octovault/internal/apierr"
 )
@@ -209,7 +210,10 @@ func New(endpoint string, keys KeySource, opts ...Option) (*Provider, error) {
 	for _, opt := range opts {
 		opt(p)
 	}
-	p.http = withoutRedirects(p.http)
+	// 리다이렉트는 따라가지 않는다. Go 의 http.Client 는 리다이렉트할 때 Authorization 과 Cookie 외의 헤더는
+	// 그대로 다시 보낸다. 따라가면 서명 헤더가 다른 호스트나 http 로 나가고, 서명에는 호스트가 들어가지 않으므로
+	// 5분 안에 같은 경로로 재전송해 시크릿을 꺼낼 수 있다. 3xx 응답은 그대로 받아 오류로 처리한다.
+	p.http = redirect.Never(p.http)
 
 	ttl := p.cacheOpts.TTL
 	if ttl <= 0 {
@@ -224,20 +228,6 @@ func New(endpoint string, keys KeySource, opts ...Option) (*Provider, error) {
 	p.relistEvery = min(relistInterval, ttl)
 
 	return p, nil
-}
-
-// withoutRedirects c 를 복사해 리다이렉트를 따라가지 않게 한다. Go 의 http.Client 는 리다이렉트할 때
-// Authorization 과 Cookie 외의 헤더는 그대로 다시 보낸다. 따라가면 서명 헤더가 다른 호스트나 http 로
-// 나가고, 서명에는 호스트가 들어가지 않으므로 5분 안에 같은 경로로 재전송해 시크릿을 꺼낼 수 있다.
-// 3xx 응답은 그대로 받아 오류로 처리한다.
-func withoutRedirects(c *http.Client) *http.Client {
-
-	cp := *c
-	cp.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
-
-	return &cp
 }
 
 func parseEndpoint(endpoint string) (*url.URL, error) {

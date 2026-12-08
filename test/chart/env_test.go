@@ -1,10 +1,12 @@
 package chart
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -308,19 +310,67 @@ func TestEnv_IntegerSettings(t *testing.T) {
 		"controller.env.MAX_WORKERS", "non-integer value 1.5")
 }
 
-// controller.env 의 모든 키가 컨테이너에 도착한다. 예전에는 차트가 아는 키만 렌더링해, 예를 들어
-// --set controller.env.REQUIRE_ALLOWED_NAMESPACES=true 가 조용히 빠졌다.
-func TestEnv_RendersEveryKey(t *testing.T) {
+// assertTemplateRejected 스키마 검증을 켜고(Helm 기본) 끄고 모두, 템플릿의 메시지로 거절되는지 본다. 스키마가
+// 먼저 거절하면 사용자는 넣을 곳을 알려 주는 메시지를 보지 못한다.
+func assertTemplateRejected(t *testing.T, values map[string]any, msg string) {
 
-	env := envOf(t, manager(t, deployment(t, map[string]any{"controller": map[string]any{
-		"env": map[string]any{"REQUIRE_ALLOWED_NAMESPACES": true, "NCP_SM_TTL": "5m", "GIT_REF": "dev"},
-	}})))
+	t.Helper()
+	for name, r := range map[string]func(*testing.T, map[string]any) (string, error){
+		"schema": render, "no schema": renderNoSchema,
+	} {
+		out, err := r(t, values)
+		require.Error(t, err, "%s: accepted %v: %s", name, values, out)
+		assert.Contains(t, out, msg, name)
+	}
+}
 
-	assert.Equal(t, "true", env["REQUIRE_ALLOWED_NAMESPACES"].Value)
-	assert.Equal(t, "5m", env["NCP_SM_TTL"].Value)
-	assert.Equal(t, "dev", env["GIT_REF"].Value)
+// controller.env 는 차트가 아는 키만 받는다. 다른 키는 조용히 버리지도, 그대로 렌더링하지도 않고 넣을 곳을
+// 알려 주며 실패한다. 버리면 켰다고 믿은 설정(REQUIRE_ALLOWED_NAMESPACES)이 꺼진 채 배포되고, 그대로 렌더링하면
+// extraEnv 에 붙은 검사를 비켜 가는 두 번째 길이 된다.
+func TestEnv_RejectsUnknownKeys(t *testing.T) {
 
-	out, err := render(t, map[string]any{"controller": map[string]any{"env": map[string]any{"BAD NAME": "x"}}})
-	require.Error(t, err, out)
-	assert.Contains(t, out, "not a valid environment variable name")
+	owners := map[string]string{
+		"REQUIRE_ALLOWED_NAMESPACES":        "controller.tenancy",
+		"REQUIRE_EXTERNAL_SECRET_ALLOWLIST": "controller.tenancy",
+		"NCP_SM_TTL":                        "controller.ncp",
+		"NCLOUD_ACCESS_KEY_ID":              "controller.ncp",
+		"HTTPS_PROXY":                       "controller.extraEnv",
+		"BAD NAME":                          "controller.extraEnv",
+	}
+	for name, owner := range owners {
+		t.Run(name, func(t *testing.T) {
+
+			assertTemplateRejected(t, ctrlEnv(name, "x"),
+				fmt.Sprintf("controller.env has the unknown key %q; set it through %s", name, owner))
+		})
+	}
+}
+
+// NCP 가 켜져 있을 때 자격증명 출처는 controller.ncp 로만 정한다. controller.env 로 정적 키나 Server Role 을
+// 넣으면 Pod Identity 를 고른 차트 설정이 조용히 바뀌고(정적 키가 먼저다), 키가 Deployment 에 평문으로 남는다.
+func TestEnv_NCPCredentialSourceCannotComeFromEnv(t *testing.T) {
+
+	for _, name := range []string{"NCLOUD_ACCESS_KEY_ID", "NCLOUD_SECRET_KEY", "NCP_USE_SERVER_ROLE", "NCP_SM_ENABLED"} {
+		t.Run(name, func(t *testing.T) {
+
+			assertTemplateRejected(t, map[string]any{
+				"serviceAccount": map[string]any{"name": "ov"},
+				"controller": map[string]any{
+					"ncp": map[string]any{"enabled": true, "podIdentity": true},
+					"env": map[string]any{name: "x"},
+				},
+			}, fmt.Sprintf("controller.env has the unknown key %q", name))
+		})
+	}
+}
+
+// GIT_SCHEMA_FILE 은 컨트롤러가 더는 읽지 않는다. 이전 릴리스의 values 를 그대로 쓰는 업그레이드
+// (helm upgrade --reuse-values)가 깨지지 않게 받되 렌더링하지 않는다.
+func TestEnv_RemovedKeyIsAcceptedAndNotRendered(t *testing.T) {
+
+	for _, render := range []func(*testing.T, map[string]any) *appsv1.Deployment{deployment, deploymentNoSchema} {
+
+		env := envOf(t, manager(t, render(t, ctrlEnv("GIT_SCHEMA_FILE", "schema.json"))))
+		assert.NotContains(t, env, "GIT_SCHEMA_FILE")
+	}
 }

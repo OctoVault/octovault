@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/octovault/octovault/internal/apierr"
+	"github.com/octovault/octovault/internal/redirect"
 )
 
 // Fetcher 와 AccessChecker 는 같은 http.RoundTripper 체인으로 GitHub 를 부른다.
@@ -99,6 +99,11 @@ func (o apiClientOptions) build() (baseURL string, hc *http.Client, gate *TokenG
 }
 
 // newAPIClient hc 를 복사해 Transport 를 GitHub 체인으로 감싼다. 호출자의 클라이언트는 바꾸지 않는다.
+//
+// 리다이렉트는 API 와 같은 origin 으로 가는 것만 따라간다(redirect.SameOrigin). GitHub API 의 리다이렉트(이름이
+// 바뀌거나 옮겨진 저장소)는 같은 origin 이다. 다른 곳으로 가는 리다이렉트를 따라가면 토큰은 떼더라도 그 응답
+// 본문이 GitHub 의 응답인 것처럼 ConfigMap/Secret 에 들어간다. 따라가지 않은 3xx 는 responseError 가 확정적인
+// 거절로 분류한다.
 func newAPIClient(hc *http.Client, baseURL, userAgent string, gate *TokenGate) *http.Client {
 
 	base := hc.Transport
@@ -110,10 +115,10 @@ func newAPIClient(hc *http.Client, baseURL, userAgent string, gate *TokenGate) *
 	origin := ""
 	if u, err := url.Parse(baseURL); err == nil && u.Host != "" {
 
-		origin = canonicalOrigin(u)
+		origin = redirect.Origin(u)
 	}
 
-	c := *hc
+	c := redirect.SameOrigin(hc, origin)
 	c.Transport = &authTransport{
 		origin:    origin,
 		userAgent: userAgent,
@@ -123,7 +128,7 @@ func newAPIClient(hc *http.Client, baseURL, userAgent string, gate *TokenGate) *
 		},
 	}
 
-	return &c
+	return c
 }
 
 // do 요청을 보낸다. gateTransport 가 rate limit 으로 거절했으면 http.Client 가 씌운 *url.Error 를 벗겨
@@ -167,25 +172,6 @@ func observeRequest(req *http.Request, status int) {
 	}
 }
 
-// canonicalOrigin 토큰을 보낼 곳인지 비교하기 위한 형태(scheme 과 호스트, RFC 6454 의 origin). 대소문자를
-// 무시하고 scheme 의 기본 포트는 뗀다. "https://ghe.corp:443" 과 "https://GHE.corp" 는 같은 곳이다.
-//
-// 호스트만 비교하면 같은 호스트의 https → http 리다이렉트(잘못 설정된 GHES 나 프록시)에서 토큰을 평문으로
-// 다시 보낸다. 기본 포트를 떼면 두 URL 의 호스트가 같아지기 때문이다.
-func canonicalOrigin(u *url.URL) string {
-
-	scheme := strings.ToLower(u.Scheme)
-	host := strings.ToLower(u.Hostname())
-	port := u.Port()
-
-	if port == "" || (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
-
-		return scheme + "://" + host
-	}
-
-	return scheme + "://" + net.JoinHostPort(host, port)
-}
-
 // drainAndClose 커넥션 재사용을 위해 남은 바디를 버리고 닫는다.
 func drainAndClose(resp *http.Response) {
 
@@ -195,10 +181,10 @@ func drainAndClose(resp *http.Response) {
 
 // authTransport 인증과 공통 헤더를 붙인다.
 //
-// Authorization 은 API 와 같은 origin(scheme, 호스트, 포트)으로 가는 요청에만 붙인다. http.Client 는 다른 호스트로 리다이렉트될 때
-// 민감한 헤더를 떼는데, 이 transport 는 리다이렉트된 요청에도 다시 불리므로 직접 확인해야 한다.
-// base URL 에서 origin 을 알아내지 못했으면(origin == "") 비교할 기준이 없으므로, 처음 보내는 요청에만 붙이고
-// 리다이렉트된 요청에는 붙이지 않는다.
+// Authorization 은 API 와 같은 origin(scheme, 호스트, 포트)으로 가는 요청에만 붙인다. 클라이언트의 리다이렉트
+// 정책(redirect.SameOrigin)이 이미 다른 origin 으로는 따라가지 않지만, 토큰을 내보내는 마지막 자리이므로 여기서도
+// 확인한다. base URL 에서 origin 을 알아내지 못했으면(origin == "") 비교할 기준이 없으므로 처음 보내는 요청에만
+// 붙인다.
 type authTransport struct {
 	origin    string
 	userAgent string
@@ -227,7 +213,7 @@ func (t *authTransport) sendsTokenTo(req *http.Request) bool {
 		return req.Response == nil
 	}
 
-	return canonicalOrigin(req.URL) == t.origin
+	return redirect.Origin(req.URL) == t.origin
 }
 
 // gateTransport 토큰별 rate limit 을 지킨다. 제한 중인 토큰은 요청을 보내지 않고, 403/429 가 rate limit 이면
@@ -487,8 +473,8 @@ func isTooLarge(resp *http.Response) bool {
 // responseError 성공이 아닌 응답을 분류한다. Fetcher 와 AccessChecker 가 공유하는 단일 분류기다.
 //
 // rate limit 인 403/429 는 gateTransport 가 이미 RateLimitError 로 바꿨으므로 여기 오는 403 은 권한 문제다.
-// 408 과 5xx 는 일시적 실패(apierr.Error, Temporary)다. 그 밖의 코드(401, 403, 404, 400, 410, 422, 451, 따라가지
-// 않은 3xx 등)는 같은 요청을 다시 보내도 결과가 같으므로 확정적인 거절(AccessDeniedError)이고, 404 는
+// 408 과 5xx 는 일시적 실패(apierr.Error, Temporary)다. 따라가지 않은 리다이렉트(다른 origin 이거나 너무 많은
+// 리다이렉트)도 거절로 다룬다. 그 밖의 코드(401, 403, 404, 400, 410, 422, 451 등)는 같은 요청을 다시 보내도 결과가 같으므로 확정적인 거절(AccessDeniedError)이고, 404 는
 // errors.Is(err, errNotFound) 로도 알 수 있다.
 func responseError(resp *http.Response) error {
 
@@ -505,7 +491,36 @@ func responseError(resp *http.Response) error {
 	case code == http.StatusRequestTimeout || code >= http.StatusInternalServerError:
 		return apierr.Temporary(apierr.StatusMessage(code), nil)
 
+	case redirect.IsRedirect(code):
+		// Location 은 담지 않는다. 다른 호스트의 주소가 status 메시지에 남지 않게 한다.
+		if httpsUpgrade(resp) {
+
+			// http 로 설정한 API 가 같은 호스트의 https 로 보낸다. 설정을 고치면 풀리므로 무엇을 고칠지 알려 준다.
+			return &AccessDeniedError{StatusCode: code, Message: fmt.Sprintf(
+				"%d redirect not followed: the GitHub API redirects to https on the same host; set GIT_API_URL to https", code)}
+		}
+
+		return &AccessDeniedError{StatusCode: code,
+			Message: fmt.Sprintf("%d redirect not followed: only redirects within the GitHub API origin are followed", code)}
+
 	default:
 		return &AccessDeniedError{StatusCode: code, Message: fmt.Sprintf("%d unexpected: GitHub rejected the request", code)}
 	}
+}
+
+// httpsUpgrade resp 가 http 요청을 같은 호스트의 https 로 보내는 리다이렉트인지.
+func httpsUpgrade(resp *http.Response) bool {
+
+	if resp.Request == nil || resp.Request.URL == nil || resp.Request.URL.Scheme != "http" {
+
+		return false
+	}
+
+	loc, err := resp.Location()
+	if err != nil {
+
+		return false
+	}
+
+	return loc.Scheme == "https" && strings.EqualFold(loc.Hostname(), resp.Request.URL.Hostname())
 }

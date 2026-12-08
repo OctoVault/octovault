@@ -74,6 +74,8 @@ controller:
     format: json
   enableHTTP2: false
   extraArgs: []            # 추가 플래그
+  # 아래 키만 받는다. 다른 키는 렌더링이 실패한다: 테넌트 경계(REQUIRE_*)는 tenancy, NCP(NCP_*, NCLOUD_*)는 ncp,
+  # 그 밖의 변수는 extraEnv 로 넣는다.
   env:
     # 컨트롤러 동시성 (컨트롤러가 동시에 처리할 작업 수). 0 또는 "" 이면 extraArgs 의 --max-workers
     # (없으면 컨트롤러 기본값 1)를 쓴다. 타입과 범위는 values.schema.json 과 템플릿이 검사한다.
