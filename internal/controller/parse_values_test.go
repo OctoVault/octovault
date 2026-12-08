@@ -92,7 +92,7 @@ spec:
 ---
 `))
 	require.Nil(t, f)
-	assert.Equal(t, "Secret", typ)
+	assert.Equal(t, secretKind{}, typ)
 	assert.Equal(t, map[string]string{"a": "b"}, doc.Metadata.Labels)
 	require.Len(t, doc.Spec.Data, 7)
 	require.NotNil(t, doc.Spec.Data[1].WithDecryption)
@@ -125,7 +125,7 @@ func TestParseValues_SkipsEmptyDocuments(t *testing.T) {
 	} {
 		doc, typ, f := parseValues([]byte(in))
 		require.Nil(t, f, in)
-		assert.Equal(t, "Secret", typ, in)
+		assert.Equal(t, secretKind{}, typ, in)
 		assert.Equal(t, []valuesItem{{Key: "A", Value: "v"}}, doc.Spec.Data, in)
 	}
 }

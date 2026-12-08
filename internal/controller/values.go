@@ -7,7 +7,6 @@ import (
 	"io"
 	"strings"
 
-	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 	"go.yaml.in/yaml/v3"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
@@ -68,26 +67,28 @@ func (r *OctoVaultReconciler) validate(valuesYAML, schemaJSON []byte) *syncFailu
 	return nil
 }
 
-func parseValues(valuesYAML []byte) (valuesDoc, string, *syncFailure) {
+// parseValues values.yaml 을 풀고 검사한다. metadata.type 은 여기서 한 번 targetKind 로 바꾸므로, 그 뒤로는
+// 검사하지 않은 문자열로 종류를 찾는 곳이 없다.
+func parseValues(valuesYAML []byte) (valuesDoc, targetKind, *syncFailure) {
 
 	doc, err := decodeValues(valuesYAML)
 	if err != nil {
 
-		return doc, "", &syncFailure{reason: "ParseFailed", msg: fmt.Sprintf("yaml parse failed: %v", err)}
+		return doc, nil, &syncFailure{reason: "ParseFailed", msg: fmt.Sprintf("yaml parse failed: %v", err)}
 	}
 
-	resolvedType := strings.TrimSpace(doc.Metadata.Type)
-	if resolvedType != string(octovaultv1alpha1.OutputConfigMap) && resolvedType != string(octovaultv1alpha1.OutputSecret) {
+	kind := targetKindOf(strings.TrimSpace(doc.Metadata.Type))
+	if kind == nil {
 
-		return doc, "", &syncFailure{reason: "InvalidType", msg: "metadata.type must be 'ConfigMap' or 'Secret'"}
+		return doc, nil, &syncFailure{reason: "InvalidType", msg: "metadata.type must be 'ConfigMap' or 'Secret'"}
 	}
 
 	if f := validateDataKeys(doc.Spec.Data); f != nil {
 
-		return doc, "", f
+		return doc, nil, f
 	}
 
-	return doc, resolvedType, nil
+	return doc, kind, nil
 }
 
 // validateDataKeys data 항목의 키가 대상(ConfigMap/Secret)에 쓸 수 있는 키인지 본다. 키는 앞뒤 공백을 뗀
