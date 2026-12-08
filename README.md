@@ -154,7 +154,7 @@ stringData:
   # passwordEncoding: base64     # optional, if password is base64 text
 ```
 
-- Label: `octovault.it/repository: "true"` — required. The controller can read every Secret, and an `OctoRepository` is cluster-scoped, so without this opt-in anyone allowed to create an `OctoRepository` could point it at a token Secret they cannot read and have its private repositories copied into their namespace. A Secret without the label is reported as `CredentialsNotFound`. Changes to a labelled Secret re-verify the `OctoRepository`s that reference it right away. Leading and trailing whitespace (such as the newline `kubectl create secret --from-file` keeps) is removed from the token.
+- Label: `octovault.it/repository: "true"` — required. The controller can read every Secret, and an `OctoRepository` is cluster-scoped, so without this opt-in anyone allowed to create an `OctoRepository` could point it at a token Secret they cannot read and have its private repositories copied into their namespace. A Secret without the label is reported as `CredentialsNotFound`. A change to a labelled Secret's data (a rotated token, say) re-verifies the `OctoRepository`s that reference it right away, and re-syncs the `OctoVault`s that use those `OctoRepository`s without waiting for their poll. Metadata-only edits to the Secret do not. Leading and trailing whitespace (such as the newline `kubectl create secret --from-file` keeps) is removed from the token.
 - The `OctoRepository` must be created explicitly; the operator does not create one from the Secret.
 
 ### OctoVault (namespaced)
@@ -204,7 +204,7 @@ kubectl annotate octovault -n demo app-config reconcile.octovault.it/requestedAt
 kubectl annotate octorepository my-org reconcile.octovault.it/requestedAt="$(date +%s)" --overwrite
 ```
 The value handled last is recorded in `status.lastHandledReconcileAt`, so a script can wait until it matches
-what it wrote. A manual reconcile re-reads Git, but external source values and repository access checks are
+what it wrote. A request that finds nothing changed records only that, without a `Synced` event. A manual reconcile re-reads Git, but external source values and repository access checks are
 still served from their caches until those expire (`AWS_SM_TTL`, `AWS_PS_TTL`,
 `NCP_SM_TTL`, `GIT_CRED_TTL`).
 ### `values.yaml` format
@@ -332,8 +332,11 @@ wrong type or range (e.g. `replicaCount: "2"`, `rbac.create: "false"` as a strin
 `MAX_WORKERS: four`). No key is required, so `--reuse-values` from an older release still renders the defaults
 for settings that release lacks. The NCP flags and `GIT_REVISION_FROM_COMMIT` also accept `"true"`/`"false"`
 strings (e.g. from `--set-string`); other booleans must be real booleans. String settings that are often numeric
-(`image.tag`, `GIT_REF`, the TTLs) accept numbers too. The schema only reports mistakes early: the templates keep
-their own checks, so the same values still fail rendering with `--skip-schema-validation`.
+(`image.tag`, `GIT_REF`) accept numbers too. The TTLs must be Go durations with a unit (`90s`, `10m`, `1h30m`):
+the controller does not read a bare number such as `60`, so the schema does not accept one either. The schema
+follows the controller's own rules (`internal/config`), and the chart tests read the rendered environment with the
+controller's code to keep the two in step. The schema only reports mistakes early: the templates keep their own
+checks for what they would otherwise render wrongly, and the controller rejects the rest at startup.
 
 Common values:
 ```yaml
@@ -373,6 +376,12 @@ Breaking changes to check before upgrading:
   in the chart's `values.yaml`: any other key used to be dropped without notice (so
   `controller.env.REQUIRE_ALLOWED_NAMESPACES=true` deployed with the boundary off) and now fails rendering, naming
   where it goes instead (`controller.tenancy`, `controller.ncp` or `controller.extraEnv`).
+- **An explicit `--max-workers` now takes precedence over `MAX_WORKERS`.** `MAX_WORKERS` used to win, so the
+  chart documented `MAX_WORKERS: 0` as the way to let `--max-workers` in `controller.extraArgs` apply, but the
+  controller rejects `0` and did not start. Now a `--max-workers` given on the command line wins on its own
+  (flag, then `MAX_WORKERS`, then the default `1`), and `MAX_WORKERS: 0` fails rendering with a message: remove it,
+  or set a positive number or `""`. A bare number for a TTL (`AWS_SM_TTL: 60`) and a cache size over 100000 are
+  rejected by the schema too, since the controller would refuse them at startup.
 - **`GIT_SCHEMA_FILE` is removed.** It never did anything: no schema validator was ever wired in, so the file was
   not fetched. The chart no longer has `controller.env.GIT_SCHEMA_FILE`, and the `ValidateFailed` reason is gone.
 - **External items reject fields their type does not use.** `withDecryption` on an `AwsSecretManager` or
@@ -407,7 +416,13 @@ Breaking changes to check before upgrading:
 - **Temporary failures set `Ready=Unknown`.** Network errors, timeouts, 5xx and rate limits used to set
   `Ready=False` and phase `Failed`; they now set `Ready=Unknown` and leave the phase. Alerts on
   `Ready=False` fire only for failures that need a fix. The OctoRepository no longer emits a `Synced` event
-  alongside `Accessible`; watch `Accessible` instead.
+  alongside `Accessible`; watch `Accessible` instead. A failure to clean up the previous target after a type
+  or `targetName` change follows the same rule (it used to be `Failed` until the next poll). An AWS lookup
+  that never reached AWS because the controller has no credentials or region is a configuration error and sets
+  `Ready=False` (it used to show a temporary "network error"); an NCP Pod Identity or Server Role endpoint that
+  does not answer is temporary.
+- **AWS and NCP status messages carry the service's error code, not its message.** AWS's message can name the
+  controller's IAM role and a session that changes on every credential refresh; it is in the controller log.
 
 - **Credentials Secrets must carry `octovault.it/repository: "true"`.** Earlier releases read any Secret an
   `OctoRepository` pointed at, which let anyone allowed to create an `OctoRepository` use a token Secret they
@@ -592,7 +607,7 @@ kubectl apply -f config/crd/bases/      # CRDs
 | `REQUIRE_EXTERNAL_SECRET_ALLOWLIST` | Same as the `--require-external-secret-allowlist` flag: an external secret is fetched only if the `OctoRepository`'s `spec.externalSecrets` has an entry for its provider that matches the name and applies to the `OctoVault`'s namespace. Either the flag or this variable turns it on; a value that is not a boolean stops the controller at startup. The Helm chart sets it from `controller.tenancy.requireExternalSecretAllowlist`. | `false` |
 | `REQUIRE_ALLOWED_NAMESPACES` | Same as the `--require-allowed-namespaces` flag: an `OctoRepository` with an empty `allowedNamespaces` may not be used from any namespace. Either the flag or this variable turns it on; neither can turn off what the other turned on. A value that is not a boolean stops the controller at startup. The Helm chart sets it from `controller.tenancy.requireAllowedNamespaces`. | `false` |
 
-| `MAX_WORKERS`            | Concurrent reconciles per controller. Takes precedence over `--max-workers`. | `1` |
+| `MAX_WORKERS`            | Concurrent reconciles per controller. A `--max-workers` flag given on the command line takes precedence. | `1` |
 
 All of these are read once at startup. An empty value means "not set". A value that cannot be read (a duration
 without a unit such as `30`, `0s`, a number that is not a positive integer or is over the cap, a boolean such as
@@ -905,15 +920,18 @@ spec:
 
 | Metric | Type | Meaning |
 |---|---|---|
-| `octovault_github_rate_limit_remaining{resource,credential}` | gauge | `X-RateLimit-Remaining` as last seen, per credential fingerprint |
+| `octovault_github_rate_limit_remaining{resource,credential}` | gauge | `X-RateLimit-Remaining` as last seen, per credential fingerprint, until the window resets |
 | `octovault_github_rate_limit_total{resource,credential}` | gauge | `X-RateLimit-Limit` |
 | `octovault_github_rate_limit_reset_timestamp_seconds{resource,credential}` | gauge | Unix time at which the window resets |
 | `octovault_github_requests_total{kind,code}` | counter | Requests issued, by endpoint kind and status code |
 | `octovault_github_conditional_hits_total{kind}` | counter | `304` responses — these do **not** consume rate limit |
 | `octovault_github_rate_limited_total{kind}` | counter | Requests rejected by a primary or secondary rate limit |
+| `octovault_github_requests_suppressed_total{kind,reason}` | counter | Requests not sent because the token is still rate limited (`rate_limited`) or was rejected with `401` (`rejected_token`) |
 | `octovault_github_credential_check_cache_total{result}` | counter | PAT verification cache `hit`/`miss` |
 
-`credential` is a short non-reversible fingerprint of the token, never the token itself.
+`credential` is a short non-reversible fingerprint of the token, never the token itself. The three gauges are
+reported only until the window's reset time (or for an hour when GitHub sent no reset time), so a rotated token's
+last value does not stay behind and keep an alert firing.
 
 A healthy deployment shows `conditional_hits_total` growing at roughly the same rate as
 `requests_total`, and `rate_limit_remaining` staying flat. Alert on

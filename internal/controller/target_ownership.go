@@ -311,11 +311,10 @@ func (r *OctoVaultReconciler) releaseRenamedTargets(ctx context.Context, ov *oct
 type targetSource bool
 
 const (
-	// fromCache 메타데이터 캐시가 있는 종류(Secret)는 그 캐시에서 찾는다. 매 reconcile 마다 불러도 된다.
+	// fromCache 대상 메타데이터 캐시가 있으면 그 캐시에서 찾는다. 매 reconcile 마다 불러도 된다.
 	fromCache targetSource = false
 	// fromAPI 캐시를 거치지 않고 API 서버에서 찾는다(apiReader). 메타데이터 캐시는 managed-by 라벨로 범위가
-	// 좁혀져 있어 그 라벨이 지워진 대상이 보이지 않고, ConfigMap 캐시는 방금 만든 대상을 아직 받지 못했을 수
-	// 있다. 한 번뿐인 삭제 처리처럼 빠짐없이 찾아야 할 때 쓴다.
+	// 좁혀져 있어 그 라벨이 지워진 대상이 보이지 않고, 방금 만든 대상을 아직 받지 못했을 수 있다. 한 번뿐인 삭제 처리처럼 빠짐없이 찾아야 할 때 쓴다.
 	fromAPI targetSource = true
 )
 
@@ -368,13 +367,13 @@ func (r *OctoVaultReconciler) updateOwnedTargets(ctx context.Context, ov *octova
 	return errors.Join(errs...)
 }
 
-// ownedTargets ns 에서 owned 라벨이 붙은 kind 대상들. src 가 fromCache 이고 메타데이터 캐시가 있는 종류면 그
-// 캐시에서 메타데이터만 읽고(full 은 false), 아니면 전체 객체를 읽는다(full 은 true). 전체 객체는 fromCache 면
-// r.Client(ConfigMap 은 기본 캐시), fromAPI 면 API 서버에서 읽는다. 전체 객체는 이미 복사본이므로 호출자가 다시 읽지 않고 쓴다.
+// ownedTargets ns 에서 owned 라벨이 붙은 kind 대상들. src 가 fromCache 이고 대상 메타데이터 캐시가 있으면 그
+// 캐시에서 메타데이터만 읽고(full 은 false), 아니면 전체 객체를 API 서버에서 읽는다(full 은 true; r.Client 도 Secret 과
+// ConfigMap 은 캐시를 거치지 않는다). 전체 객체는 이미 복사본이므로 호출자가 다시 읽지 않고 쓴다.
 func (r *OctoVaultReconciler) ownedTargets(ctx context.Context, kind targetKind, ns string, owned client.MatchingLabels,
 	src targetSource) ([]client.Object, bool, error) {
 
-	if metadata := kind.metadataCache(r); metadata != nil && src == fromCache {
+	if metadata := r.targetMetadata(); metadata != nil && src == fromCache {
 
 		list := &metav1.PartialObjectMetadataList{}
 		list.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind(kind.name() + "List"))

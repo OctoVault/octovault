@@ -107,8 +107,9 @@ octovault.intEnv renders an integer setting as an env value (a string; octovault
 Numbers go through int64, so an unquoted large number does not render as 2e+06.
 Strings are passed through untouched, so an invalid value reaches the controller as written
 and is reported there, instead of being turned into "0". Other values (1.5, true) fail rendering
-instead of silently becoming 1 or 0. values.schema.json reports the same values earlier, but it can be skipped
-(helm --skip-schema-validation), so this check is the last line of defense.
+instead of silently becoming 1 or 0: that is a value the template itself would change, so only the template can
+catch it. The range (positive, at most 100000 for cache sizes) is the controller's rule (internal/config):
+values.schema.json repeats it for early feedback, and test/chart checks that both agree.
 Call it through octovault.intEnvFrom, which handles a missing key.
 */}}
 {{- define "octovault.intEnv" -}}
@@ -124,8 +125,7 @@ Call it through octovault.intEnvFrom, which handles a missing key.
 {{/*
 octovault.intEnvFrom renders key from the env map with octovault.intEnv, or default when the key is missing
 (e.g. helm upgrade --reuse-values from a release that predates the setting; a null in values also removes
-the key). A value that is present is passed through as is, so 0 or "" still reaches the controller and lets
-a --max-workers flag in extraArgs take over.
+the key). A value that is present is passed through as is, so "" reaches the controller and selects its default.
 Usage: include "octovault.intEnvFrom" (list .Values.controller.env "MAX_WORKERS" 1)
 */}}
 {{- define "octovault.intEnvFrom" -}}
@@ -139,11 +139,12 @@ Usage: include "octovault.intEnvFrom" (list .Values.controller.env "MAX_WORKERS"
 {{- end }}
 
 {{/*
-octovault.bool reads a flag strictly, like the controller does: a real bool, or the string "true"/"false"
-(any case, e.g. from --set-string). A missing value or "" is false. Anything else fails rendering, because Go
-templates treat every non-empty string as true, so "false" or "no" would turn the setting on, and the controller
-reads anything but "true" as off, so a typo would turn it off without a word. values.schema.json reports the same
-values earlier, but it can be skipped (helm --skip-schema-validation), so this check is the last line of defense.
+octovault.bool reads a flag strictly: a real bool, or the string "true"/"false" (any case, e.g. from
+--set-string). A missing value or "" is false. Anything else fails rendering, because Go templates treat every
+non-empty string as true, so "false" or "no" would turn the setting on. The value always renders as "true" or
+"false", which the controller (internal/config, strconv.ParseBool) reads the same way. values.schema.json reports
+the same values earlier, but it can be skipped (helm --skip-schema-validation), so this check is the last line of
+defense.
 Returns "true" or "". Usage: include "octovault.bool" (list .Values.x "x")
 */}}
 {{- define "octovault.bool" -}}
@@ -297,13 +298,17 @@ default for integer settings and "" for the others, as before.
 {{- fail (printf "controller.env has the unknown key %q; set it through %s (controller.env takes only %s)" $name $owner (join ", " $known)) -}}
 {{- end -}}
 {{- end -}}
-{{- $vars := list
-  (dict "name" "MAX_WORKERS" "value" (include "octovault.intEnvFrom" (list $env "MAX_WORKERS" 1)))
--}}
+{{- $maxWorkers := include "octovault.intEnvFrom" (list $env "MAX_WORKERS" 1) -}}
+{{- if eq (trim $maxWorkers) "0" -}}
+{{- /* 이전 차트에서 0 은 extraArgs 의 --max-workers 를 쓰라는 뜻이었다. 이제 명시한 --max-workers 는 MAX_WORKERS 보다
+       앞서므로 0 이 필요 없고, 컨트롤러는 0 을 거부한다. 시작하지 못하는 Pod 대신 여기서 알린다. */ -}}
+{{- fail "controller.env.MAX_WORKERS is 0, which no longer defers to --max-workers: a --max-workers flag in controller.extraArgs now takes precedence on its own. Set MAX_WORKERS to a positive number, or \"\" for the controller default (1)" -}}
+{{- end -}}
+{{- $vars := list (dict "name" "MAX_WORKERS" "value" $maxWorkers) -}}
 {{- range $strings -}}
 {{- $value := include "octovault.envValue" (index $env .) -}}
 {{- if eq . "GIT_REVISION_FROM_COMMIT" -}}
-{{- /* 컨트롤러는 "true" 외에는 모두 꺼짐으로 읽으므로, 오타("yes")가 조용히 꺼지지 않게 엄격하게 읽는다. */ -}}
+{{- /* 템플릿에서는 비어 있지 않은 문자열이 모두 참이라 "false" 가 켜짐이 된다. octovault.bool 로 읽어 "true"/"false" 로만 렌더링한다. */ -}}
 {{- $value = ternary "true" "false" (eq (include "octovault.bool" (list (index $env .) "controller.env.GIT_REVISION_FROM_COMMIT")) "true") -}}
 {{- end -}}
 {{- $vars = append $vars (dict "name" . "value" $value) -}}

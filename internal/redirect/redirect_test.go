@@ -134,6 +134,39 @@ func TestSameOrigin_StopsAfterMaxRequests(t *testing.T) {
 	require.Len(t, rec.paths, MaxRequests)
 }
 
+// 호출자의 CheckRedirect 는 따라갈 리다이렉트를 줄일 수만 있다. 같은 origin 이라도 호출자가 막으면 멈추고,
+// 호출자가 모두 허용해도 다른 origin 으로는 가지 않는다.
+func TestSameOrigin_KeepsTheCallersPolicy(t *testing.T) {
+
+	other := &recorder{}
+	otherSrv := httptest.NewServer(other.handler(func(string) string { return "" }))
+	defer otherSrv.Close()
+
+	rec := &recorder{}
+	srv := httptest.NewServer(rec.handler(func(path string) string {
+		switch path {
+		case "/old":
+			return "/new"
+		case "/away":
+			return otherSrv.URL + "/stolen"
+		}
+
+		return ""
+	}))
+	defer srv.Close()
+
+	strict := srv.Client()
+	strict.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp := get(t, SameOrigin(strict, originOf(t, srv.URL)), srv.URL+"/old")
+	require.Equal(t, http.StatusFound, resp.StatusCode, "followed a redirect the caller's policy stops")
+
+	open := srv.Client()
+	open.CheckRedirect = func(*http.Request, []*http.Request) error { return nil }
+	resp = get(t, SameOrigin(open, originOf(t, srv.URL)), srv.URL+"/away")
+	require.Equal(t, http.StatusFound, resp.StatusCode)
+	require.Empty(t, other.paths, "the caller's policy widened SameOrigin")
+}
+
 func TestNever(t *testing.T) {
 
 	rec := &recorder{}

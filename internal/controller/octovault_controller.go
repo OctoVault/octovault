@@ -123,10 +123,10 @@ type OctoVaultReconciler struct {
 }
 
 // +kubebuilder:rbac:groups=octovault.it,resources=octovaults,verbs=get;list;watch;update;patch
-// +kubebuilder:rbac:groups=octovault.it,resources=octovaults/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=octovault.it,resources=octovaults/status,verbs=get;patch
 // +kubebuilder:rbac:groups=octovault.it,resources=octovaults/finalizers,verbs=update
 // +kubebuilder:rbac:groups=octovault.it,resources=octorepositories,verbs=get;list;watch
-// +kubebuilder:rbac:groups="",resources=secrets;configmaps,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=secrets;configmaps,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 func (r *OctoVaultReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.Result, retErr error) {
@@ -298,29 +298,36 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 	// 5) 방금 적용한 것과 다른 종류의 대상이 이 OctoVault 소유로 남아 있으면 지운다(metadata.type 전환).
 	//
 	// "정리가 필요하다"는 기록을 상태에 따로 두지 않고 매번 확인한다. Ready reason 같은 기록은
-	// 사이에 끼는 다른 실패(FetchFailed 등)에 덮어써져 재시도가 사라질 수 있다. 확인은 캐시에서
-	// 하므로(ConfigMap 은 기본 캐시, Secret 은 메타데이터 캐시) 남은 대상이 없으면 API 호출이 없다.
+	// 사이에 끼는 다른 실패(FetchFailed 등)에 덮어써져 재시도가 사라질 수 있다. 확인은 대상
+	// 메타데이터 캐시에서 하므로(두 종류 모두) 남은 대상이 없으면 API 호출이 없다.
 	// 실패해도 ResolvedType 은 실제로 적용한 종류로 기록해 상태가 사실과 어긋나지 않게 한다.
 	// 정리는 이전 상태(ResolvedType 등)를 보므로 상태를 바꾸기 전에 한다(staleTargetExpected).
+	//
+	// 실패는 대상 쓰기와 같은 규칙으로 분류한다(kubeFailure). API 서버의 일시적인 실패(timeout, 5xx, 403)까지
+	// 영구 실패로 남기면 phase Failed 로 poll 주기 내내 기다린다.
 	var staleErrs []error
+	var staleMsgs []string
 	for _, stale := range otherTargetKinds(kind) {
 		if err := r.deleteStaleTarget(ctx, ov, stale); err != nil {
 
-			staleErrs = append(staleErrs, fmt.Errorf("the previous %s %s/%s: %w", stale.name(), targetNS, ov.Spec.TargetName, err))
+			staleErrs = append(staleErrs, err)
+			staleMsgs = append(staleMsgs, fmt.Sprintf("the previous %s %s/%s: %s", stale.name(), targetNS, ov.Spec.TargetName, kubeErrorSummary(err)))
 		}
 	}
 
 	// 6) targetName 을 바꾸기 전 이름으로 남은 대상을 놓아준다. 위와 같은 이유로 매번 확인한다.
 	if err := r.releaseRenamedTargets(ctx, ov); err != nil {
 
-		staleErrs = append(staleErrs, fmt.Errorf("release targets left under a previous targetName: %w", err))
+		staleErrs = append(staleErrs, err)
+		staleMsgs = append(staleMsgs, "release targets left under a previous targetName: "+kubeErrorSummary(err))
 	}
 
 	ov.Status = r.syncedStatus(ov, applied)
 	if len(staleErrs) > 0 {
 
-		return ctrl.Result{}, permanentFailure(octovaultv1alpha1.ReasonStaleTargetCleanupFailed,
-			fmt.Sprintf("applied %s but failed to clean up previous targets: %v", kind.name(), errors.Join(staleErrs...)))
+		return ctrl.Result{}, kubeFailure(octovaultv1alpha1.ReasonStaleTargetCleanupFailed,
+			fmt.Sprintf("applied %s but failed to clean up previous targets: %s", kind.name(), strings.Join(staleMsgs, "; ")),
+			errors.Join(staleErrs...))
 	}
 
 	return ctrl.Result{RequeueAfter: poll}, nil

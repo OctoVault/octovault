@@ -151,7 +151,7 @@ var _ = Describe("target Server-Side Apply", func() {
 			ObjectMeta: metav1.ObjectMeta{
 				Name:        targetKey.Name,
 				Namespace:   targetKey.Namespace,
-				Labels:      mergeLabels(buildSysLabels(&live, "rev0"), map[string]string{"legacy": "yes"}),
+				Labels:      mergeMetadata(buildSysLabels(&live, "rev0"), map[string]string{"legacy": "yes"}),
 				Annotations: buildSysAnnotations(&live, "oldhash"),
 			},
 			Data: map[string]string{"foo": "old", "stale": "x"},
@@ -354,7 +354,7 @@ var _ = Describe("target Server-Side Apply", func() {
 		restored := &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: cm.Name, Namespace: cm.Namespace,
-				Labels:      mergeLabels(cm.Labels, map[string]string{"velero.io/restore-name": "r1"}),
+				Labels:      mergeMetadata(cm.Labels, map[string]string{"velero.io/restore-name": "r1"}),
 				Annotations: cm.Annotations,
 			},
 			Data: cm.Data,

@@ -40,7 +40,20 @@ type APIError struct {
 	Hint       string
 }
 
+// Error 로그용 문자열. 서버가 준 message 를 담는다.
 func (e *APIError) Error() string {
+
+	return e.format(true)
+}
+
+// Summary status 에 쓸 요약. 서버가 정하는 message 는 뺀다. 시도마다 같다는 보장이 없는 자유 문구이고,
+// 운영자가 볼 것은 상태 코드, errorCode 와 Hint 로 충분하다. message 는 Error()(로그)에 남는다.
+func (e *APIError) Summary() string {
+
+	return e.format(false)
+}
+
+func (e *APIError) format(withMessage bool) string {
 
 	var b strings.Builder
 	if e.SecretID == "" {
@@ -54,7 +67,7 @@ func (e *APIError) Error() string {
 
 		fmt.Fprintf(&b, " errorCode=%s", e.Code)
 	}
-	if e.Message != "" {
+	if withMessage && e.Message != "" {
 
 		fmt.Fprintf(&b, " (%s)", e.Message)
 	}
@@ -79,11 +92,6 @@ func (e *APIError) AuthenticationFailed() bool {
 
 func isPermissionCode(code string) bool {
 	return code == gatewayPermissionDenied || code == servicePermissionDenied || code == serviceForbidden
-}
-
-// Temporary 다시 시도하면 될 수 있는 오류(throttling, 서버 오류).
-func (e *APIError) Temporary() bool {
-	return e.HTTPStatus == http.StatusTooManyRequests || e.HTTPStatus >= 500
 }
 
 type errorBody struct {

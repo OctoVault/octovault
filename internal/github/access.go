@@ -63,7 +63,7 @@ type AccessOptions struct {
 // 동시에 검증하면 프로브는 한 번만 나가고 결과를 공유한다.
 type AccessChecker struct {
 	baseURL      string
-	httpClient   *http.Client
+	api          apiClient
 	ttl          time.Duration
 	negativeTTL  time.Duration
 	transientTTL time.Duration
@@ -185,7 +185,7 @@ type accessEntry struct {
 
 func NewAccessChecker(opts AccessOptions) *AccessChecker {
 
-	base, hc, gate := apiClientOptions{
+	base, api := apiClientOptions{
 		BaseURL: opts.BaseURL, HTTPClient: opts.HTTPClient, UserAgent: opts.UserAgent,
 		TokenGate: opts.TokenGate, Timeout: probeTimeout,
 	}.build()
@@ -210,12 +210,12 @@ func NewAccessChecker(opts AccessOptions) *AccessChecker {
 
 	return &AccessChecker{
 		baseURL:      base,
-		httpClient:   hc,
+		api:          api,
 		ttl:          ttl,
 		negativeTTL:  negTTL,
 		transientTTL: transientTTL,
 		cache:        lru.New[accessEntry](opts.CacheEntries),
-		now:          gate.now,
+		now:          api.gate.now,
 	}
 }
 
@@ -463,7 +463,7 @@ func (a *AccessChecker) probeList(ctx context.Context, spec probeSpec) (bool, er
 		return false, err
 	}
 
-	resp, err := do(a.httpClient, req)
+	resp, err := a.api.do(req)
 	if err != nil {
 
 		return false, transientAccess(spec, err)

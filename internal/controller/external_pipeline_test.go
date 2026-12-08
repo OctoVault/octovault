@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
+	"github.com/octovault/octovault/internal/apierr"
 	awsps "github.com/octovault/octovault/internal/aws/parameter_store"
 	"github.com/octovault/octovault/internal/extsrc"
 )
@@ -66,6 +67,25 @@ func TestResolveExternalItem_ReasonsAndMessagesAreUnchanged(t *testing.T) {
 		assert.Equal(t, tc.reason, f.reason, tc.name)
 		assert.Equal(t, tc.msg, f.message, tc.name)
 	}
+}
+
+// 외부 소스 조회 실패의 원본(AWS RequestID, SDK 가 준 원인)은 status 메시지에는 없고 settle 이 남기는 로그
+// 문자열(syncFailure.Error)에는 있다. 일시적인지도 그대로 전해진다.
+func TestApplyOutput_ExternalFailureKeepsTheCauseForLogs(t *testing.T) {
+
+	cause := apierr.Temporary("ThrottlingException", errors.New("operation error: RequestID: req-123"))
+	rec := &OctoVaultReconciler{AwsSM: &fakeAwsSM{err: cause}}
+	doc := valuesDoc{}
+	doc.Spec.Data = []valuesItem{{Key: "K", Type: "AwsSecretManager", Name: "n"}}
+
+	_, err := rec.applyOutput(noAllowlistCtx(), &octovaultv1alpha1.OctoVault{}, doc, secretKind{}, gitRevision{}, "ns")
+
+	var f *syncFailure
+	require.ErrorAs(t, err, &f)
+	assert.NotContains(t, f.msg, "req-123", "status stays free of request ids")
+	assert.Contains(t, f.Error(), "req-123", "the log line names the request")
+	assert.True(t, f.temporary)
+	assert.ErrorIs(t, err, cause)
 }
 
 // jsonKey 규칙은 모든 provider 가 같다. 점이 든 최상위 키를 먼저 찾고, 없으면 점(.) 경로를 따른다.

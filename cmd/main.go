@@ -30,6 +30,7 @@ import (
 
 	awsps "github.com/octovault/octovault/internal/aws/parameter_store"
 	awssm "github.com/octovault/octovault/internal/aws/secret_manager"
+	"github.com/octovault/octovault/internal/config"
 	"github.com/octovault/octovault/internal/extsrc/ttlcache"
 	"github.com/octovault/octovault/internal/github"
 
@@ -49,6 +50,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
@@ -101,7 +103,7 @@ func main() {
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics server")
 	flag.IntVar(&maxWorkers, "max-workers", 1,
-		"Number of workers for each controller.")
+		"Number of workers for each controller. Takes precedence over MAX_WORKERS when given.")
 	flag.BoolVar(&requireAllowedNamespaces, "require-allowed-namespaces", false,
 		"If set, an OctoRepository with an empty spec.allowedNamespaces may not be used from any namespace "+
 			"(list \"*\" to allow every namespace). Also enabled by REQUIRE_ALLOWED_NAMESPACES=true.")
@@ -138,18 +140,23 @@ func main() {
 		tlsOpts = append(tlsOpts, disableHTTP2)
 	}
 
-	cfg, err := LoadConfig(os.Getenv)
+	cfg, err := config.Load(os.Getenv)
 	if err != nil {
 
 		setupLog.Error(err, "invalid configuration")
 		os.Exit(1)
 	}
-	if removed := RemovedEnvSet(os.Getenv); len(removed) > 0 {
+	if removed := config.RemovedSet(os.Getenv); len(removed) > 0 {
 
 		setupLog.Info("ignoring environment variables that are no longer used", "names", removed)
 	}
 
-	ovMaxWorkers := workers(cfg.MaxWorkers, maxWorkers)
+	ovMaxWorkers, err := workers(cfg.MaxWorkers, maxWorkers, isFlagSet(flag.CommandLine, "max-workers"))
+	if err != nil {
+
+		setupLog.Error(err, "invalid configuration")
+		os.Exit(1)
+	}
 
 	// 보안을 강화하는 설정이라 플래그와 환경 변수 중 하나만 켜도 켜지고, 한쪽이 다른 쪽을 끄지 못한다(fail-closed).
 	requireNamespaces := requireAllowedNamespaces || cfg.RequireAllowedNamespaces
@@ -219,7 +226,9 @@ func main() {
 
 	// GitHub 의 rate limit 은 토큰 단위이고 OctoVault 는 OctoRepository 의 토큰을 그대로 쓴다.
 	// 검증기와 fetcher 가 기억을 공유해야 한쪽이 받은 제한을 다른 쪽도 리셋 전까지 지킨다.
+	// 토큰별 사용량 게이지는 게이트가 수집할 때 만든다(교체된 토큰의 값이 남지 않게).
 	tokenGate := github.NewTokenGate(nil)
+	ctrlmetrics.Registry.MustRegister(tokenGate)
 
 	orgChecker := github.NewAccessChecker(github.AccessOptions{
 		BaseURL:   gitBase,
@@ -433,12 +442,34 @@ func loadAWSConfig(ctx context.Context, region string) (aws.Config, error) {
 // terminationGracePeriodSeconds(30s) 보다 짧게 두어, 기다린 뒤 lease 를 놓고 끝날 시간을 남긴다.
 const GracefulShutdownTimeout = 25 * time.Second
 
-// workers 컨트롤러마다의 reconcile 동시 실행 수. MAX_WORKERS 가 --max-workers 보다 앞서고, 둘 다 없으면 1.
-func workers(env, flagVal int) int {
-	if env > 0 {
+// workers 컨트롤러마다의 reconcile 동시 실행 수. 명령줄에 준 값이 환경 변수보다, 환경 변수가 기본값보다 앞선다
+// (--max-workers > MAX_WORKERS > --max-workers 의 기본값 1). 차트는 MAX_WORKERS 를 항상 렌더링하므로, 환경 변수가
+// 앞서면 extraArgs 의 --max-workers 는 MAX_WORKERS 를 ""로 비워야만 쓰인다. 명시한 값이 이기게 해서 어느 쪽이
+// 쓰이는지 하나의 규칙으로 정한다.
+func workers(env, flagVal int, flagGiven bool) (int, error) {
+	if !flagGiven && env > 0 {
 
-		return env
+		return env, nil
 	}
 
-	return max(flagVal, 1)
+	if flagVal < 1 {
+
+		return 0, fmt.Errorf("--max-workers=%d is not a positive integer", flagVal)
+	}
+
+	return flagVal, nil
+}
+
+// isFlagSet name 플래그가 명령줄에 주어졌는지. 기본값과 같은 값을 명시한 경우도 주어진 것이다.
+func isFlagSet(fs *flag.FlagSet, name string) bool {
+
+	set := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+
+			set = true
+		}
+	})
+
+	return set
 }
