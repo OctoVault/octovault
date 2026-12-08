@@ -395,7 +395,7 @@ func newTargetMetadataCache(mgr ctrl.Manager) (cache.Cache, error) {
 	c, err := cache.New(mgr.GetConfig(), cache.Options{
 		Scheme:               mgr.GetScheme(),
 		Mapper:               mgr.GetRESTMapper(),
-		DefaultLabelSelector: labels.SelectorFromSet(labels.Set{controller.LabelManagedBy: "octovault"}),
+		DefaultLabelSelector: labels.SelectorFromSet(labels.Set{controller.LabelManagedBy: controller.ManagedByValue}),
 	})
 	if err != nil {
 

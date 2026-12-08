@@ -19,16 +19,8 @@ import (
 //
 // 대상을 Update 로 통째로 다시 쓰던 때는 이 필터가 "컨트롤러가 지움 → 상대가 다시 붙임" 루프도 막았다.
 // Server-Side Apply 로는 다른 주체의 라벨/어노테이션을 지우지 않으므로 그 루프는 생기지 않는다.
-
-// systemLabelKeys / systemAnnotationKeys 컨트롤러가 직접 관리하는 키.
-var (
-	systemLabelKeys = []string{
-		LabelManagedBy, LabelOVOwnerNS, LabelOVOwnerName,
-		"reconcile.octovault.it/managed-by", "reconcile.octovault.it/owner", LabelRevision,
-	}
-	systemAnnotationKeys = []string{AnnoDataHash, AnnoOVOwnerFull, AnnoOVOwnerUID}
-)
-
+//
+// 컨트롤러가 관리하는 키는 systemLabelKeys / systemAnnotationKeys(labels.go)다.
 func targetEventFilter[T client.Object]() predicate.TypedFuncs[T] {
 	return predicate.TypedFuncs[T]{
 		UpdateFunc: func(e event.TypedUpdateEvent[T]) bool {
