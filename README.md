@@ -316,7 +316,7 @@ Common values:
 ```yaml
 image:
   repository: ghcr.io/octovault/octovault-operator
-  tag: v0.0.3-rc2
+  tag: ""             # default v<appVersion>: the image released with this chart
 controller:
   probes:
     healthz: ":8081"
