@@ -331,3 +331,32 @@ func TestGetSecret_ByNameDisabledSecretDoesNotRelist(t *testing.T) {
 	}
 	require.Equal(t, 1, f.countPaths(listPath))
 }
+
+// 목록은 ENABLE 이라는데 값 조회가 계속 501007 이면, 조회할 때마다 목록 전체를 다시 읽지 않는다. 다시 읽는 것은
+// relistInterval 에 한 번이다.
+func TestGetSecret_ByNameRelistHasACooldown(t *testing.T) {
+
+	now := time.Unix(1_800_000_000, 0)
+	f := &fakeNCP{list: []map[string]any{secret(1, "db-pass")}}
+	f.handle = func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, fmt.Sprintf("%064x", 1)) {
+
+			writeJSON(w, 400, map[string]any{"error": map[string]any{"errorCode": "501007"}})
+			return
+		}
+
+		f.serveSecret(w, r)
+	}
+	p := newTestProvider(t, f, WithCache(CacheOptions{TTL: time.Hour}), WithClock(func() time.Time { return now }))
+
+	for range 3 {
+		_, _, err := p.GetSecret(context.Background(), "db-pass", "")
+		require.ErrorContains(t, err, "501007")
+	}
+	require.Equal(t, 2, f.countPaths(listPath), "the first lookup and one forced relist")
+
+	now = now.Add(relistInterval)
+	_, _, err := p.GetSecret(context.Background(), "db-pass", "")
+	require.ErrorContains(t, err, "501007")
+	require.Equal(t, 3, f.countPaths(listPath))
+}
