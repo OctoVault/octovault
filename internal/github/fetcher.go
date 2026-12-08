@@ -56,10 +56,10 @@ type Options struct {
 	// DisableConditionalRequests true 면 If-None-Match 를 보내지 않는다. 디버깅용.
 	DisableConditionalRequests bool
 
-	// RateLimitGate 토큰별 rate limit 기억. AccessChecker 와 같은 값을 넘기면 한쪽이 받은 제한을 함께 지킨다.
+	// TokenGate 토큰별 rate limit 기억. AccessChecker 와 같은 값을 넘기면 한쪽이 받은 제한을 함께 지킨다.
 	// nil 이면 실제 시계를 쓰는 이 Fetcher 전용 게이트를 만든다. 시계는 게이트가 가진다. 테스트는
-	// NewRateLimitGate(가짜 시계)를 넘긴다.
-	RateLimitGate *RateLimitGate
+	// NewTokenGate(가짜 시계)를 넘긴다.
+	TokenGate *TokenGate
 }
 
 type Fetcher struct {
@@ -103,10 +103,10 @@ func NewFetcher(opts Options) *Fetcher {
 
 	// rate limit 에 걸린 토큰은 리셋 전까지 GitHub 를 다시 부르지 않는다. 대상 변경 이벤트나 status 기록
 	// 재시도처럼 poll 주기와 무관하게 reconcile 이 돌아도 한도가 풀리기 전에는 요청이 나가지 않는다.
-	gate := opts.RateLimitGate
+	gate := opts.TokenGate
 	if gate == nil {
 
-		gate = NewRateLimitGate(nil)
+		gate = NewTokenGate(nil)
 	}
 
 	return &Fetcher{

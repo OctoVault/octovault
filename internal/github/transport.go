@@ -48,7 +48,7 @@ func metaOf(req *http.Request) (requestMeta, bool) {
 }
 
 // newAPIClient hc 를 복사해 Transport 를 GitHub 체인으로 감싼다. 호출자의 클라이언트는 바꾸지 않는다.
-func newAPIClient(hc *http.Client, baseURL, userAgent string, gate *RateLimitGate) *http.Client {
+func newAPIClient(hc *http.Client, baseURL, userAgent string, gate *TokenGate) *http.Client {
 
 	base := hc.Transport
 	if base == nil {
@@ -90,6 +90,13 @@ func do(hc *http.Client, req *http.Request) (*http.Response, error) {
 		if rle, ok := AsRateLimitError(err); ok {
 
 			return nil, rle
+		}
+
+		// TokenGate 가 기억한 401 로 보내지 않고 거절했다. 응답을 받은 것과 같게 다룬다.
+		var denied *AccessDeniedError
+		if errors.As(err, &denied) {
+
+			return nil, denied
 		}
 
 		// *url.Error 는 URL 과 접속한 주소를 담아 시도마다 문구가 다르다. 요약만 status 로 가게 한다.
@@ -175,7 +182,7 @@ func (t *authTransport) sendsTokenTo(req *http.Request) bool {
 // gateTransport 토큰별 rate limit 을 지킨다. 제한 중인 토큰은 요청을 보내지 않고, 403/429 가 rate limit 이면
 // 리셋 시각을 기억한 뒤 RateLimitError 로 돌려준다. rate limit 이 아닌 403 은 바디를 되돌려 그대로 넘긴다.
 type gateTransport struct {
-	gate *RateLimitGate
+	gate *TokenGate
 	next http.RoundTripper
 }
 
@@ -192,10 +199,21 @@ func (t *gateTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, rle
 	}
 
+	if t.gate.stillRejected(meta.fp) {
+
+		return nil, rejectedTokenError()
+	}
+
 	resp, err := t.next.RoundTrip(req)
 	if err != nil {
 
 		return nil, err
+	}
+
+	// 익명 요청(토큰 없음)의 401 은 토큰에 대한 판정이 아니다.
+	if resp.StatusCode == http.StatusUnauthorized && meta.token != "" {
+
+		t.gate.rememberRejected(meta.fp)
 	}
 
 	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusTooManyRequests {
@@ -245,15 +263,64 @@ func (t *metricsTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	return resp, nil
 }
 
-// RateLimitGate 토큰별 rate limit 기억. 거절된 토큰은 리셋 시각까지 GitHub 를 다시 부르지 않는다.
+// TokenGate 토큰별로 GitHub 가 알려준 것을 기억한다. 기억하는 동안 그 토큰으로는 GitHub 를 부르지 않는다.
+//   - rate limit: 리셋 시각(또는 Retry-After)까지.
+//   - 401(토큰이 유효하지 않음): RejectedTokenTTL 동안. 401 은 요청한 자원이 아니라 토큰에 대한 판정이다.
+//     기억하지 않으면 OctoRepository 가 AccessDenied 를 보고한 뒤에도, 그 토큰을 쓰는 OctoVault 마다 poll 마다
+//     401 을 다시 받는다. GitHub 는 인증 실패가 반복되면 일시적으로 막을 수 있다고 안내한다.
 //
-// Fetcher 와 AccessChecker 에 같은 값을 넘기면, 한쪽이 받은 제한을 다른 쪽도 지킨다. GitHub 의 한도는
-// 토큰 단위이고 OctoVault 는 OctoRepository 의 토큰을 그대로 쓰므로 공유하는 것이 맞다.
-type RateLimitGate struct {
+// Fetcher 와 AccessChecker 에 같은 값을 넘기면 한쪽이 알게 된 것을 다른 쪽도 따른다. GitHub 의 한도와 인증은
+// 토큰 단위이고 OctoVault 는 OctoRepository 의 토큰을 그대로 쓰므로 공유하는 것이 맞다. Secret 의 토큰을 바꾸면
+// 지문이 달라지므로 새 토큰은 바로 쓰인다.
+type TokenGate struct {
 	now func() time.Time
 
-	mu      sync.Mutex
-	limited map[tokenFingerprint]limitRecord
+	mu       sync.Mutex
+	limited  map[tokenFingerprint]limitRecord
+	rejected map[tokenFingerprint]time.Time
+}
+
+// RejectedTokenTTL 401 을 받은 토큰을 다시 쓰지 않는 기간. AccessChecker 가 거절을 캐시하는 기간과 같다.
+const RejectedTokenTTL = DefaultAccessNegativeTTL
+
+// rejectedTokenError 기억한 401 대신 돌려줄 에러. 실제 401 응답과 같은 분류(responseError)다.
+func rejectedTokenError() *AccessDeniedError {
+
+	return &AccessDeniedError{StatusCode: http.StatusUnauthorized, Message: "401 unauthorized: invalid token or scope"}
+}
+
+// rememberRejected 이 토큰은 RejectedTokenTTL 동안 다시 보내지 않는다.
+func (g *TokenGate) rememberRejected(fp tokenFingerprint) {
+
+	now := g.now()
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	for k, until := range g.rejected {
+		if !until.After(now) {
+
+			delete(g.rejected, k)
+		}
+	}
+
+	g.rejected[fp] = now.Add(RejectedTokenTTL)
+}
+
+// stillRejected 이 토큰이 최근 401 을 받았는지. 기간이 지났으면 기록을 지운다.
+func (g *TokenGate) stillRejected(fp tokenFingerprint) bool {
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	until, ok := g.rejected[fp]
+	if ok && !until.After(g.now()) {
+
+		delete(g.rejected, fp)
+		return false
+	}
+
+	return ok
 }
 
 type limitRecord struct {
@@ -261,18 +328,18 @@ type limitRecord struct {
 	until time.Time
 }
 
-// NewRateLimitGate now 가 nil 이면 time.Now 를 쓴다.
-func NewRateLimitGate(now func() time.Time) *RateLimitGate {
+// NewTokenGate now 가 nil 이면 time.Now 를 쓴다.
+func NewTokenGate(now func() time.Time) *TokenGate {
 	if now == nil {
 
 		now = time.Now
 	}
 
-	return &RateLimitGate{now: now, limited: map[tokenFingerprint]limitRecord{}}
+	return &TokenGate{now: now, limited: map[tokenFingerprint]limitRecord{}, rejected: map[tokenFingerprint]time.Time{}}
 }
 
 // remember 이 토큰은 RetryAfter 가 지날 때까지 다시 부르지 않는다.
-func (g *RateLimitGate) remember(fp tokenFingerprint, rle *RateLimitError) {
+func (g *TokenGate) remember(fp tokenFingerprint, rle *RateLimitError) {
 
 	now := g.now()
 
@@ -292,7 +359,7 @@ func (g *RateLimitGate) remember(fp tokenFingerprint, rle *RateLimitError) {
 
 // stillLimited 이 토큰이 아직 rate limit 에 걸려 있으면, 요청을 보내지 않고 돌려줄 에러.
 // 남은 시간으로 RetryAfter 를 다시 계산한다. 풀렸으면 기록을 지우고 nil.
-func (g *RateLimitGate) stillLimited(fp tokenFingerprint) *RateLimitError {
+func (g *TokenGate) stillLimited(fp tokenFingerprint) *RateLimitError {
 
 	g.mu.Lock()
 	defer g.mu.Unlock()

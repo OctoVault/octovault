@@ -187,8 +187,8 @@ func TestFetcher_PrimaryRateLimit_IsTypedError(t *testing.T) {
 	stub := &stubRT{t: t}
 	client := &http.Client{Timeout: 5 * time.Second, Transport: stub}
 	f := NewFetcher(Options{
-		HTTPClient:    client,
-		RateLimitGate: NewRateLimitGate(func() time.Time { return now }),
+		HTTPClient: client,
+		TokenGate:  NewTokenGate(func() time.Time { return now }),
 	})
 
 	stub.handler = func(r *http.Request) (*http.Response, error) {
@@ -224,7 +224,7 @@ func TestFetcher_SecondaryRateLimit_UsesRetryAfter(t *testing.T) {
 
 	stub := &stubRT{t: t}
 	client := &http.Client{Timeout: 5 * time.Second, Transport: stub}
-	f := NewFetcher(Options{HTTPClient: client, RateLimitGate: NewRateLimitGate(func() time.Time { return now })})
+	f := NewFetcher(Options{HTTPClient: client, TokenGate: NewTokenGate(func() time.Time { return now })})
 
 	stub.handler = func(r *http.Request) (*http.Response, error) {
 
@@ -402,7 +402,7 @@ func TestFetcher_DoesNotCallGitHubBeforeRateLimitResets(t *testing.T) {
 		return jsonResp(http.StatusOK, contentResp{Encoding: "base64", Content: b64WithNewline("a: b"), SHA: "sha", Path: contentsPath(r)}), nil
 	}
 
-	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}, RateLimitGate: NewRateLimitGate(func() time.Time { return now })})
+	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}, TokenGate: NewTokenGate(func() time.Time { return now })})
 
 	_, _, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
 	_, isLimited := AsRateLimitError(err)
@@ -442,7 +442,7 @@ func TestFetcher_RateLimitMessageIsStableWhileLimited(t *testing.T) {
 		return resp, nil
 	}
 
-	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}, RateLimitGate: NewRateLimitGate(func() time.Time { return now })})
+	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}, TokenGate: NewTokenGate(func() time.Time { return now })})
 
 	_, _, _, first := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
 	require.Error(t, first)
@@ -456,10 +456,10 @@ func TestFetcher_RateLimitMessageIsStableWhileLimited(t *testing.T) {
 }
 
 // 풀린 기록은 새 기록을 넣을 때 정리되어, 다시 쓰이지 않는 토큰의 기록이 쌓이지 않는다.
-func TestRateLimitGate_ExpiredEntriesAreSwept(t *testing.T) {
+func TestTokenGate_ExpiredEntriesAreSwept(t *testing.T) {
 
 	now := time.Unix(1_700_000_000, 0)
-	g := NewRateLimitGate(func() time.Time { return now })
+	g := NewTokenGate(func() time.Time { return now })
 
 	g.remember(fingerprintOf("old-token"), &RateLimitError{RetryAfter: time.Minute})
 	now = now.Add(2 * time.Minute)

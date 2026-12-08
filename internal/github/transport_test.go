@@ -21,9 +21,9 @@ import (
 	"github.com/octovault/octovault/internal/apierr"
 )
 
-// Fetcher 와 AccessChecker 가 RateLimitGate 를 공유하면, 한쪽이 받은 rate limit 을 다른 쪽도 지켜
+// Fetcher 와 AccessChecker 가 TokenGate 를 공유하면, 한쪽이 받은 rate limit 을 다른 쪽도 지켜
 // 리셋 전에는 같은 토큰으로 요청을 보내지 않는다. 다른 토큰은 막지 않는다.
-func TestRateLimitGate_SharedBetweenFetcherAndChecker(t *testing.T) {
+func TestTokenGate_SharedBetweenFetcherAndChecker(t *testing.T) {
 	ctx := context.Background()
 
 	now := time.Unix(1_700_000_000, 0)
@@ -43,11 +43,11 @@ func TestRateLimitGate_SharedBetweenFetcherAndChecker(t *testing.T) {
 		return jsonResp(http.StatusOK, []any{}), nil
 	}
 
-	gate := NewRateLimitGate(clock)
+	gate := NewTokenGate(clock)
 	hc := &http.Client{Transport: stub}
 
-	f := NewFetcher(Options{HTTPClient: hc, RateLimitGate: gate})
-	c := NewAccessChecker(AccessOptions{HTTPClient: hc, RateLimitGate: gate})
+	f := NewFetcher(Options{HTTPClient: hc, TokenGate: gate})
+	c := NewAccessChecker(AccessOptions{HTTPClient: hc, TokenGate: gate})
 
 	_, _, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "limited")
 	_, limited := AsRateLimitError(err)
@@ -129,7 +129,7 @@ func TestGateTransport_PassesNonRateLimit403BodyThrough(t *testing.T) {
 		return resp, nil
 	}
 
-	hc := newAPIClient(&http.Client{Transport: stub}, "https://api.github.com", "ua", NewRateLimitGate(nil))
+	hc := newAPIClient(&http.Client{Transport: stub}, "https://api.github.com", "ua", NewTokenGate(nil))
 
 	req, err := newRequest(context.Background(), "https://api.github.com/x", "contents", "tok")
 	require.NoError(t, err)
@@ -268,7 +268,7 @@ func TestAPIClient_UnknownBaseHost_NoTokenOnRedirect(t *testing.T) {
 		return jsonResp(http.StatusOK, nil), nil
 	}
 
-	hc := newAPIClient(&http.Client{Transport: stub}, "", "ua", NewRateLimitGate(nil))
+	hc := newAPIClient(&http.Client{Transport: stub}, "", "ua", NewTokenGate(nil))
 
 	req, err := newRequest(context.Background(), "https://api.github.com/x", "contents", "secret-token")
 	require.NoError(t, err)
@@ -300,7 +300,7 @@ func TestDo_CountsOneRequestPerCall_NotPerRedirectHop(t *testing.T) {
 		return jsonResp(http.StatusOK, nil), nil
 	}
 
-	hc := newAPIClient(&http.Client{Transport: stub}, "https://api.github.com", "ua", NewRateLimitGate(nil))
+	hc := newAPIClient(&http.Client{Transport: stub}, "https://api.github.com", "ua", NewTokenGate(nil))
 
 	req, err := newRequest(context.Background(), "https://api.github.com/old", kind, "tok")
 	require.NoError(t, err)
@@ -330,7 +330,7 @@ func TestDo_CountsRateLimitedResponseOnce_NotGateRefusals(t *testing.T) {
 		return resp, nil
 	}
 
-	hc := newAPIClient(&http.Client{Transport: stub}, "https://api.github.com", "ua", NewRateLimitGate(func() time.Time { return now }))
+	hc := newAPIClient(&http.Client{Transport: stub}, "https://api.github.com", "ua", NewTokenGate(func() time.Time { return now }))
 
 	for range 2 {
 

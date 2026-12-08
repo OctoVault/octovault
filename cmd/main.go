@@ -314,13 +314,13 @@ func main() {
 
 	// GitHub 의 rate limit 은 토큰 단위이고 OctoVault 는 OctoRepository 의 토큰을 그대로 쓴다.
 	// 검증기와 fetcher 가 기억을 공유해야 한쪽이 받은 제한을 다른 쪽도 리셋 전까지 지킨다.
-	rateLimitGate := github.NewRateLimitGate(nil)
+	tokenGate := github.NewTokenGate(nil)
 
 	orgChecker := github.NewAccessChecker(github.AccessOptions{
-		BaseURL:       gitBase,
-		UserAgent:     gitUA,
-		TTL:           credTTL,
-		RateLimitGate: rateLimitGate,
+		BaseURL:   gitBase,
+		UserAgent: gitUA,
+		TTL:       credTTL,
+		TokenGate: tokenGate,
 	})
 
 	if err := (&controller.OctoRepositoryReconciler{
@@ -362,7 +362,7 @@ func main() {
 		Ref:                gitRef,
 		UserAgent:          gitUA,
 		RevisionFromCommit: revisionFromCommit,
-		RateLimitGate:      rateLimitGate,
+		TokenGate:          tokenGate,
 	})
 
 	setupLog.Info("github fetcher configured",

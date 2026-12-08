@@ -47,12 +47,12 @@ type AccessOptions struct {
 	TransientTTL time.Duration
 	CacheEntries int
 
-	// RateLimitGate 토큰별 rate limit 기억. Fetcher 와 같은 값을 넘기면 한쪽이 받은 제한을 함께 지킨다.
+	// TokenGate 토큰별 rate limit 기억. Fetcher 와 같은 값을 넘기면 한쪽이 받은 제한을 함께 지킨다.
 	// nil 이면 실제 시계를 쓰는 이 검증기 전용 게이트를 만든다.
 	//
 	// 검증기의 시계(캐시 TTL)도 이 게이트의 시계다. 시계를 따로 받으면 캐시 만료와 rate limit 해제가
-	// 서로 다른 시계로 계산된다. 테스트는 NewRateLimitGate(가짜 시계)를 넘긴다.
-	RateLimitGate *RateLimitGate
+	// 서로 다른 시계로 계산된다. 테스트는 NewTokenGate(가짜 시계)를 넘긴다.
+	TokenGate *TokenGate
 }
 
 // AccessChecker 조직/사용자 접근 권한 검증기.
@@ -221,10 +221,10 @@ func NewAccessChecker(opts AccessOptions) *AccessChecker {
 		transientTTL = DefaultAccessTransientTTL
 	}
 
-	gate := opts.RateLimitGate
+	gate := opts.TokenGate
 	if gate == nil {
 
-		gate = NewRateLimitGate(nil)
+		gate = NewTokenGate(nil)
 	}
 
 	return &AccessChecker{
@@ -338,7 +338,7 @@ func (a *AccessChecker) refresh(ctx context.Context, key, owner, token string) a
 	})
 
 	// 만료 시각은 응답을 받은 뒤의 시각으로 잡는다. 프로브가 오래 걸려도 캐시 기간이 줄지 않는다.
-	// rate limit 은 TTL 0 으로 넣는다. RateLimitGate 가 리셋 시각까지 요청 없이 거절한다. 항목은 남겨 두어야
+	// rate limit 은 TTL 0 으로 넣는다. TokenGate 가 리셋 시각까지 요청 없이 거절한다. 항목은 남겨 두어야
 	// preferUser 기억이 사라지지 않는다.
 	entry := accessEntry{
 		err:        err,
@@ -364,7 +364,7 @@ type probeOutcome struct {
 
 // cachedError 캐시된 실패를 돌려준다. 일시적 실패는 RetryAfter 를 지금 기준으로 다시 계산한다. 처음 계산한
 // 값을 그대로 돌려주면 캐시에 오래 머물수록 호출자가 만료 시각을 넘겨서까지 기다린다. rate limit 은 캐시하지
-// 않는다(RateLimitGate 가 남은 시간으로 다시 계산해 준다).
+// 않는다(TokenGate 가 남은 시간으로 다시 계산해 준다).
 func cachedError(e accessEntry, now time.Time) error {
 	if te, ok := AsTransientAccessError(e.err); ok {
 
@@ -449,7 +449,7 @@ func (a *AccessChecker) probe(ctx context.Context, target probeTarget) (probeOut
 }
 
 // cacheTTLFor 성공은 TTL, 확정적인 거절은 negative TTL, 일시적 실패는 transient TTL 동안 캐시한다. rate limit 은
-// 캐시하지 않는다. 리셋 시각은 RateLimitGate 가 토큰 단위로 한 곳에서 기억하고, 남은 시간으로 RetryAfter 를
+// 캐시하지 않는다. 리셋 시각은 TokenGate 가 토큰 단위로 한 곳에서 기억하고, 남은 시간으로 RetryAfter 를
 // 다시 계산해 준다. 그 밖의 실패(요청을 만들지 못함)도 캐시하지 않는다.
 func (a *AccessChecker) cacheTTLFor(err error) time.Duration {
 	if err == nil {
