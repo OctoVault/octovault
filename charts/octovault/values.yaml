@@ -125,8 +125,9 @@ controller:
     # true: an OctoRepository with an empty allowedNamespaces may not be used from any namespace
     # (list "*" to allow all on purpose). Renders REQUIRE_ALLOWED_NAMESPACES=true.
     requireAllowedNamespaces: false
-    # true: an external secret (AWS SM/PS, NCP) is fetched only if the OctoRepository's spec.externalSecrets has a
-    # matching pattern for its provider (list "**" to allow all on purpose).
+    # true: an external secret (AWS SM/PS, NCP) is fetched only if the OctoRepository's spec.externalSecrets has an
+    # entry for its provider whose pattern matches the name and whose namespaces include the OctoVault's namespace
+    # (pattern "**" with namespaces ["*"] allows all on purpose).
     # Renders REQUIRE_EXTERNAL_SECRET_ALLOWLIST=true.
     requireExternalSecretAllowlist: false
 
