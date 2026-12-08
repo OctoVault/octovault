@@ -265,8 +265,8 @@ numbers as float64, and toString would render 2000000 as 2e+06), else its string
 
 {{/*
 octovault.env renders the manager container's env as a YAML list, each name exactly once:
-1. The chart-managed variables (controller.env: the documented keys first, then any other key in name order;
-   controller.ncp; controller.tenancy), then controller.extraEnv in its order.
+1. The chart-managed variables (controller.env; controller.ncp; controller.tenancy), then controller.extraEnv in
+   its order. controller.env takes only the keys listed below (see the check at the top).
 2. A name that is already in the list is replaced where it is (the first position wins, the last value wins), so an
    extraEnv override stays where the chart put the variable and earlier references to it keep seeing it.
 3. Kubernetes expands $(VAR) only from variables defined earlier in the list. The list is ordered so that every
@@ -278,10 +278,29 @@ default for integer settings and "" for the others, as before.
 {{- define "octovault.env" -}}
 {{- include "octovault.validateExtraEnv" . -}}
 {{- $env := .Values.controller.env | default dict -}}
+{{- $strings := list "GIT_CRED_TTL" "GIT_API_URL" "GIT_REF" "GIT_REVISION_FROM_COMMIT" "AWS_REGION" "AWS_SM_TTL" "AWS_PS_TTL" -}}
+{{- $known := concat (list "MAX_WORKERS") $strings (list "AWS_CACHE_MAX_ENTRIES") -}}
+{{- /* 컨트롤러 설정마다 값을 넣는 곳은 하나다. controller.env 는 위 키만 받고, 테넌트 경계는 controller.tenancy,
+       NCP 는 controller.ncp, 그 밖의 변수는 controller.extraEnv 로 넣는다. controller.env 가 아무 키나 받으면
+       extraEnv 에만 붙은 검사(octovault.ncp 의 자격증명 출처 검사 등)를 그 길로 비켜 갈 수 있다. 모르는 키는
+       조용히 버리지 않고 넣을 곳을 알려 주며 실패한다(버리면 켰다고 믿은 설정이 꺼진 채 배포된다).
+       GIT_SCHEMA_FILE 은 컨트롤러가 더는 읽지 않는 키다. 이전 릴리스의 values 를 그대로 쓰는 업그레이드
+       (helm upgrade --reuse-values)가 깨지지 않게 받기만 하고 렌더링하지 않는다. */ -}}
+{{- range $name := keys $env | sortAlpha -}}
+{{- if not (or (has $name $known) (eq $name "GIT_SCHEMA_FILE")) -}}
+{{- $owner := "controller.extraEnv" -}}
+{{- if has $name (list "REQUIRE_ALLOWED_NAMESPACES" "REQUIRE_EXTERNAL_SECRET_ALLOWLIST") -}}
+{{- $owner = "controller.tenancy" -}}
+{{- else if or (hasPrefix "NCP_" $name) (hasPrefix "NCLOUD_" $name) -}}
+{{- $owner = "controller.ncp" -}}
+{{- end -}}
+{{- fail (printf "controller.env has the unknown key %q; set it through %s (controller.env takes only %s)" $name $owner (join ", " $known)) -}}
+{{- end -}}
+{{- end -}}
 {{- $vars := list
   (dict "name" "MAX_WORKERS" "value" (include "octovault.intEnvFrom" (list $env "MAX_WORKERS" 1)))
 -}}
-{{- range list "GIT_CRED_TTL" "GIT_API_URL" "GIT_REF" "GIT_REVISION_FROM_COMMIT" "AWS_REGION" "AWS_SM_TTL" "AWS_PS_TTL" -}}
+{{- range $strings -}}
 {{- $value := include "octovault.envValue" (index $env .) -}}
 {{- if eq . "GIT_REVISION_FROM_COMMIT" -}}
 {{- /* 컨트롤러는 "true" 외에는 모두 꺼짐으로 읽으므로, 오타("yes")가 조용히 꺼지지 않게 엄격하게 읽는다. */ -}}
@@ -290,17 +309,6 @@ default for integer settings and "" for the others, as before.
 {{- $vars = append $vars (dict "name" . "value" $value) -}}
 {{- end -}}
 {{- $vars = append $vars (dict "name" "AWS_CACHE_MAX_ENTRIES" "value" (include "octovault.intEnvFrom" (list $env "AWS_CACHE_MAX_ENTRIES" 1024))) -}}
-{{- /* 그 밖의 controller.env 키도 그대로 렌더링한다. 예전에는 위 목록에 없는 키(REQUIRE_ALLOWED_NAMESPACES 등)를
-       조용히 버려, 켰다고 믿은 설정이 꺼진 채 배포됐다. 값의 형식은 컨트롤러가 시작할 때 검사한다(잘못되면 시작하지 않는다). */ -}}
-{{- $known := list "MAX_WORKERS" "GIT_CRED_TTL" "GIT_API_URL" "GIT_REF" "GIT_REVISION_FROM_COMMIT" "AWS_REGION" "AWS_SM_TTL" "AWS_PS_TTL" "AWS_CACHE_MAX_ENTRIES" -}}
-{{- range $name := keys $env | sortAlpha -}}
-{{- if not (has $name $known) -}}
-{{- if not (regexMatch "^[-._a-zA-Z][-._a-zA-Z0-9]*$" $name) -}}
-{{- fail (printf "controller.env has the key %q, which is not a valid environment variable name" $name) -}}
-{{- end -}}
-{{- $vars = append $vars (dict "name" $name "value" (include "octovault.envValue" (index $env $name))) -}}
-{{- end -}}
-{{- end -}}
 {{- /* NCP off: no NCP variable at all (the controller's default is off too). */ -}}
 {{- with (include "octovault.ncp" .) | fromYaml -}}
 {{- $vars = append $vars (dict "name" "NCP_SM_ENABLED" "value" "true") -}}

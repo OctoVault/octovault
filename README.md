@@ -369,8 +369,10 @@ Breaking changes to check before upgrading:
 
 - **Invalid environment settings stop the controller.** A value that could not be read used to fall back to the
   default without notice (`AWS_SM_TTL=30` ran with `1m`, `MAX_WORKERS=four` with `1`, an oversized cache size was
-  capped); the controller now refuses to start and names each bad variable. Every `controller.env` key is now
-  rendered: keys the chart did not list (such as `REQUIRE_ALLOWED_NAMESPACES`) used to be dropped.
+  capped); the controller now refuses to start and names each bad variable. `controller.env` takes only the keys
+  in the chart's `values.yaml`: any other key used to be dropped without notice (so
+  `controller.env.REQUIRE_ALLOWED_NAMESPACES=true` deployed with the boundary off) and now fails rendering, naming
+  where it goes instead (`controller.tenancy`, `controller.ncp` or `controller.extraEnv`).
 - **`GIT_SCHEMA_FILE` is removed.** It never did anything: no schema validator was ever wired in, so the file was
   not fetched. The chart no longer has `controller.env.GIT_SCHEMA_FILE`, and the `ValidateFailed` reason is gone.
 - **External items reject fields their type does not use.** `withDecryption` on an `AwsSecretManager` or
@@ -596,8 +598,10 @@ All of these are read once at startup. An empty value means "not set". A value t
 without a unit such as `30`, `0s`, a number that is not a positive integer or is over the cap, a boolean such as
 `yes`) stops the controller with an error naming every bad variable, instead of falling back to the default.
 
-With the chart, these come from `controller.env` (and `controller.ncp`, `controller.tenancy`). Every key in
-`controller.env` is rendered, including ones the chart does not list in its `values.yaml`. `controller.extraEnv` entries
+With the chart, each setting has one place: `controller.env` takes only the keys listed in its `values.yaml`,
+tenant boundaries come from `controller.tenancy`, NCP from `controller.ncp`, and any other variable from
+`controller.extraEnv`. Any other `controller.env` key fails rendering; otherwise it would be a second way to set a
+variable that skips the checks on `controller.extraEnv` (such as the NCP credential-source check). `controller.extraEnv` entries
 (`name` with `value` or `valueFrom`) are added after them in their order; an entry with a name that is already
 set replaces it in place, so every variable is rendered once (e.g. read `GIT_REF` from a ConfigMap with
 `valueFrom`). The chart orders the list so that every `$(VAR)` reference comes after the variable it names, as

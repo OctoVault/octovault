@@ -181,6 +181,7 @@
           }
         },
         "env": {
+          "description": "Only the keys listed here. Tenant boundaries go in controller.tenancy, NCP in controller.ncp, any other variable in controller.extraEnv.",
           "type": "object",
           "properties": {
             "MAX_WORKERS": {
@@ -256,8 +257,12 @@
                   "pattern": "^\\s*([1-9][0-9]*)?\\s*$"
                 }
               ]
+            },
+            "GIT_SCHEMA_FILE": {
+              "description": "Removed: the controller no longer reads it. Accepted and not rendered, so helm upgrade --reuse-values from an older release still renders."
             }
-          }
+          },
+          "additionalProperties": false
         },
         "ncp": {
           "type": "object",
