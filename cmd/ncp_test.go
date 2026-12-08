@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/octovault/octovault/internal/config"
 	"github.com/octovault/octovault/internal/ncp/credentials"
 	ncpsm "github.com/octovault/octovault/internal/ncp/secretmanager"
 )
@@ -62,7 +63,7 @@ func TestNewNcpSecretManager(t *testing.T) {
 	}
 	for _, tc := range cases {
 
-		cfg, err := LoadConfig(envMap(tc.env))
+		cfg, err := config.Load(envMap(tc.env))
 		require.NoError(t, err, tc.name)
 
 		p, src, err := newNcpSecretManager(cfg.NCP, envMap(tc.env))

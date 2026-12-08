@@ -332,8 +332,11 @@ wrong type or range (e.g. `replicaCount: "2"`, `rbac.create: "false"` as a strin
 `MAX_WORKERS: four`). No key is required, so `--reuse-values` from an older release still renders the defaults
 for settings that release lacks. The NCP flags and `GIT_REVISION_FROM_COMMIT` also accept `"true"`/`"false"`
 strings (e.g. from `--set-string`); other booleans must be real booleans. String settings that are often numeric
-(`image.tag`, `GIT_REF`, the TTLs) accept numbers too. The schema only reports mistakes early: the templates keep
-their own checks, so the same values still fail rendering with `--skip-schema-validation`.
+(`image.tag`, `GIT_REF`) accept numbers too. The TTLs must be Go durations with a unit (`90s`, `10m`, `1h30m`):
+the controller does not read a bare number such as `60`, so the schema does not accept one either. The schema
+follows the controller's own rules (`internal/config`), and the chart tests read the rendered environment with the
+controller's code to keep the two in step. The schema only reports mistakes early: the templates keep their own
+checks for what they would otherwise render wrongly, and the controller rejects the rest at startup.
 
 Common values:
 ```yaml
@@ -373,6 +376,12 @@ Breaking changes to check before upgrading:
   in the chart's `values.yaml`: any other key used to be dropped without notice (so
   `controller.env.REQUIRE_ALLOWED_NAMESPACES=true` deployed with the boundary off) and now fails rendering, naming
   where it goes instead (`controller.tenancy`, `controller.ncp` or `controller.extraEnv`).
+- **An explicit `--max-workers` now takes precedence over `MAX_WORKERS`.** `MAX_WORKERS` used to win, so the
+  chart documented `MAX_WORKERS: 0` as the way to let `--max-workers` in `controller.extraArgs` apply, but the
+  controller rejects `0` and did not start. Now a `--max-workers` given on the command line wins on its own
+  (flag, then `MAX_WORKERS`, then the default `1`), and `MAX_WORKERS: 0` fails rendering with a message: remove it,
+  or set a positive number or `""`. A bare number for a TTL (`AWS_SM_TTL: 60`) and a cache size over 100000 are
+  rejected by the schema too, since the controller would refuse them at startup.
 - **`GIT_SCHEMA_FILE` is removed.** It never did anything: no schema validator was ever wired in, so the file was
   not fetched. The chart no longer has `controller.env.GIT_SCHEMA_FILE`, and the `ValidateFailed` reason is gone.
 - **External items reject fields their type does not use.** `withDecryption` on an `AwsSecretManager` or
@@ -598,7 +607,7 @@ kubectl apply -f config/crd/bases/      # CRDs
 | `REQUIRE_EXTERNAL_SECRET_ALLOWLIST` | Same as the `--require-external-secret-allowlist` flag: an external secret is fetched only if the `OctoRepository`'s `spec.externalSecrets` has an entry for its provider that matches the name and applies to the `OctoVault`'s namespace. Either the flag or this variable turns it on; a value that is not a boolean stops the controller at startup. The Helm chart sets it from `controller.tenancy.requireExternalSecretAllowlist`. | `false` |
 | `REQUIRE_ALLOWED_NAMESPACES` | Same as the `--require-allowed-namespaces` flag: an `OctoRepository` with an empty `allowedNamespaces` may not be used from any namespace. Either the flag or this variable turns it on; neither can turn off what the other turned on. A value that is not a boolean stops the controller at startup. The Helm chart sets it from `controller.tenancy.requireAllowedNamespaces`. | `false` |
 
-| `MAX_WORKERS`            | Concurrent reconciles per controller. Takes precedence over `--max-workers`. | `1` |
+| `MAX_WORKERS`            | Concurrent reconciles per controller. A `--max-workers` flag given on the command line takes precedence. | `1` |
 
 All of these are read once at startup. An empty value means "not set". A value that cannot be read (a duration
 without a unit such as `30`, `0s`, a number that is not a positive integer or is over the cap, a boolean such as
