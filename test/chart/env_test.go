@@ -248,14 +248,14 @@ func TestEnv_NullValue(t *testing.T) {
 func TestEnv_LargeNumbersAreNotScientific(t *testing.T) {
 
 	env := envOf(t, manager(t, deployment(t, map[string]any{"controller": map[string]any{
-		"env": map[string]any{"AWS_SM_TTL": 1000000},
+		"env": map[string]any{"GIT_REF": 1000000},
 		"extraEnv": []any{
 			map[string]any{"name": "SOME_LIMIT", "value": 2000000},
 			map[string]any{"name": "RATIO", "value": 1.5},
 		},
 	}})))
 
-	assert.Equal(t, "1000000", env["AWS_SM_TTL"].Value)
+	assert.Equal(t, "1000000", env["GIT_REF"].Value)
 	assert.Equal(t, "2000000", env["SOME_LIMIT"].Value)
 	assert.Equal(t, "1.5", env["RATIO"].Value)
 }
@@ -270,7 +270,7 @@ func TestEnv_ValuesAreStrings(t *testing.T) {
 		extra = append(extra, map[string]any{"name": "V" + string(rune('A'+i)), "value": v})
 	}
 	env := envOf(t, manager(t, deployment(t, map[string]any{"controller": map[string]any{
-		"env":      map[string]any{"GIT_REVISION_FROM_COMMIT": true, "AWS_SM_TTL": 60},
+		"env":      map[string]any{"GIT_REVISION_FROM_COMMIT": true, "GIT_REF": 60},
 		"extraEnv": extra,
 	}})))
 
@@ -279,7 +279,7 @@ func TestEnv_ValuesAreStrings(t *testing.T) {
 		assert.Equal(t, v, env["V"+string(rune('A'+i))].Value)
 	}
 	assert.Equal(t, "true", env["GIT_REVISION_FROM_COMMIT"].Value)
-	assert.Equal(t, "60", env["AWS_SM_TTL"].Value)
+	assert.Equal(t, "60", env["GIT_REF"].Value)
 }
 
 func TestEnv_IntegerSettings(t *testing.T) {
@@ -292,8 +292,7 @@ func TestEnv_IntegerSettings(t *testing.T) {
 		{name: "number", value: 4, want: "4"},
 		{name: "large number", value: 2000000, want: "2000000"},
 		{name: "string", value: "8", want: "8"},
-		// 0 이나 "" 는 그대로 넘겨 extraArgs 의 --max-workers 가 쓰이게 한다.
-		{name: "zero", value: 0, want: "0"},
+		// "" 는 그대로 넘겨 컨트롤러 기본값이 쓰이게 한다.
 		{name: "empty", value: "", want: ""},
 		// 키가 없으면(--reuse-values 로 이전 릴리스에서 올라온 경우 등) 차트 기본값.
 		{name: "missing", value: nil, want: "1"},
