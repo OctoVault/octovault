@@ -77,7 +77,8 @@ type OctoRepositoryReconciler struct {
 const DefaultCredentialRecheckInterval = 10 * time.Minute
 
 var (
-	orgURLPattern = regexp.MustCompile(`^github\.com/([A-Za-z0-9_.-]+)$`)
+	// owner 는 "." 로 시작할 수 없다. "." 와 ".." 는 프로브 URL 에서 경로 세그먼트로 해석돼 다른 엔드포인트를 가리킨다.
+	orgURLPattern = regexp.MustCompile(`^github\.com/([A-Za-z0-9_-][A-Za-z0-9_.-]*)$`)
 
 	// pollInterval GIT_CRED_TTL 로 조정한다. Checker 의 캐시 TTL 과 같은 값을 쓴다.
 	pollInterval = ParseDurationOr(os.Getenv("GIT_CRED_TTL"), DefaultCredentialRecheckInterval)
@@ -220,7 +221,30 @@ func (r *OctoRepositoryReconciler) checkAccess(ctx context.Context, o *octovault
 		return access, reconcile.TerminalError(&syncFailure{reason: "RateLimited", msg: err.Error(), retryAfter: retryAfter})
 	}
 
-	return access, permanentFailure("AccessDenied", err.Error())
+	if ghclient.IsAccessDenied(err) {
+
+		return access, permanentFailure("AccessDenied", err.Error())
+	}
+
+	// 네트워크 오류, 타임아웃, 5xx 처럼 토큰과 무관한 일시적 실패. 접근 거부로 보고하지 않고, Checker 가
+	// 결과를 캐시하는 기간(te.RetryAfter)이 끝나면 다시 검증한다. 그 전에 다시 보면 캐시된 같은 실패를 읽을
+	// 뿐이므로 백오프로 재시도하지 않는다(TerminalError).
+	//
+	// status 에는 시도마다 같은 요약만 쓴다. 원본 에러에는 접속한 IP 와 포트가 들어 있어, 그대로 쓰면
+	// 재시도할 때마다 status 를 다시 쓰고 Warning 이벤트를 새로 남긴다. 원본 에러는 err 로 남겨 settle 의
+	// 로그에 찍힌다.
+	if te, ok := ghclient.AsTransientAccessError(err); ok {
+
+		return access, reconcile.TerminalError(&syncFailure{
+			reason:     "AccessCheckFailed",
+			msg:        te.Summary(),
+			retryAfter: min(pollInterval, te.RetryAfter),
+			err:        err,
+		})
+	}
+
+	// 분류되지 않은 실패(검증 요청을 만들지 못함). 다시 물어도 결과가 같다.
+	return access, permanentFailure("AccessCheckFailed", err.Error())
 }
 
 // syncedAccess 검증에 성공했을 때 상태에 반영할 내용.
