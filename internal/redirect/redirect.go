@@ -1,0 +1,82 @@
+// Package redirect 외부 API 클라이언트가 리다이렉트를 따라갈지 정한다.
+//
+// 따라갈지는 http.Client.CheckRedirect 한 곳에서 정한다. RoundTripper 는 리다이렉트된 요청마다 다시 불리지만
+// 따라갈지 말지는 정하지 못하고, 헤더를 떼는 것만으로는 응답 본문까지 믿을 수 있는지는 정해지지 않는다.
+// 다른 origin 으로 따라가면(https 에서 http 로 가는 경우 포함) 그 응답 본문이 원래 API 의 응답인 것처럼 쓰인다.
+//
+// 따라가지 않기로 한 리다이렉트는 http.ErrUseLastResponse 로 3xx 응답을 그대로 호출자에게 돌려준다. 호출자는
+// 그 응답을 다른 성공이 아닌 응답과 같은 분류기로 다룬다. 같은 요청을 다시 보내도 결과가 같으므로 확정적인
+// 실패다.
+package redirect
+
+import (
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+)
+
+// MaxRequests 요청 하나가 리다이렉트를 따라가며 보내는 요청 수(처음 요청 포함)의 상한. http.Client 의 기본
+// 정책("stopped after 10 redirects")과 같다.
+const MaxRequests = 10
+
+// Origin 같은 곳인지 비교하기 위한 형태(scheme 과 호스트, RFC 6454 의 origin). 대소문자를 무시하고 scheme 의
+// 기본 포트는 뗀다. "https://ghe.corp:443" 과 "https://GHE.corp" 는 같은 곳이다.
+//
+// 호스트만 비교하면 같은 호스트의 https → http 리다이렉트(잘못 설정된 GHES 나 프록시)를 같은 곳으로 본다.
+// 기본 포트를 떼면 두 URL 의 호스트가 같아지기 때문이다.
+func Origin(u *url.URL) string {
+
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+
+	if port == "" || (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+
+		return scheme + "://" + host
+	}
+
+	return scheme + "://" + net.JoinHostPort(host, port)
+}
+
+// SameOrigin c 를 복사해 origin 과 같은 곳으로 가는 리다이렉트만, 모두 MaxRequests 번의 요청까지 따라가게 한다.
+// 다른 곳으로 가거나 MaxRequests 를 넘는 리다이렉트는 따라가지 않고 그 3xx 응답을 돌려준다. origin 이 "" 이면(기준을 알 수
+// 없으면) 어떤 리다이렉트도 따라가지 않는다. 호출자의 클라이언트는 바꾸지 않는다.
+func SameOrigin(c *http.Client, origin string) *http.Client {
+
+	cp := *c
+	cp.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if origin == "" || Origin(req.URL) != origin || len(via) >= MaxRequests {
+
+			return http.ErrUseLastResponse
+		}
+
+		return nil
+	}
+
+	return &cp
+}
+
+// Never c 를 복사해 어떤 리다이렉트도 따라가지 않게 한다. 서명한 요청처럼 다른 경로나 호스트로 다시 보내면
+// 안 되는 클라이언트가 쓴다. 호출자의 클라이언트는 바꾸지 않는다.
+func Never(c *http.Client) *http.Client {
+
+	cp := *c
+	cp.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+
+	return &cp
+}
+
+// IsRedirect code 가 http.Client 가 따라가는 리다이렉트 상태 코드인지. 304 Not Modified 는 리다이렉트가 아니다.
+func IsRedirect(code int) bool {
+
+	switch code {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		return true
+	}
+
+	return false
+}

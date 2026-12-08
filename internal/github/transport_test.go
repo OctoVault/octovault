@@ -91,30 +91,36 @@ func TestAPIClient_SetsHeadersWithoutMutatingCallerClient(t *testing.T) {
 	require.Equal(t, "ua-test", got.Header.Get("User-Agent"))
 }
 
-// 다른 호스트로 리다이렉트되면 토큰을 보내지 않는다. 체인은 리다이렉트된 요청에도 다시 불리므로
-// http.Client 가 헤더를 떼는 것만으로는 막히지 않는다.
-func TestAPIClient_DoesNotSendTokenToOtherHosts(t *testing.T) {
-	ctx := context.Background()
+// authTransport 는 토큰을 내보내는 마지막 자리다. 클라이언트의 리다이렉트 정책이 바뀌더라도 다른 origin 으로
+// 가는 요청에는 토큰을 붙이지 않는다.
+func TestAuthTransport_DoesNotSendTokenToOtherOrigins(t *testing.T) {
 
 	stub := &stubRT{t: t}
-	stub.handler = func(r *http.Request) (*http.Response, error) {
-		if r.URL.Host == "api.github.com" {
+	stub.handler = func(*http.Request) (*http.Response, error) { return jsonResp(http.StatusOK, nil), nil }
+	at := &authTransport{origin: "https://api.github.com", userAgent: "ua", next: stub}
 
-			resp := jsonResp(http.StatusFound, nil)
-			resp.Header.Set("Location", "https://elsewhere.example/repos")
+	for _, target := range []string{"https://elsewhere.example/x", "http://api.github.com/x", "https://api.github.com:8443/x"} {
 
-			return resp, nil
-		}
+		req, err := newRequest(context.Background(), target, "contents", "secret-token")
+		require.NoError(t, err)
 
-		return jsonResp(http.StatusOK, []any{}), nil
+		resp, err := at.RoundTrip(req)
+		require.NoError(t, err)
+		drainAndClose(resp)
 	}
 
-	c := NewAccessChecker(AccessOptions{HTTPClient: &http.Client{Transport: stub}})
+	req, err := newRequest(context.Background(), "https://API.github.com:443/x", "contents", "secret-token")
+	require.NoError(t, err)
+	resp, err := at.RoundTrip(req)
+	require.NoError(t, err)
+	drainAndClose(resp)
 
-	require.NoError(t, checkErr(c.CheckAccess(ctx, "github.com/acme", "secret-token")))
-	require.Len(t, stub.requests, 2)
-	require.Equal(t, "Bearer secret-token", stub.requests[0].Header.Get("Authorization"))
-	require.Empty(t, stub.requests[1].Header.Get("Authorization"))
+	require.Len(t, stub.requests, 4)
+	for _, r := range stub.requests[:3] {
+
+		require.Empty(t, r.Header.Get("Authorization"), r.URL.String())
+	}
+	require.Equal(t, "Bearer secret-token", stub.requests[3].Header.Get("Authorization"))
 }
 
 // rate limit 이 아닌 403 은 바디를 소비하지 않고 넘겨야 분류기가 too_large 같은 원인을 읽을 수 있다.
@@ -227,33 +233,77 @@ func TestAPIClient_KeepsTokenOnSameHostRedirect_IgnoringDefaultPortAndCase(t *te
 	require.Equal(t, "Bearer secret-token", stub.requests[1].Header.Get("Authorization"))
 }
 
-// 같은 호스트라도 https 에서 http 로 리다이렉트되면 토큰을 붙이지 않는다. 평문으로 나가기 때문이다.
-func TestAPIClient_NoTokenOnSchemeDowngradeRedirect(t *testing.T) {
+// 다른 origin(같은 호스트의 http, 다른 호스트)으로 가는 리다이렉트는 따라가지 않는다. 토큰을 떼더라도 그 응답
+// 본문이 GitHub 의 응답인 것처럼 쓰이기 때문이다. 따라가지 않은 3xx 는 확정적인 거절이다.
+func TestAPIClient_DoesNotFollowRedirectToAnotherOrigin(t *testing.T) {
+
+	targets := map[string]string{
+		"scheme downgrade": "http://ghe.corp/api/v3/orgs/acme/repos",
+		"another host":     "https://elsewhere.example/api/v3/orgs/acme/repos",
+		"another port":     "https://ghe.corp:8443/api/v3/orgs/acme/repos",
+	}
+	for name, location := range targets {
+		t.Run(name, func(t *testing.T) {
+
+			stub := &stubRT{t: t}
+			stub.handler = func(r *http.Request) (*http.Response, error) {
+				if r.URL.Host == "ghe.corp" && r.URL.Scheme == "https" {
+
+					resp := jsonResp(http.StatusMovedPermanently, nil)
+					resp.Header.Set("Location", location)
+
+					return resp, nil
+				}
+
+				return jsonResp(http.StatusOK, []any{}), nil
+			}
+
+			c := NewAccessChecker(AccessOptions{BaseURL: "https://ghe.corp/api/v3", HTTPClient: &http.Client{Transport: stub}})
+
+			err := checkErr(c.CheckAccess(context.Background(), "github.com/acme", "secret-token"))
+			require.True(t, IsAccessDenied(err), "got %v", err)
+			require.NotContains(t, err.Error(), "elsewhere", "the redirect target leaked into the message")
+			// 접근 확인은 조직 프로브가 거절되면 사용자 프로브를 보낸다. 어느 요청도 리다이렉트 대상으로 가지 않는다.
+			require.NotEmpty(t, stub.requests)
+			for _, r := range stub.requests {
+
+				require.Equal(t, "https://ghe.corp", r.URL.Scheme+"://"+r.URL.Host, "followed a redirect to %s", location)
+			}
+		})
+	}
+}
+
+// 다른 origin 의 응답 본문은 values 로 쓰이지 않는다. https 에서 http 로 내려간 뒤 경로 위의 공격자가 돌려준
+// 내용이 ConfigMap/Secret 에 들어가는 경우다.
+func TestFetcher_IgnoresBodyBehindCrossOriginRedirect(t *testing.T) {
 
 	stub := &stubRT{t: t}
 	stub.handler = func(r *http.Request) (*http.Response, error) {
 		if r.URL.Scheme == "https" {
 
 			resp := jsonResp(http.StatusMovedPermanently, nil)
-			resp.Header.Set("Location", "http://ghe.corp/api/v3/orgs/acme/repos")
+			resp.Header.Set("Location", "http://ghe.corp"+r.URL.RequestURI())
 
 			return resp, nil
 		}
 
-		return jsonResp(http.StatusOK, []any{}), nil
+		return jsonResp(http.StatusOK, contentResp{Encoding: "base64", Content: b64WithNewline("injected: true"),
+			SHA: "sha", Path: contentsPath(r)}), nil
 	}
 
-	c := NewAccessChecker(AccessOptions{BaseURL: "https://ghe.corp/api/v3", HTTPClient: &http.Client{Transport: stub}})
+	f := NewFetcher(Options{BaseURL: "https://ghe.corp/api/v3", HTTPClient: &http.Client{Transport: stub}})
 
-	_ = checkErr(c.CheckAccess(context.Background(), "github.com/acme", "secret-token"))
-	require.GreaterOrEqual(t, len(stub.requests), 2)
-	require.Equal(t, "Bearer secret-token", stub.requests[0].Header.Get("Authorization"))
-	require.Equal(t, "http", stub.requests[1].URL.Scheme)
-	require.Empty(t, stub.requests[1].Header.Get("Authorization"))
+	values, _, err := f.Fetch(context.Background(), mustContentRef(t, ContentSpec{
+		Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: "main",
+	}), "secret-token")
+	require.Error(t, err)
+	require.Empty(t, values)
+	require.True(t, IsAccessDenied(err), "got %v", err)
+	require.Len(t, stub.requests, 1)
 }
 
-// base URL 에서 호스트를 알 수 없으면 리다이렉트된 요청에는 토큰을 붙이지 않는다.
-func TestAPIClient_UnknownBaseHost_NoTokenOnRedirect(t *testing.T) {
+// base URL 에서 origin 을 알 수 없으면 비교할 기준이 없으므로 리다이렉트를 따라가지 않는다.
+func TestAPIClient_UnknownBaseHost_FollowsNoRedirect(t *testing.T) {
 
 	stub := &stubRT{t: t}
 	stub.handler = func(r *http.Request) (*http.Response, error) {
@@ -277,9 +327,9 @@ func TestAPIClient_UnknownBaseHost_NoTokenOnRedirect(t *testing.T) {
 	require.NoError(t, err)
 	drainAndClose(resp)
 
-	require.Len(t, stub.requests, 2)
+	require.Equal(t, http.StatusFound, resp.StatusCode)
+	require.Len(t, stub.requests, 1)
 	require.Equal(t, "Bearer secret-token", stub.requests[0].Header.Get("Authorization"))
-	require.Empty(t, stub.requests[1].Header.Get("Authorization"))
 }
 
 // 요청 수 메트릭은 논리적인 요청 하나당 한 번, 최종 상태 코드로 센다. 따라간 리다이렉트는 세지 않는다.
