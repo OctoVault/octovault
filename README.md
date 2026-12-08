@@ -12,7 +12,7 @@ It also supports external secret sources referenced from your Git-backed `values
     - `OctoRepository` **(cluster-scoped)** — stores GitHub owner/organization and a reference to a namespaced credentials `Secret`. Any namespace can reuse it.
     - `OctoVault` **(namespaced)** — points at a repo/path (and optional `gitRef`), validates & applies data into a target `ConfigMap`/`Secret`.
 
-- **Status you can trust**: `Phase` (`Pending`/`Synced`/`Failed`), `ObservedRevision` (blob SHA of `values.yaml`; commit SHA with `GIT_REVISION_FROM_COMMIT=true`), `ResolvedType` (`ConfigMap|Secret`), `AppliedDataHash`, `LastSyncedTime`, and a `Ready` condition.
+- **Status you can trust**: `Phase` (`Pending`/`Synced`/`Failed`), `ObservedRevision` (blob SHA of `values.yaml`; commit SHA with `GIT_REVISION_FROM_COMMIT=true`), `ResolvedType` (`ConfigMap|Secret`), `LastSyncedTime`, and a `Ready` condition.
 
 ---
 
@@ -185,7 +185,6 @@ status:
   # (costs one extra GitHub request per poll).
   observedRevision: 5b32c1f...
   resolvedType: ConfigMap
-  appliedDataHash: 4a8d...
   lastSyncedTime: 2025-09-01T03:20:10Z
   conditions:
     - type: Ready
@@ -340,6 +339,14 @@ controller:
 
 Breaking changes to check before upgrading:
 
+- **`status.appliedDataHash` is removed, and the CRDs must be upgraded first (schema revision 2).** It was an
+  unsalted SHA-256 of the target's values, readable by anyone allowed to read the `OctoVault`, which revealed
+  short or guessable `Secret` values without access to the `Secret`. The hash stays on the target itself
+  (`reconcile.octovault.it/data-hash`), where only readers of the target see it. Tools that read the status
+  field should compare `status.observedRevision` instead. The controller refuses to start until both CRDs
+  carry `octovault.it/schema-revision: "2"`; apply `charts/octovault/crds/` (Helm does not upgrade CRDs)
+  before the new controller.
+
 - **`spec.repository` owners must match the `OctoRepository` organization.** Earlier versions ignored the
   owner part of `owner/repo` and silently read `<organization>/<repo>`. An `OctoVault` whose owner differs
   now fails with reason `RepositoryOwnerMismatch`; fix the owner or drop it (a bare `repo` still resolves
@@ -433,6 +440,9 @@ Breaking changes to check before upgrading:
   under a previous `targetName`) is migrated: the `ownerReference` is removed and `octovault.it/owner-uid`
   is set. A foreground deletion issued before the upgraded controller has reconciled an `OctoVault` can
   still remove its targets.
+- **Targets left under a previous `targetName` are released.** Earlier releases kept them owned by the
+  `OctoVault` until it was deleted, so no other `OctoVault` could adopt them. After the upgrade, the next
+  successful sync releases them (see [Permissions & security](#permissions--security)).
 
   **Rolling back and forward again.** Rolling back to an earlier release works: that release does not check
   ownership, so it keeps syncing the targets. But it rewrites each target's annotations and drops
@@ -675,6 +685,13 @@ reported as `AccessDenied`.
   `octovault.it/owner-name`) still point at it. A different object with the same name is not owned, and an
   `OctoVault` that reports `TargetNotOwned` (for example after another one adopted the target) forgets it.
   Exception: an existing target not managed by another controller is adopted if it carries `octovault.it/adopt: "true"`.
+  Changing `spec.targetName` treats the target under the previous name the same way: once the new target is
+  written, the old one is kept but released (`octovault.it/owner-uid` removed, `retained-from` and
+  `retained-from-uid` set), so it no longer follows `values.yaml` and another `OctoVault` can adopt it. Delete
+  it yourself if nothing uses it. Changing `targetName` back takes the target over again without `adopt`, as
+  long as no other `OctoVault` adopted it in the meantime; the match is by UID, so a recreated `OctoVault`
+  with the same name still needs `adopt`.
+  If the release fails, the `OctoVault` reports `StaleTargetCleanupFailed` and retries.
   Deleting an `OctoVault` leaves its targets behind (with `octovault.it/retained-from: <ns>/<name>`); to have a
   recreated `OctoVault` (e.g. after a Helm/Argo reinstall) manage them again, add that annotation to each
   target, or delete the targets. Targets are never adopted by name alone: otherwise anyone allowed to create an

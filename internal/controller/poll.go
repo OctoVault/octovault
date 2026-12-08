@@ -25,16 +25,16 @@ const MinPollInterval = 30 * time.Second
 // 값이 정상으로 돌아오면(그리고 삭제될 때) 기록을 지워, 기록이 계속 쌓이지 않게 한다.
 func (r *OctoVaultReconciler) warnUnparsablePollInterval(ctx context.Context, ov *octovaultv1alpha1.OctoVault) {
 
-	uid := string(ov.UID)
 	v := strings.TrimSpace(ov.Spec.PollInterval)
 	_, err := time.ParseDuration(v)
-	if v == "" || err == nil {
+	if err == nil {
 
-		r.pollWarned.Delete(uid)
-		return
+		v = "" // 해석할 수 있는 값(빈 값 포함)은 알릴 것이 없다.
 	}
 
-	if prev, seen := r.pollWarned.Swap(uid, v); seen && prev == v {
+	warn := false
+	r.state(ov, func(s *objectState) { warn = warnOnce(&s.warnedPollInterval, v) })
+	if !warn {
 
 		return
 	}

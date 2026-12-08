@@ -44,4 +44,4 @@ const SchemaRevisionAnnotation = "octovault.it/schema-revision"
 //
 // CRD 스키마를 바꾸면 이 값을 1 올리고, 두 타입의 +kubebuilder:metadata:annotations 마커도 같은 값으로 고친다.
 // api/v1alpha1 의 테스트가 스키마 지문으로 이를 강제한다.
-const SchemaRevision = 1
+const SchemaRevision = 2

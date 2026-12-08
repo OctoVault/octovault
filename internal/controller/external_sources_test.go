@@ -129,13 +129,14 @@ func TestOctoVault_NcpSecretManager_RotationIsRecorded(t *testing.T) {
 	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 	require.NoError(t, err)
 	first := get()
+	firstHash := targetSecretDataHash(t, cl, ov)
 
 	ncp.version = "2025-10-20T03:00:00.000Z"
 	_, err = rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 	require.NoError(t, err)
 	second := get()
 
-	assert.Equal(t, first.Status.AppliedDataHash, second.Status.AppliedDataHash)
+	assert.Equal(t, firstHash, targetSecretDataHash(t, cl, ov), "value did not change")
 	assert.Equal(t, "2025-10-20T03:00:00.000Z", second.Status.ExternalRefs[0].VersionID)
 	assert.NotEqual(t, first.Status.ExternalRefsSummary, second.Status.ExternalRefsSummary)
 }

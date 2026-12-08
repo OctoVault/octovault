@@ -60,7 +60,6 @@ func TestOctoVault_Failure_PreservesLastSyncRecord(t *testing.T) {
 	assert.Equal(t, "InvalidType", failed.Status.Conditions[0].Reason)
 	assert.Equal(t, synced.Status.ResolvedType, failed.Status.ResolvedType)
 	assert.Equal(t, synced.Status.ObservedRevision, failed.Status.ObservedRevision)
-	assert.Equal(t, synced.Status.AppliedDataHash, failed.Status.AppliedDataHash)
 	assert.NotNil(t, failed.Status.LastSyncedTime)
 }
 

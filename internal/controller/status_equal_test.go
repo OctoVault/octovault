@@ -46,7 +46,7 @@ func TestStatusEqual_IgnoresOnlyTimestamps(t *testing.T) {
 	assert.True(t, statusEqualOV(ov, ovLater))
 
 	changed := ov
-	changed.AppliedDataHash = "h2"
+	changed.ResolvedType = string(octovaultv1alpha1.OutputSecret)
 	assert.False(t, statusEqualOV(ov, changed))
 
 	repo := octovaultv1alpha1.OctoRepositoryStatus{Phase: "Synced", SyncedSecretName: "s", LastCheckedTime: &now, Conditions: ready(now)}

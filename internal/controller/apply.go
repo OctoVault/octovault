@@ -12,7 +12,6 @@ import (
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -32,7 +31,6 @@ type appliedOutput struct {
 	resolvedType string
 	targetUID    types.UID
 	rev          string
-	hash         string
 	extRefs      []octovaultv1alpha1.ExternalRefStatus
 
 	// revLookupErr 커밋 조회가 실패해 rev 를 확정하지 못했다(revisionFor).
@@ -63,30 +61,26 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 		}
 	}
 
-	appliedHash := sha256OfMap(data)
-	rev := r.revisionFor(ov, gitRev, kind.name(), appliedHash)
-	targetUID, err := r.applyTarget(ctx, ov, kind, targetNS, ov.Spec.TargetName, rev, appliedHash, data, doc.Metadata.Labels, doc.Metadata.Annotations)
+	targetUID, rev, err := r.applyTarget(ctx, ov, targetWrite{
+		kind: kind, ns: targetNS, name: ov.Spec.TargetName,
+		gitRev: gitRev, dataHash: sha256OfMap(data), data: data,
+		userLabels: doc.Metadata.Labels, userAnnotations: doc.Metadata.Annotations,
+	})
 	if err != nil {
 
 		return appliedOutput{}, r.applyError(ov, lowerName(kind), err)
 	}
 
-	return appliedOutput{resolvedType: kind.name(), targetUID: targetUID, rev: rev, hash: appliedHash, extRefs: extRefs, revLookupErr: gitRev.lookupErr}, nil
+	return appliedOutput{resolvedType: kind.name(), targetUID: targetUID, rev: rev, extRefs: extRefs, revLookupErr: gitRev.lookupErr}, nil
 }
 
 // applyError 대상 적용 실패를 상태에 남길 실패로 바꾼다. 재시도해도 결과가 같은 실패는 poll 주기에 다시 보고,
 // 일시적 실패는 rate limiter 간격으로 다시 시도한다.
 func (r *OctoVaultReconciler) applyError(ov *octovaultv1alpha1.OctoVault, kind string, err error) error {
-	if apierrors.IsConflict(err) {
-		// 상태를 바꾸지 않고 다시 시도한다(tolerateTargetConflict).
-		if r.tolerateTargetConflict(ov) {
+	// 상태를 바꾸지 않고 다시 시도한다(tolerateTargetConflict). 연속 횟수는 Reconcile 이 초기화한다.
+	if apierrors.IsConflict(err) && r.tolerateTargetConflict(ov) {
 
-			return err
-		}
-	} else {
-
-		// tolerateTargetConflict 는 "연속" conflict 를 센다. conflict 가 아닌 결과는 성공이든 실패든 연속을 끊는다.
-		r.targetConflicts.Delete(string(ov.UID))
+		return err
 	}
 
 	// 소유하지 않은 리소스는 재시도해도 결과가 같다. 사용자가 이름을 바꾸거나
@@ -122,13 +116,12 @@ const maxSilentTargetConflicts = 3
 // 드러낸다. conflict 가 아닌 결과(성공이나 다른 실패)가 나오면 초기화한다.
 func (r *OctoVaultReconciler) tolerateTargetConflict(ov *octovaultv1alpha1.OctoVault) bool {
 
-	n := 1
-	if v, ok := r.targetConflicts.Load(string(ov.UID)); ok {
+	n := 0
+	r.state(ov, func(s *objectState) {
 
-		n = v.(int) + 1
-	}
-
-	r.targetConflicts.Store(string(ov.UID), n)
+		s.targetConflicts++
+		n = s.targetConflicts
+	})
 
 	return n <= maxSilentTargetConflicts
 }
@@ -164,44 +157,76 @@ func staleTargetExpected(ov *octovaultv1alpha1.OctoVault, kind targetKind) bool 
 	return false
 }
 
+// targetWrite applyTarget 이 쓸 대상 하나.
+type targetWrite struct {
+	kind     targetKind
+	ns, name string
+	gitRev   gitRevision
+	// dataHash data 의 해시. 대상의 AnnoDataHash 어노테이션에 쓰고, 커밋 조회가 실패했을 때 내용이 지난번과
+	// 같은지 보는 데 쓴다(revisionFor).
+	dataHash        string
+	data            map[string][]byte
+	userLabels      map[string]string
+	userAnnotations map[string]string
+}
+
 // applyTarget 대상을 values.yaml 대로 만든다. 없으면 만들고, 있으면 이 OctoVault 가 관리해도 되는지
 // 확인한 뒤(claimTarget) Server-Side Apply 로 쓰고, apply 로는 지울 수 없는 것을 정리한다(cleanupTarget).
+// 쓴 대상의 UID 와 revision 라벨에 쓴 값을 돌려준다.
 //
 // 새 대상은 Create 로 만든다. ConfigMap 조회는 캐시를 거치므로, 캐시에 아직 없는 남의 객체를 apply 로 덮으면
 // 소유 확인을 건너뛰게 된다. Create 는 그런 객체가 있으면 AlreadyExists 로 실패한다.
-func (r *OctoVaultReconciler) applyTarget(ctx context.Context, ov *octovaultv1alpha1.OctoVault, kind targetKind, ns, name, rev, dataHash string, data map[string][]byte, userLabels, userAnnotations map[string]string) (types.UID, error) {
+func (r *OctoVaultReconciler) applyTarget(ctx context.Context, ov *octovaultv1alpha1.OctoVault, w targetWrite) (types.UID, string, error) {
 
-	labels := mergeLabels(buildSysLabels(ov, rev), userLabels)
-	annotations := mergeAnnotations(buildSysAnnotations(ov, dataHash), userAnnotations)
-
-	existing := kind.newObject()
-	err := r.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, existing)
+	existing := w.kind.newObject()
+	err := r.Get(ctx, types.NamespacedName{Namespace: w.ns, Name: w.name}, existing)
 	if apierrors.IsNotFound(err) {
 
-		obj := kind.build(metav1.ObjectMeta{Labels: labels, Annotations: annotations, Name: name, Namespace: ns}, data)
+		rev := r.revisionFor(ov, w.gitRev, nil, w.dataHash)
+		obj := w.kind.build(metav1.ObjectMeta{Labels: w.labels(ov, rev), Annotations: w.annotations(ov), Name: w.name, Namespace: w.ns}, w.data)
 		err = r.Create(ctx, obj, client.FieldOwner(FieldOwner))
 
-		return obj.GetUID(), err
+		return obj.GetUID(), rev, err
 	} else if err != nil {
 
-		return "", err
+		return "", "", err
 	}
 
-	if !r.claimTarget(ctx, existing, ov) {
+	owned := ownedBy(existing, ov)
+	if !owned && !r.claimTarget(ctx, existing, ov) {
 
-		return "", fmt.Errorf("%s %s/%s: %w", lowerName(kind), ns, name, errTargetNotOwned)
+		return "", "", fmt.Errorf("%s %s/%s: %w", lowerName(w.kind), w.ns, w.name, errTargetNotOwned)
 	}
 
-	applied := kind.newObject()
-	if err := r.serverSideApply(ctx, existing, kind.applyConfiguration(name, ns, labels, annotations, data, existing), applied); err != nil {
+	// 이어받는 대상의 기록은 이 OctoVault 가 쓴 것이 아니므로 revision 판단에 쓰지 않는다.
+	var previous metav1.Object
+	if owned {
 
-		return "", err
+		previous = existing
 	}
 
-	return applied.GetUID(), r.cleanupTarget(ctx, applied, ov, func() bool {
+	rev := r.revisionFor(ov, w.gitRev, previous, w.dataHash)
+	applied := w.kind.newObject()
+	apply := w.kind.applyConfiguration(w.name, w.ns, w.labels(ov, rev), w.annotations(ov), w.data, existing)
+	if err := r.serverSideApply(ctx, existing, apply, applied); err != nil {
 
-		return kind.dropUndeclared(applied, data)
+		return "", "", err
+	}
+
+	return applied.GetUID(), rev, r.cleanupTarget(ctx, applied, ov, func() bool {
+
+		return w.kind.dropUndeclared(applied, w.data)
 	})
+}
+
+func (w targetWrite) labels(ov *octovaultv1alpha1.OctoVault, rev string) map[string]string {
+
+	return mergeLabels(buildSysLabels(ov, rev), w.userLabels)
+}
+
+func (w targetWrite) annotations(ov *octovaultv1alpha1.OctoVault) map[string]string {
+
+	return mergeAnnotations(buildSysAnnotations(ov, w.dataHash), w.userAnnotations)
 }
 
 // FieldOwner 대상(ConfigMap/Secret)을 쓰는 field manager.
@@ -496,8 +521,9 @@ func (r *OctoVaultReconciler) upgradeManagedFields(ctx context.Context, obj clie
 }
 
 // cleanupTarget apply 로는 지울 수 없는(다른 field manager 가 가진) 것 중 대상에 남으면 안 되는 것을 지운다.
-//   - octovault.it/adopt, octovault.it/retained-from: 이어받은 뒤에도 남으면 adopt 가 한 번으로 끝나지 않아,
-//     이 OctoVault 가 지워진 뒤 다른 OctoVault 가 동의 없이 가져갈 수 있다.
+//   - octovault.it/adopt, octovault.it/retained-from(-uid): 이어받은 뒤에도 남으면 adopt 가 한 번으로 끝나지 않아,
+//     이 OctoVault 가 지워진 뒤 다른 OctoVault 가 동의 없이 가져갈 수 있다. retained-from-uid 가 남으면 이전에
+//     놓아준 OctoVault 가 adopt 없이 다시 가져갈 수 있다(releasedBy).
 //   - 이 OctoVault 를 가리키는 이전 버전의 ownerReference: 남으면 foreground 삭제에서 GC 가 대상을 지운다.
 //   - dropExtra 가 지우는 것. data 는 values.yaml 과 정확히 같아야 하므로 선언하지 않은 키를 지운다.
 //
@@ -508,7 +534,7 @@ func (r *OctoVaultReconciler) cleanupTarget(ctx context.Context, obj client.Obje
 	changed := dropLegacyOwnerRef(obj, ov.UID)
 
 	ann := obj.GetAnnotations()
-	for _, k := range []string{AnnoOVAdopt, AnnoOVRetainedBy} {
+	for _, k := range []string{AnnoOVAdopt, AnnoOVRetainedBy, AnnoOVRetainedFromUID} {
 		if _, ok := ann[k]; ok {
 
 			delete(ann, k)
@@ -580,68 +606,54 @@ func (r *OctoVaultReconciler) deleteWithUID(ctx context.Context, obj client.Obje
 	return client.IgnoreNotFound(err)
 }
 
+// orphanTargets OctoVault 를 지울 때 대상을 지우지 않고 놓아준다(releaseTarget).
+//
+// 현재 spec.targetName 만 보면 안 된다. 놓아주기 전에 이름을 바꾼 대상(releaseRenamedTargets 가 실패했거나
+// 아직 돌지 않은 경우)도 이 OctoVault 소유로 남아 있다. 그래서 owner 라벨로 두 종류를 모두 찾는다. 한 번뿐인
+// 처리이므로 캐시의 범위에 기대지 않고 API 로 찾는다(fromAPI). 라벨이 없는 오래된 대상을 위해 현재 이름도
+// 직접 확인한다. releaseTarget 은 이 OctoVault 의 소유 표시만 지우므로 남의 리소스에는 영향이 없다.
+//
+// 대상은 언제나 OctoVault 와 같은 네임스페이스에 만든다(다른 네임스페이스는 InvalidTargetNamespace 로
+// 거부한다). spec.targetNamespace 를 나중에 다른 값으로 바꿔도 실제 대상은 원래 네임스페이스에 있다.
 func (r *OctoVaultReconciler) orphanTargets(ctx context.Context, ov *octovaultv1alpha1.OctoVault) error {
 
-	// 대상은 언제나 OctoVault 와 같은 네임스페이스에 만든다(다른 네임스페이스는 InvalidTargetNamespace 로
-	// 거부한다). spec.targetNamespace 를 나중에 다른 값으로 바꿔도 실제 대상은 원래 네임스페이스에 있다.
-	targetNS := ov.Namespace
+	release := func(obj client.Object) bool { return releaseTarget(obj, ov) }
 
-	// releaseTarget 이 실제로 뭔가 바꿨는지(놓아줄 소유 표시가 있었는지) 반환한다.
-	removeOwner := func(obj metav1.Object) bool {
-		return releaseTarget(obj, ov)
-	}
+	var labeled []string
+	errs := []error{r.updateOwnedTargets(ctx, ov, fromAPI,
+		func(kind targetKind, m metav1.Object) bool {
+			if m.GetName() == ov.Spec.TargetName {
 
-	var firstErr error
-	// 이미 지워진 대상(NotFound)은 놓아줄 것이 없으므로 실패로 보지 않는다.
-	recordErr := func(err error) {
-		if err != nil && !apierrors.IsNotFound(err) && firstErr == nil {
+				labeled = append(labeled, kind.name())
+			}
 
-			firstErr = err
-		}
-	}
+			return true
+		}, release)}
 
-	release := func(obj client.Object) {
-		if removeOwner(obj) {
-
-			recordErr(r.Update(ctx, obj, client.FieldOwner(FieldOwner)))
-		}
-	}
-
-	// 현재 spec.targetName 만 보면 안 된다. targetName 을 바꾸면 이전 이름의 대상도 여전히 이
-	// OctoVault 소유로 남아 있다(이전 버전이 붙인 ownerReference 가 있으면 GC 가 함께 지운다).
-	// 그래서 생성 시 붙인 owner 라벨로 이 OctoVault 가 만든 대상을 모두 찾는다. 라벨이 없는 오래된
-	// 대상을 위해 현재 이름도 직접 확인한다. ResolvedType 과 무관하게 두 종류를 모두 본다.
-	// releaseTarget 은 이 OctoVault 의 소유 표시만 지우므로 남의 리소스에는 영향이 없다.
-	owned := client.MatchingLabels{LabelOVOwnerNS: ov.Namespace, LabelOVOwnerName: labelSafe(ov.Name)}
-	current := types.NamespacedName{Namespace: targetNS, Name: ov.Spec.TargetName}
-
+	current := types.NamespacedName{Namespace: ov.Namespace, Name: ov.Spec.TargetName}
 	for _, kind := range targetKinds {
+		if slices.Contains(labeled, kind.name()) {
 
-		list := kind.newList()
-		recordErr(r.List(ctx, list, client.InNamespace(targetNS), owned))
-
-		items, err := meta.ExtractList(list)
-		recordErr(err)
-
-		seen := map[string]bool{}
-		for _, item := range items {
-
-			obj := item.(client.Object)
-			seen[obj.GetName()] = true
-			release(obj)
+			continue
 		}
 
-		if !seen[current.Name] {
+		obj := kind.newObject()
+		if err := r.Get(ctx, current, obj); err != nil {
+			if !apierrors.IsNotFound(err) {
 
-			obj := kind.newObject()
-			err := r.Get(ctx, current, obj)
-			recordErr(err)
-			if err == nil {
+				errs = append(errs, err)
+			}
 
-				release(obj)
+			continue
+		}
+
+		if release(obj) {
+			if err := r.Update(ctx, obj, client.FieldOwner(FieldOwner)); err != nil && !apierrors.IsNotFound(err) {
+
+				errs = append(errs, err)
 			}
 		}
 	}
 
-	return firstErr
+	return errors.Join(errs...)
 }

@@ -56,13 +56,14 @@ func TestOctoVault_ExternalRefVersionChange_IsRecorded(t *testing.T) {
 	first := get()
 	require.Len(t, first.Status.ExternalRefs, 1)
 	require.Equal(t, "1", first.Status.ExternalRefs[0].VersionID)
+	firstHash := targetSecretDataHash(t, cl, ov)
 
 	ps.version = 2
 	_, err = rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 	require.NoError(t, err)
 	second := get()
 
-	assert.Equal(t, first.Status.AppliedDataHash, second.Status.AppliedDataHash, "value did not change")
+	assert.Equal(t, firstHash, targetSecretDataHash(t, cl, ov), "value did not change")
 	assert.Equal(t, "2", second.Status.ExternalRefs[0].VersionID)
 	assert.Contains(t, second.Status.ExternalRefsSummary, "@2")
 }

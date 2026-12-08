@@ -78,8 +78,9 @@ func TestOctoVault_UnparsablePollInterval_IsLoggedOnce(t *testing.T) {
 	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 	require.NoError(t, err)
 
-	_, tracked := rec.pollWarned.Load(string(current.UID))
-	assert.False(t, tracked, "a fixed value must not stay in pollWarned")
+	var warned string
+	rec.states.update(key, current.UID, func(s *objectState) { warned = s.warnedPollInterval })
+	assert.Empty(t, warned, "a fixed value must not stay recorded")
 
 	require.NoError(t, cl.Get(ctx, key, &current))
 	current.Spec.PollInterval = "9999999999h"

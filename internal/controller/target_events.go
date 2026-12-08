@@ -23,7 +23,7 @@ import (
 var (
 	systemLabelKeys = []string{
 		LabelManagedBy, LabelOVOwnerNS, LabelOVOwnerName,
-		"reconcile.octovault.it/managed-by", "reconcile.octovault.it/owner", "reconcile.octovault.it/revision",
+		"reconcile.octovault.it/managed-by", "reconcile.octovault.it/owner", LabelRevision,
 	}
 	systemAnnotationKeys = []string{AnnoDataHash, AnnoOVOwnerFull, AnnoOVOwnerUID}
 )

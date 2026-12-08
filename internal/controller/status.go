@@ -30,7 +30,6 @@ func (r *OctoVaultReconciler) syncedStatus(ov *octovaultv1alpha1.OctoVault, out 
 	next.ObservedRevision = out.rev
 	next.ObservedRef = r.effectiveRef(ov)
 	next.LastSyncedTime = &now
-	next.AppliedDataHash = out.hash
 	next.ResolvedType = out.resolvedType
 	next.TargetUID = string(out.targetUID)
 	next.ExternalRefs = out.extRefs

@@ -14,6 +14,7 @@ import (
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
@@ -242,28 +243,49 @@ func TestOctoVault_LegacyOwnerReferenceMigration_DoesNotRereadListedConfigMaps(t
 	assert.Zero(t, gets, "the listed ConfigMap is migrated as listed")
 }
 
-// 한 번 모두 옮긴 뒤에는 poll 마다 대상을 다시 찾지 않는다.
+// listCountingCache 조회를 src 로 넘기고 목록 조회를 세는 Secret 메타데이터 캐시.
+type listCountingCache struct {
+	cache.Cache
+	src   client.Reader
+	lists *int
+}
+
+func (c listCountingCache) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	return c.src.Get(ctx, key, obj, opts...)
+}
+
+func (c listCountingCache) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+
+	*c.lists++
+	return c.src.List(ctx, list, opts...)
+}
+
+// 한 번 모두 옮긴 뒤에는 poll 마다 이관할 대상을 다시 찾지 않는다. 운영 구성처럼 Secret 메타데이터 캐시를 두면
+// poll 마다 하는 Secret 목록 조회(이름을 바꾸기 전 대상 찾기)는 그 캐시에서만 하고 API 서버를 부르지 않는다.
 func TestOctoVault_LegacyOwnerReferenceMigration_RunsOnce(t *testing.T) {
 
 	rec, cl, ov := newOwnershipReconciler(t, sampleConfigMapYAML, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: ownershipNS}})
 
-	secretLists := 0
+	apiLists, cacheLists := 0, 0
 	rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
 		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 			if _, ok := list.(*corev1.SecretList); ok {
 
-				secretLists++
+				apiLists++
 			}
 
 			return c.List(ctx, list, opts...)
 		},
 	})
+	rec.TargetSecrets = listCountingCache{src: cl, lists: &cacheLists}
 
-	for range 3 {
+	const polls = 3
+	for range polls {
 		reconcileOwnership(t, rec, cl, ov)
 	}
 
-	assert.Equal(t, 1, secretLists)
+	assert.Zero(t, apiLists)
+	assert.Equal(t, 1+polls, cacheLists, "one migration scan, then one renamed-target check per poll")
 }
 
 // 다른 field manager 가 대상의 data 를 고쳐도 apply 는 conflict 없이 되돌린다(ForceOwnership). 예전에는 Get 과

@@ -33,6 +33,7 @@ import (
 	ncpsm "github.com/octovault/octovault/internal/ncp/secretmanager"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
@@ -108,24 +109,11 @@ type OctoVaultReconciler struct {
 	sourcesOnce sync.Once
 	sources     *extsrc.Registry
 
-	// reservedWarned UID → 이미 알린, values.yaml 에서 무시한 octovault.it 키 목록.
-	reservedWarned sync.Map
+	// states OctoVault 별로 reconcile 사이에 남겨 두는 것(object_state.go).
+	states objectStates
 
 	// SecretCache 라벨로 범위를 좁힌 Secret 캐시. 자격증명 Secret 을 여기서 먼저 찾는다. nil 이면 API 서버만 쓴다.
 	SecretCache client.Reader
-
-	// pollWarned UID → 이미 로그로 남긴 해석할 수 없는 pollInterval 값.
-	pollWarned sync.Map
-
-	// pollIntervals 이름 → 마지막으로 본 poll 주기. rate limiter 가 객체마다 재시도 간격의 상한으로 쓴다
-	// (retryDelayCap). rate limiter 는 객체가 아니라 요청(이름)만 받으므로 reconcile 이 남겨 둔다.
-	pollIntervals sync.Map
-
-	// migrated 이전 버전의 ownerReference 를 이미 정리한 OctoVault UID. 프로세스마다 한 번만 찾는다.
-	migrated sync.Map
-
-	// targetConflicts UID → 대상 쓰기가 연속으로 conflict 난 횟수(tolerateTargetConflict).
-	targetConflicts sync.Map
 
 	// TargetSecrets OctoVault 가 만든 Secret 만 담는 메타데이터 캐시(managed-by 라벨로 제한).
 	// 기본 Secret 캐시는 자격증명 Secret 만 담으므로 대상 Secret 변경은 여기서 받는다.
@@ -161,7 +149,8 @@ func (r *OctoVaultReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if err := r.Get(ctx, req.NamespacedName, &ov); err != nil {
 		if apierrors.IsNotFound(err) {
 
-			r.pollIntervals.Delete(req.NamespacedName)
+			// 파이널라이저를 손으로 지웠으면 삭제 처리 없이 바로 사라진다. 여기서도 정리한다.
+			r.states.forget(req.NamespacedName)
 		}
 
 		return ctrl.Result{}, client.IgnoreNotFound(err)
@@ -192,13 +181,8 @@ func (r *OctoVaultReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			}
 		}
 
-		// UID 별로 남겨 둔 기록을 지워, 지워진 OctoVault 의 항목이 메모리에 쌓이지 않게 한다.
-		r.reservedWarned.Delete(string(ov.UID))
-
-		r.pollWarned.Delete(string(ov.UID))
-		r.migrated.Delete(string(ov.UID))
-		r.targetConflicts.Delete(string(ov.UID))
-		r.pollIntervals.Delete(req.NamespacedName)
+		// 남겨 둔 기록을 지워, 지워진 OctoVault 의 항목이 메모리에 쌓이지 않게 한다.
+		r.states.forget(req.NamespacedName)
 
 		return ctrl.Result{}, nil
 	}
@@ -230,10 +214,17 @@ func (r *OctoVaultReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	poll := pollIntervalOf(&ov)
-	r.pollIntervals.Store(req.NamespacedName, poll)
+	r.state(&ov, func(s *objectState) { s.pollInterval = poll })
 	r.warnUnparsablePollInterval(ctx, &ov)
 
 	res, err := r.sync(ctx, &ov, poll)
+
+	// tolerateTargetConflict 는 "연속" conflict 를 센다. 대상 쓰기 conflict 가 아닌 결과(성공, 다른 실패)로
+	// 끝나면 연속이 끊긴다. 대상을 쓰기 전에 실패한 reconcile(FetchFailed 등)도 마찬가지다.
+	if !apierrors.IsConflict(err) {
+
+		r.state(&ov, func(s *objectState) { s.targetConflicts = 0 })
+	}
 
 	return settle(ctx, res, err, poll, func(reason, msg string) {
 		ov.Status = fail(ov.Status, ov.Generation, reason, msg)
@@ -305,8 +296,6 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 		return ctrl.Result{}, err
 	}
 
-	r.targetConflicts.Delete(string(ov.UID))
-
 	// 5) 방금 적용한 것과 다른 종류의 대상이 이 OctoVault 소유로 남아 있으면 지운다(metadata.type 전환).
 	//
 	// "정리가 필요하다"는 기록을 상태에 따로 두지 않고 매번 확인한다. Ready reason 같은 기록은
@@ -322,11 +311,17 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 		}
 	}
 
+	// 6) targetName 을 바꾸기 전 이름으로 남은 대상을 놓아준다. 위와 같은 이유로 매번 확인한다.
+	if err := r.releaseRenamedTargets(ctx, ov); err != nil {
+
+		staleErrs = append(staleErrs, fmt.Errorf("release targets left under a previous targetName: %w", err))
+	}
+
 	ov.Status = r.syncedStatus(ov, applied)
 	if len(staleErrs) > 0 {
 
 		return ctrl.Result{}, permanentFailure(ReasonStaleTargetCleanupFailed,
-			fmt.Sprintf("applied %s but failed to delete %v", kind.name(), errors.Join(staleErrs...)))
+			fmt.Sprintf("applied %s but failed to clean up previous targets: %v", kind.name(), errors.Join(staleErrs...)))
 	}
 
 	return ctrl.Result{RequeueAfter: poll}, nil
@@ -451,20 +446,27 @@ func (r *OctoVaultReconciler) tryFetch(ctx context.Context, access repoAccess) (
 // revisionFor 대상 라벨과 status 에 기록할 revision.
 //
 // 커밋 조회가 실패했으면 blob SHA 로 대신하지 않는다. 그러면 조회가 실패할 때마다 라벨이 commit SHA 와
-// blob SHA 를 오가며 내용이 같아도 대상을 다시 쓴다. 대신 적용할 내용이 지난번과 같으면(같은 ref, 종류,
-// data hash) 대상도 그대로이므로 이전 revision 을 유지하고, 내용이 바뀌었으면 어느 커밋인지 모르므로
-// RevisionUnresolved 로 표시한다. 라벨이 바뀌는 것은 내용이 실제로 바뀌었을 때와, 그 뒤 조회가 성공해
-// 커밋 SHA 를 확정할 때뿐이다.
-func (r *OctoVaultReconciler) revisionFor(ov *octovaultv1alpha1.OctoVault, rev gitRevision, resolvedType, dataHash string) string {
+// blob SHA 를 오가며 내용이 같아도 대상을 다시 쓴다. 대신 이 OctoVault 가 지난번에 쓴 대상(previous)의 내용이
+// 지금 쓸 내용과 같으면(같은 ref, 같은 data 해시) 대상도 그대로이므로 그 대상의 revision 라벨을 유지하고,
+// 내용이 바뀌었거나 지난번 대상이 없으면 어느 커밋인지 모르므로 RevisionUnresolved 로 표시한다. 라벨이 바뀌는
+// 것은 내용이 실제로 바뀌었을 때와, 그 뒤 조회가 성공해 커밋 SHA 를 확정할 때뿐이다.
+//
+// 비교는 대상의 data-hash 어노테이션으로 한다. 해시를 status 에 두면 대상(Secret)을 읽을 수 없고 OctoVault 만
+// 읽을 수 있는 사용자에게 값의 해시가 드러나, 짧거나 짐작할 수 있는 값은 대입으로 알아낼 수 있다.
+func (r *OctoVaultReconciler) revisionFor(ov *octovaultv1alpha1.OctoVault, rev gitRevision, previous metav1.Object, dataHash string) string {
 	if rev.lookupErr == nil {
 
 		return rev.value
 	}
 
-	prev := ov.Status
-	if prev.ObservedRevision != "" && prev.AppliedDataHash == dataHash && prev.ResolvedType == resolvedType && prev.ObservedRef == r.effectiveRef(ov) {
+	if previous == nil || ov.Status.ObservedRef != r.effectiveRef(ov) || previous.GetAnnotations()[AnnoDataHash] != dataHash {
 
-		return prev.ObservedRevision
+		return RevisionUnresolved
+	}
+
+	if kept := previous.GetLabels()[LabelRevision]; kept != "" {
+
+		return kept
 	}
 
 	return RevisionUnresolved
@@ -487,6 +489,12 @@ func (r *OctoVaultReconciler) fetch(ctx context.Context, src ghclient.ContentRef
 	}
 
 	return r.Git.Fetch(ctx, src, token)
+}
+
+// state ov 의 objectState 를 fn 으로 읽거나 고친다.
+func (r *OctoVaultReconciler) state(ov *octovaultv1alpha1.OctoVault, fn func(*objectState)) {
+
+	r.states.update(client.ObjectKeyFromObject(ov), ov.UID, fn)
 }
 
 // namespaceAllowed allowed 에 ns 나 "*"(AllNamespaces)가 있으면 허용한다. 목록이 비어 있으면
