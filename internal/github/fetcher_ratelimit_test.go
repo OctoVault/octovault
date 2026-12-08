@@ -183,8 +183,8 @@ func TestFetcher_PrimaryRateLimit_IsTypedError(t *testing.T) {
 	stub := &stubRT{t: t}
 	client := &http.Client{Timeout: 5 * time.Second, Transport: stub}
 	f := NewFetcher(Options{
-		HTTPClient: client,
-		Now:        func() time.Time { return now },
+		HTTPClient:    client,
+		RateLimitGate: NewRateLimitGate(func() time.Time { return now }),
 	})
 
 	stub.handler = func(r *http.Request) (*http.Response, error) {
@@ -220,7 +220,7 @@ func TestFetcher_SecondaryRateLimit_UsesRetryAfter(t *testing.T) {
 
 	stub := &stubRT{t: t}
 	client := &http.Client{Timeout: 5 * time.Second, Transport: stub}
-	f := NewFetcher(Options{HTTPClient: client, Now: func() time.Time { return now }})
+	f := NewFetcher(Options{HTTPClient: client, RateLimitGate: NewRateLimitGate(func() time.Time { return now })})
 
 	stub.handler = func(r *http.Request) (*http.Response, error) {
 
@@ -397,7 +397,7 @@ func TestFetcher_DoesNotCallGitHubBeforeRateLimitResets(t *testing.T) {
 		return jsonResp(http.StatusOK, contentResp{Encoding: "base64", Content: b64WithNewline("a: b"), SHA: "sha"}), nil
 	}
 
-	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}, Now: func() time.Time { return now }})
+	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}, RateLimitGate: NewRateLimitGate(func() time.Time { return now })})
 
 	_, _, _, err := f.Fetch(ctx, "github.com/acme", "repo", "values.yaml", "", "tok")
 	_, isLimited := AsRateLimitError(err)
@@ -437,7 +437,7 @@ func TestFetcher_RateLimitMessageIsStableWhileLimited(t *testing.T) {
 		return resp, nil
 	}
 
-	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}, Now: func() time.Time { return now }})
+	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}, RateLimitGate: NewRateLimitGate(func() time.Time { return now })})
 
 	_, _, _, first := f.Fetch(ctx, "github.com/acme", "repo", "values.yaml", "", "tok")
 	require.Error(t, first)
@@ -451,18 +451,18 @@ func TestFetcher_RateLimitMessageIsStableWhileLimited(t *testing.T) {
 }
 
 // 풀린 기록은 새 기록을 넣을 때 정리되어, 다시 쓰이지 않는 토큰의 기록이 쌓이지 않는다.
-func TestFetcher_ExpiredRateLimitEntriesAreSwept(t *testing.T) {
+func TestRateLimitGate_ExpiredEntriesAreSwept(t *testing.T) {
 
 	now := time.Unix(1_700_000_000, 0)
-	f := NewFetcher(Options{Now: func() time.Time { return now }})
+	g := NewRateLimitGate(func() time.Time { return now })
 
-	f.rememberLimit("old-token", &RateLimitError{RetryAfter: time.Minute})
+	g.remember(fingerprintOf("old-token"), &RateLimitError{RetryAfter: time.Minute})
 	now = now.Add(2 * time.Minute)
-	f.rememberLimit("new-token", &RateLimitError{RetryAfter: time.Minute})
+	g.remember(fingerprintOf("new-token"), &RateLimitError{RetryAfter: time.Minute})
 
-	f.limitedMu.Lock()
-	defer f.limitedMu.Unlock()
-	require.Len(t, f.limitedAt, 1)
-	_, stillThere := f.limitedAt[limitKey("old-token")]
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	require.Len(t, g.limited, 1)
+	_, stillThere := g.limited[fingerprintOf("old-token")]
 	require.False(t, stillThere)
 }

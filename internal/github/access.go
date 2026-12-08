@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -46,7 +45,13 @@ type AccessOptions struct {
 	NegativeTTL  time.Duration
 	TransientTTL time.Duration
 	CacheEntries int
-	Now          func() time.Time
+
+	// RateLimitGate 토큰별 rate limit 기억. Fetcher 와 같은 값을 넘기면 한쪽이 받은 제한을 함께 지킨다.
+	// nil 이면 실제 시계를 쓰는 이 검증기 전용 게이트를 만든다.
+	//
+	// 검증기의 시계(캐시 TTL)도 이 게이트의 시계다. 시계를 따로 받으면 캐시 만료와 rate limit 해제가
+	// 서로 다른 시계로 계산된다. 테스트는 NewRateLimitGate(가짜 시계)를 넘긴다.
+	RateLimitGate *RateLimitGate
 }
 
 // AccessChecker 조직/사용자 접근 권한 검증기.
@@ -58,7 +63,6 @@ type AccessOptions struct {
 type AccessChecker struct {
 	baseURL      string
 	httpClient   *http.Client
-	userAgent    string
 	ttl          time.Duration
 	negativeTTL  time.Duration
 	transientTTL time.Duration
@@ -89,6 +93,12 @@ type AccessDeniedError struct {
 func (e *AccessDeniedError) Error() string {
 
 	return e.Message
+}
+
+// Is 404 거절은 errNotFound 로도 식별된다. Fetcher 는 이것으로 "파일 없음"을 구분한다.
+func (e *AccessDeniedError) Is(target error) bool {
+
+	return target == errNotFound && e.StatusCode == http.StatusNotFound
 }
 
 // IsAccessDenied 에러 체인에 확정적인 접근 거부(AccessDeniedError)가 있는지 확인한다.
@@ -223,21 +233,20 @@ func NewAccessChecker(opts AccessOptions) *AccessChecker {
 		transientTTL = DefaultAccessTransientTTL
 	}
 
-	nowFn := opts.Now
-	if nowFn == nil {
+	gate := opts.RateLimitGate
+	if gate == nil {
 
-		nowFn = time.Now
+		gate = NewRateLimitGate(nil)
 	}
 
 	return &AccessChecker{
 		baseURL:      base,
-		httpClient:   hc,
-		userAgent:    ua,
+		httpClient:   newAPIClient(hc, base, ua, gate),
 		ttl:          ttl,
 		negativeTTL:  negTTL,
 		transientTTL: transientTTL,
 		cache:        lru.New[accessEntry](opts.CacheEntries),
-		now:          nowFn,
+		now:          gate.now,
 	}
 }
 
@@ -266,7 +275,7 @@ func (a *AccessChecker) CheckAccess(ctx context.Context, org, token string) (Acc
 		return AccessResult{}, fmt.Errorf("invalid owner: expected 'github.com/<owner>', got %q", org)
 	}
 
-	key := credentialScopedKey(owner, token)
+	key := fingerprintOf(token).scopedKey(owner)
 
 	if e, ok := a.fresh(key); ok {
 
@@ -342,6 +351,8 @@ func (a *AccessChecker) refresh(ctx context.Context, key, owner, token string) a
 	})
 
 	// 만료 시각은 응답을 받은 뒤의 시각으로 잡는다. 프로브가 오래 걸려도 캐시 기간이 줄지 않는다.
+	// rate limit 은 TTL 0 으로 넣는다. RateLimitGate 가 리셋 시각까지 요청 없이 거절한다. 항목은 남겨 두어야
+	// preferUser 기억이 사라지지 않는다.
 	entry := accessEntry{
 		err:        err,
 		result:     AccessResult{LimitedToPublic: outcome.limitedToPublic},
@@ -364,17 +375,10 @@ type probeOutcome struct {
 	limitedToPublic bool
 }
 
-// cachedError 캐시된 실패를 돌려준다. rate limit 과 일시적 실패는 RetryAfter 를 지금 기준으로 다시 계산한다.
-// 처음 계산한 값을 그대로 돌려주면 캐시에 오래 머물수록 호출자가 만료 시각을 넘겨서까지 기다린다.
+// cachedError 캐시된 실패를 돌려준다. 일시적 실패는 RetryAfter 를 지금 기준으로 다시 계산한다. 처음 계산한
+// 값을 그대로 돌려주면 캐시에 오래 머물수록 호출자가 만료 시각을 넘겨서까지 기다린다. rate limit 은 캐시하지
+// 않는다(RateLimitGate 가 남은 시간으로 다시 계산해 준다).
 func cachedError(e accessEntry, now time.Time) error {
-	if rle, ok := AsRateLimitError(e.err); ok {
-
-		fresh := *rle
-		fresh.RetryAfter = clampBackoff(e.expiresAt.Sub(now))
-
-		return &fresh
-	}
-
 	if te, ok := AsTransientAccessError(e.err); ok {
 
 		fresh := *te
@@ -457,17 +461,13 @@ func (a *AccessChecker) probe(ctx context.Context, target probeTarget) (probeOut
 	return probeOutcome{preferUser: target.preferUser}, denied(0, "org probe failed: %v; user probe failed: %v", orgErr, userErr)
 }
 
-// cacheTTLFor rate limit 이면 리셋 시점까지 캐시해 재시도를 막는다. 확정적인 거절은 negative TTL,
-// 일시적 실패는 transient TTL 동안 캐시한다. 그 밖의 실패(요청을 만들지 못함)는 캐시하지 않는다.
+// cacheTTLFor 성공은 TTL, 확정적인 거절은 negative TTL, 일시적 실패는 transient TTL 동안 캐시한다. rate limit 은
+// 캐시하지 않는다. 리셋 시각은 RateLimitGate 가 토큰 단위로 한 곳에서 기억하고, 남은 시간으로 RetryAfter 를
+// 다시 계산해 준다. 그 밖의 실패(요청을 만들지 못함)도 캐시하지 않는다.
 func (a *AccessChecker) cacheTTLFor(err error) time.Duration {
 	if err == nil {
 
 		return a.ttl
-	}
-
-	if rle, ok := AsRateLimitError(err); ok {
-
-		return rle.RetryAfter
 	}
 
 	if IsAccessDenied(err) {
@@ -497,61 +497,42 @@ func (a *AccessChecker) probeList(ctx context.Context, spec probeSpec) (bool, er
 	cctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(cctx, http.MethodGet, spec.url, nil)
+	req, err := newRequest(cctx, spec.url, spec.kind, spec.token)
 	if err != nil {
 
 		return false, err
 	}
 
-	req.Header.Set("Authorization", "Bearer "+spec.token)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", a.userAgent)
-
-	resp, err := a.httpClient.Do(req)
+	resp, err := do(a.httpClient, req)
 	if err != nil {
+		// RateLimitGate 가 보내기 전에, 또는 403/429 를 받고 거절한 것이다. 전송 실패가 아니다.
+		if _, limited := AsRateLimitError(err); limited {
+
+			return false, err
+		}
 
 		return false, transportFailure(spec, err)
 	}
-	defer func() {
-		// 커넥션 재사용을 위해 바디를 드레인한다.
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBodyBytes))
-		_ = resp.Body.Close()
-	}()
+	defer drainAndClose(resp)
 
-	observeRateLimit(spec.kind, spec.token, resp)
+	if resp.StatusCode == http.StatusOK {
 
-	switch resp.StatusCode {
-	case http.StatusOK:
 		return limitedToPublic(resp.Header), nil
-
-	case http.StatusUnauthorized:
-		return false, denied(http.StatusUnauthorized, "401 unauthorized: invalid token or scope")
-
-	case http.StatusForbidden, http.StatusTooManyRequests:
-		peek, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
-
-		if rle, limited := rateLimitErrorFrom(spec.kind, resp, peek, a.now()); limited {
-
-			return false, rle
-		}
-
-		return false, denied(http.StatusForbidden, "403 forbidden: token lacks access to the resource")
-
-	case http.StatusNotFound:
-		return false, denied(http.StatusNotFound, "404 not found: no access to the %s %q or it does not exist", spec.subject, spec.owner)
-
-	case http.StatusRequestTimeout:
-		return false, &TransientAccessError{Subject: spec.subject, Owner: spec.owner, Cause: statusCause(resp.StatusCode)}
 	}
 
-	// 5xx 는 GitHub 쪽 장애다. 그 밖의 코드(400, 410, 422, 451, 따라가지 않은 3xx 등)는 같은 요청을 다시
-	// 보내도 결과가 같으므로 확정적 거절로 보고 negative TTL 동안 캐시한다.
-	if resp.StatusCode >= http.StatusInternalServerError {
+	err = responseError(resp)
 
-		return false, &TransientAccessError{Subject: spec.subject, Owner: spec.owner, Cause: statusCause(resp.StatusCode)}
+	var transient *transientStatusError
+	switch {
+	case errors.Is(err, errNotFound):
+		return false, fmt.Errorf("%w: no access to the %s %q or it does not exist", err, spec.subject, spec.owner)
+
+	case errors.As(err, &transient):
+		return false, &TransientAccessError{Subject: spec.subject, Owner: spec.owner, Cause: statusCause(transient.StatusCode)}
+
+	default:
+		return false, err
 	}
-
-	return false, denied(resp.StatusCode, "%d unexpected: GitHub rejected the %s %q probe", resp.StatusCode, spec.subject, spec.owner)
 }
 
 // limitedToPublic 클래식 PAT/OAuth 토큰은 X-OAuth-Scopes 로 스코프를 알려준다.
