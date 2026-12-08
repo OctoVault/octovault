@@ -36,22 +36,10 @@ rules:
   - octovault.it
   resources:
   - octorepositories
-  - octovaults
   verbs:
-  - create
-  - delete
   - get
   - list
-  - patch
-  - update
   - watch
-- apiGroups:
-  - octovault.it
-  resources:
-  - octorepositories/finalizers
-  - octovaults/finalizers
-  verbs:
-  - update
 - apiGroups:
   - octovault.it
   resources:
@@ -60,4 +48,20 @@ rules:
   verbs:
   - get
   - patch
+  - update
+- apiGroups:
+  - octovault.it
+  resources:
+  - octovaults
+  verbs:
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - octovault.it
+  resources:
+  - octovaults/finalizers
+  verbs:
   - update

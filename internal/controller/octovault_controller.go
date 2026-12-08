@@ -146,7 +146,7 @@ type OctoVaultReconciler struct {
 	RequireExternalSecretAllowlist bool
 }
 
-// +kubebuilder:rbac:groups=octovault.it,resources=octovaults,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=octovault.it,resources=octovaults,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=octovault.it,resources=octovaults/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=octovault.it,resources=octovaults/finalizers,verbs=update
 // +kubebuilder:rbac:groups=octovault.it,resources=octorepositories,verbs=get;list;watch

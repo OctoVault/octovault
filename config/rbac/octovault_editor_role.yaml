@@ -1,7 +1,7 @@
 # This rule is not used by the project octovault itself.
 # It is provided to allow the cluster admin to help manage permissions for users.
 #
-# Grants permissions to create, update, and delete resources within the octovault.octovault.it.
+# Grants permissions to create, update, and delete resources within the octovault.it.
 # This role is intended for users who need to manage these resources
 # but should not control RBAC or manage permissions for others.
 
@@ -14,7 +14,7 @@ metadata:
   name: octovault-editor-role
 rules:
 - apiGroups:
-  - octovault.octovault.it
+  - octovault.it
   resources:
   - octovaults
   verbs:
@@ -26,7 +26,7 @@ rules:
   - update
   - watch
 - apiGroups:
-  - octovault.octovault.it
+  - octovault.it
   resources:
   - octovaults/status
   verbs:
