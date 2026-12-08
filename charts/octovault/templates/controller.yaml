@@ -20,6 +20,10 @@ spec:
         {{- end }}
     spec:
       serviceAccountName: {{ include "octovault.serviceaccount" . }}
+      {{- with include "octovault.securityContext" (list "podSecurityContext" .Values.podSecurityContext (include "octovault.podSecurityContextDefaults" .)) }}
+      securityContext:
+        {{- . | nindent 8 }}
+      {{- end }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -28,6 +32,10 @@ spec:
         - name: manager
           image: "{{ .Values.image.repository }}:{{ include "octovault.imageTag" . }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with include "octovault.securityContext" (list "securityContext" .Values.securityContext (include "octovault.securityContextDefaults" .)) }}
+          securityContext:
+            {{- . | nindent 12 }}
+          {{- end }}
           args:
             - "--leader-elect={{ .Values.leaderElection.enabled }}"
             - "--health-probe-bind-address={{ .Values.controller.probes.healthz }}"

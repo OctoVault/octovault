@@ -37,6 +37,56 @@ Otherwise, fall back to .Chart.AppVersion.
 {{- end }}
 
 {{/*
+octovault.podSecurityContextDefaults and octovault.securityContextDefaults hold the restricted defaults. values.yaml
+repeats them so users can see and override single fields; test/chart checks that the two stay the same.
+*/}}
+{{- define "octovault.podSecurityContextDefaults" -}}
+runAsNonRoot: true
+seccompProfile:
+  type: RuntimeDefault
+{{- end }}
+
+{{- define "octovault.securityContextDefaults" -}}
+allowPrivilegeEscalation: false
+readOnlyRootFilesystem: true
+capabilities:
+  drop:
+    - ALL
+{{- end }}
+
+{{/*
+octovault.securityContext renders a securityContext body as YAML, or nothing. Takes (list name value defaults):
+- value missing or null: the defaults. Helm drops a key set to null, and helm upgrade --reuse-values from a release
+  that predates the setting has no key, so neither can be told apart from "never set". Both keep the hardening.
+- value is a map: used as given. Helm has already merged it with the defaults in values.yaml, so single fields are
+  overridden, or removed with null. enabled: false renders no securityContext at all (platforms such as OpenShift
+  that assign their own). enabled itself is not rendered.
+- anything else fails rendering, so a typo never leaves the pod without hardening.
+The map is rendered with toYaml directly: no include/fromYaml round trip, which turns bad input into an "Error" key.
+*/}}
+{{- define "octovault.securityContext" -}}
+{{- $name := index . 0 -}}
+{{- $value := index . 1 -}}
+{{- if kindIs "invalid" $value -}}
+{{- $value = index . 2 | fromYaml -}}
+{{- end -}}
+{{- if not (kindIs "map" $value) -}}
+{{- fail (printf "%s must be a map, got %v (%s)" $name $value (kindOf $value)) -}}
+{{- end -}}
+{{- $enabled := true -}}
+{{- if hasKey $value "enabled" -}}
+{{- $enabled = get $value "enabled" -}}
+{{- if not (kindIs "bool" $enabled) -}}
+{{- fail (printf "%s.enabled must be true or false, got %v (%s)" $name $enabled (kindOf $enabled)) -}}
+{{- end -}}
+{{- end -}}
+{{- $body := omit $value "enabled" -}}
+{{- if and $enabled $body -}}
+{{- toYaml $body -}}
+{{- end -}}
+{{- end }}
+
+{{/*
 octovault.intEnv renders an integer setting as a quoted env value.
 Numbers go through int64, so an unquoted large number does not render as 2e+06.
 Strings are passed through untouched, so an invalid value reaches the controller as written
