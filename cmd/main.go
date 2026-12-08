@@ -184,10 +184,18 @@ func main() {
 		metricsServerOptions.FilterProvider = filters.WithAuthenticationAndAuthorization
 	}
 
-	// 인증서를 주지 않으면 metrics 서버가 자체 서명 인증서를 만든다(개발용). 주면 metrics 서버가 그 디렉터리의
-	// 인증서를 쓰고, 파일이 바뀌면 다시 읽는다. 감시는 metrics 서버가 함께 시작하므로 리더가 아닌 replica 에서도
-	// 돈다(mgr.Add 로 붙인 watcher 는 리더에서만 돌아, 다른 replica 는 교체된 인증서를 읽지 않았다).
-	// 인증서를 읽지 못하면 metrics 서버가 시작하지 못하고 manager 가 에러로 끝난다.
+	// 인증서를 주지 않으면 metrics 서버가 자체 서명 인증서를 만든다(개발용). 주면 kubebuilder scaffold 처럼
+	// CertDir/CertName/KeyName 으로 넘기고, metrics 서버가 그 파일을 쓰며 바뀌면 다시 읽는다(모든 replica 에서).
+	// metrics 서버는 두 파일이 모두 있을 때만 그 파일을 쓰고, 하나라도 없으면 에러 없이 자체 서명 인증서로 대신한다
+	// (controller-runtime pkg/metrics/server/server.go). 경로를 준 설정이 조용히 무시되지 않도록, 시작할 때
+	// 인증서와 키를 읽어 보고 쓸 수 없으면 끝낸다(checkMetricsCertificate). kubebuilder 도 같은 이유로
+	// certwatcher 를 직접 만들지 않고 metrics 서버에 맡긴다(go/v4 d14f89440).
+	if err := checkMetricsCertificate(secureMetrics, metricsCertPath, metricsCertName, metricsCertKey); err != nil {
+
+		setupLog.Error(err, "the metrics certificate given by --metrics-cert-path cannot be used")
+		os.Exit(1)
+	}
+
 	if len(metricsCertPath) > 0 {
 
 		setupLog.Info("serving metrics with the provided certificate",
