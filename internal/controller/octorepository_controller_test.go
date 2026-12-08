@@ -199,7 +199,7 @@ func TestOctoRepository_SecretNotFound(t *testing.T) {
 	ready := getReady(got.Status.Conditions)
 	require.NotNil(t, ready)
 	require.Equal(t, metav1.ConditionFalse, ready.Status)
-	require.Equal(t, "SecretNotFound", ready.Reason)
+	require.Equal(t, ReasonCredentialsNotFound, ready.Reason)
 }
 
 func TestOctoRepository_SecretMissingPassword(t *testing.T) {
@@ -207,7 +207,7 @@ func TestOctoRepository_SecretMissingPassword(t *testing.T) {
 	scheme := schemeForRepoTests(t)
 
 	sec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "creds", Namespace: "devops"},
+		ObjectMeta: metav1.ObjectMeta{Name: "creds", Namespace: "devops", Labels: map[string]string{LabelRepo: LabelRepoTrue}},
 	}
 	orepo := &octovaultv1alpha1.OctoRepository{
 		ObjectMeta: metav1.ObjectMeta{Name: "orepo"},
@@ -235,7 +235,7 @@ func TestOctoRepository_SecretMissingPassword(t *testing.T) {
 	var got octovaultv1alpha1.OctoRepository
 	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: "orepo"}, &got))
 	require.Equal(t, octovaultv1alpha1.OctoRepoPhaseFailed, got.Status.Phase)
-	require.Equal(t, "secret missing password", got.Status.Message)
+	require.Equal(t, `Secret devops/creds for OctoRepository "orepo": missing 'password' key`, got.Status.Message)
 	ready := getReady(got.Status.Conditions)
 	require.NotNil(t, ready)
 	require.Equal(t, "SecretMissingPassword", ready.Reason)
@@ -247,7 +247,7 @@ func TestOctoRepository_SecretInvalidBase64(t *testing.T) {
 	scheme := schemeForRepoTests(t)
 
 	sec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "creds", Namespace: "devops"},
+		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: "creds", Namespace: "devops"},
 		Data: map[string][]byte{
 			"password":         []byte("%%%not-base64%%%"),
 			"passwordEncoding": []byte("base64"),
@@ -291,7 +291,7 @@ func TestOctoRepository_AccessDenied(t *testing.T) {
 
 	// Secret with password
 	sec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "creds", Namespace: "devops"},
+		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: "creds", Namespace: "devops"},
 		Data:       map[string][]byte{"password": []byte("dummy")},
 	}
 	orepo := &octovaultv1alpha1.OctoRepository{
@@ -340,7 +340,7 @@ func TestOctoRepository_TransientCheckFailure_NotAccessDenied(t *testing.T) {
 	scheme := schemeForRepoTests(t)
 
 	sec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "creds", Namespace: "devops"},
+		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: "creds", Namespace: "devops"},
 		Data:       map[string][]byte{"password": []byte("dummy")},
 	}
 	orepo := &octovaultv1alpha1.OctoRepository{
@@ -418,7 +418,7 @@ func TestOctoRepository_Success_Synced(t *testing.T) {
 	scheme := schemeForRepoTests(t)
 
 	sec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "creds", Namespace: "devops"},
+		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: "creds", Namespace: "devops"},
 		// use Data to mimic persisted secret
 		Data: map[string][]byte{
 			"password": []byte("dummy"),

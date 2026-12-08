@@ -31,7 +31,7 @@ func TestOctoRepository_FirstSync_WritesStatusOnce(t *testing.T) {
 	scheme := schemeForRepoTests(t)
 
 	sec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "creds", Namespace: "devops"},
+		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: "creds", Namespace: "devops"},
 		Data:       map[string][]byte{"password": []byte("dummy")},
 	}
 	orepo := &octovaultv1alpha1.OctoRepository{
@@ -103,7 +103,7 @@ func TestOctoRepository_StatusWriteFailure_EmitsNoEventAndRetriesSoon(t *testing
 	ctx := context.Background()
 	sec := func() *corev1.Secret {
 		return &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: "creds", Namespace: "devops"},
+			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: "creds", Namespace: "devops"},
 			Data:       map[string][]byte{"password": []byte("dummy")},
 		}
 	}

@@ -66,7 +66,7 @@ func newConfigMapUserMetaReconciler(t *testing.T, yaml []byte) (*OctoVaultReconc
 	scheme := newScheme(t)
 
 	cred := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: credName, Namespace: ns},
+		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: credName, Namespace: ns},
 		Data:       map[string][]byte{"password": []byte("dummy")},
 	}
 	orepo := &octovaultv1alpha1.OctoRepository{

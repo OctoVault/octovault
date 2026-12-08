@@ -25,7 +25,6 @@ import (
 
 	ghclient "github.com/octovault/octovault/internal/github"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -118,13 +117,7 @@ func (r *OctoRepositoryReconciler) sync(ctx context.Context, orepo *octovaultv1a
 		return ctrl.Result{}, err
 	}
 
-	sec, err := r.loadCredentialsSecret(ctx, orepo)
-	if err != nil {
-
-		return ctrl.Result{}, err
-	}
-
-	pwd, err := extractAndDecodePassword(sec)
+	pwd, err := repositoryToken(ctx, credentialReader(r.SecretCache, r.Client), orepo)
 	if err != nil {
 
 		return ctrl.Result{}, err
@@ -136,7 +129,7 @@ func (r *OctoRepositoryReconciler) sync(ctx context.Context, orepo *octovaultv1a
 		return ctrl.Result{}, err
 	}
 
-	r.setSynced(orepo, syncedAccess{secretName: sec.Name, result: access})
+	r.setSynced(orepo, syncedAccess{secretName: orepo.Spec.CredentialsRef.Name, result: access})
 
 	return ctrl.Result{RequeueAfter: pollInterval}, nil
 }
@@ -160,45 +153,6 @@ func ownerOf(o *octovaultv1alpha1.OctoRepository) string {
 	owner, _ := ghclient.ParseOwner(o.Spec.Organization)
 
 	return owner
-}
-
-func (r *OctoRepositoryReconciler) loadCredentialsSecret(ctx context.Context, o *octovaultv1alpha1.OctoRepository) (*corev1.Secret, error) {
-
-	var sec corev1.Secret
-	secKey := types.NamespacedName{
-		Name:      o.Spec.CredentialsRef.Name,
-		Namespace: o.Spec.CredentialsRef.Namespace,
-	}
-
-	if err := getCredentialSecret(ctx, r.SecretCache, r.Client, secKey, &sec); err != nil {
-		if apierrors.IsNotFound(err) {
-
-			return nil, permanentFailure("SecretNotFound", fmt.Sprintf("secret %s not found", secKey.Name))
-		}
-
-		return nil, fmt.Errorf("failed to get credentials Secret %s: %w", secKey, err)
-	}
-
-	return &sec, nil
-}
-
-// extractAndDecodePassword 실패는 즉시 재시도해도 결과가 같으므로 모두 poll 주기에 다시 본다.
-func extractAndDecodePassword(sec *corev1.Secret) (string, error) {
-
-	pwd, err := tokenFromSecret(sec)
-	if err != nil {
-
-		msg := "secret missing password" + legacyAnnotationHint(sec)
-		if !errors.Is(err, errMissingPassword) {
-
-			// err 가 이미 "invalid base64 in 'password' key: <원인>" 이므로 같은 말을 덧붙이지 않는다.
-			msg = fmt.Sprintf("secret %s: %v", sec.Name, err)
-		}
-
-		return "", permanentFailure(tokenFailureReason(err), msg)
-	}
-
-	return pwd, nil
 }
 
 func (r *OctoRepositoryReconciler) checkAccess(ctx context.Context, o *octovaultv1alpha1.OctoRepository, pwd string) (ghclient.AccessResult, error) {

@@ -34,7 +34,7 @@ func newCrossNSReconciler(t *testing.T, ovNS, targetNS string, fetcher *staticFe
 	scheme := newScheme(t)
 
 	cred := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: credName, Namespace: ovNS},
+		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: credName, Namespace: ovNS},
 		Data:       map[string][]byte{"password": []byte("dummy")},
 	}
 	orepo := &octovaultv1alpha1.OctoRepository{

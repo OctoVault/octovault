@@ -95,8 +95,11 @@ func TestDeletedTargetsAreRestoredByWatch(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, direct.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "cred", Namespace: "default"},
-		Data:       map[string][]byte{"password": []byte("tok")},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "cred", Namespace: "default",
+			Labels: map[string]string{controller.LabelRepo: controller.LabelRepoTrue},
+		},
+		Data: map[string][]byte{"password": []byte("tok")},
 	}))
 	require.NoError(t, direct.Create(ctx, &octovaultv1alpha1.OctoRepository{
 		ObjectMeta: metav1.ObjectMeta{Name: "org"},

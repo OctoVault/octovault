@@ -32,6 +32,7 @@ func TestOctoVault_TokenInAnnotation_IsIgnored(t *testing.T) {
 	cred := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: "cred", Namespace: ns,
+			Labels:      map[string]string{LabelRepo: LabelRepoTrue},
 			Annotations: map[string]string{"octovault.it/password": "token-in-annotation"},
 		},
 	}

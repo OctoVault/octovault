@@ -93,7 +93,7 @@ func TestOctoVault_Reconcile_ConfigMap_Success(t *testing.T) {
 
 	// 준비: 자격증명 Secret (네임스페이스 리소스)
 	cred := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
+		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue},
 			Name:      credName,
 			Namespace: ns,
 		},
@@ -176,7 +176,7 @@ func TestOctoVault_Reconcile_Secret_Success(t *testing.T) {
 	credName := "octorepository-sample-credentials"
 
 	cred := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
+		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue},
 			Name:      credName,
 			Namespace: ns,
 		},

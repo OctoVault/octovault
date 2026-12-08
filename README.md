@@ -146,7 +146,7 @@ metadata:
   name: my-org-credentials
   namespace: octovault-system
   labels:
-    octovault.it/repository: "true"  # recommended: cached, and changes are re-verified right away
+    octovault.it/repository: "true"  # required: allows OctoRepositories to use this Secret
 type: Opaque
 stringData:
   username: "octovault"            # optional (defaults to "octovault")
@@ -154,7 +154,7 @@ stringData:
   # passwordEncoding: base64     # optional, if password is base64 text
 ```
 
-- Label: `octovault.it/repository: "true"` — recommended. Changes to a labelled Secret re-verify the `OctoRepository`s that reference it right away; without the label, a rotated token is picked up on the next `GIT_CRED_TTL` recheck. Only labelled Secrets are held in the controller's cache.
+- Label: `octovault.it/repository: "true"` — required. The controller can read every Secret, and an `OctoRepository` is cluster-scoped, so without this opt-in anyone allowed to create an `OctoRepository` could point it at a token Secret they cannot read and have its private repositories copied into their namespace. A Secret without the label is reported as `CredentialsNotFound`. Changes to a labelled Secret re-verify the `OctoRepository`s that reference it right away. Leading and trailing whitespace (such as the newline `kubectl create secret --from-file` keeps) is removed from the token.
 - The `OctoRepository` must be created explicitly; the operator does not create one from the Secret.
 
 ### OctoVault (namespaced)
@@ -338,6 +338,15 @@ controller:
 ### Upgrading
 
 Breaking changes to check before upgrading:
+
+- **Credentials Secrets must carry `octovault.it/repository: "true"`.** Earlier releases read any Secret an
+  `OctoRepository` pointed at, which let anyone allowed to create an `OctoRepository` use a token Secret they
+  could not read. Unlabelled Secrets are now reported as `CredentialsNotFound`, the reason the `OctoRepository`
+  also uses where it used to say `SecretNotFound`. Label each Secret before upgrading:
+  ```sh
+  kubectl get octorepositories -o jsonpath='{range .items[*]}{.spec.credentialsRef.namespace} {.spec.credentialsRef.name}{"\n"}{end}' \
+    | sort -u | while read -r ns name; do kubectl label secret -n "$ns" "$name" octovault.it/repository=true --overwrite; done
+  ```
 
 - **`status.appliedDataHash` is removed, and the CRDs must be upgraded first (schema revision 2).** It was an
   unsalted SHA-256 of the target's values, readable by anyone allowed to read the `OctoVault`, which revealed
@@ -644,7 +653,7 @@ reported as `AccessDenied`.
         - public repos only → PAT optional,
         - private repo read → `repo`,
         - sometimes `read:org` as org policy requires.
-    - The `OctoRepository` check confirms the token is valid and the owner is visible; access to each repository shows up in the `OctoVault` that fetches from it. A classic PAT whose scopes are listed but do not include `repo` is reported with reason `AccessibleLimitedToPublic` and a Warning event, since it can only read public repositories. Fine-grained PATs and GitHub App tokens are never flagged (they have no scopes), and neither is a classic PAT with no scopes at all, because GitHub's response for it looks the same. The result is cached with the access check for `GIT_CRED_TTL` (10m by default), so after adding the `repo` scope to the same token the warning clears within that period; putting a new token in the Secret is re-checked immediately if the Secret carries the `octovault.it/repository: "true"` label (otherwise at the next `GIT_CRED_TTL` recheck).
+    - The `OctoRepository` check confirms the token is valid and the owner is visible; access to each repository shows up in the `OctoVault` that fetches from it. A classic PAT whose scopes are listed but do not include `repo` is reported with reason `AccessibleLimitedToPublic` and a Warning event, since it can only read public repositories. Fine-grained PATs and GitHub App tokens are never flagged (they have no scopes), and neither is a classic PAT with no scopes at all, because GitHub's response for it looks the same. The result is cached with the access check for `GIT_CRED_TTL` (10m by default), so after adding the `repo` scope to the same token the warning clears within that period; putting a new token in the Secret is re-checked immediately.
     - The token is read from the Secret's `data.password` only (annotations are not accepted).
 - **AWS SM** via IRSA/web-identity. Grant `secretsmanager:GetSecretValue` for referenced secrets, plus `kms:Decrypt` on the key if a secret uses a customer-managed KMS key.
 - **NCP Secret Manager** via static keys, NKS Pod Identity or Server Role. See [NCP Secret Manager](#ncp-secret-manager) for the permissions and key rotation.

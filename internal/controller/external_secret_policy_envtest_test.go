@@ -93,7 +93,7 @@ var _ = Describe("OctoRepository externalSecrets allowlist", func() {
 			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		}
 		Expect(k8sClient.Create(ctx, &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: "cred", Namespace: nsA},
+			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: "cred", Namespace: nsA},
 			Data:       map[string][]byte{"password": []byte("dummy")},
 		})).To(Succeed())
 		orepoName := fmt.Sprintf("orepo-allowlist-%d", n)

@@ -32,7 +32,7 @@ var _ = Describe("OctoRepository allowedNamespaces", func() {
 		ns := fmt.Sprintf("allowed-ns-%d", seq.Add(1))
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		Expect(k8sClient.Create(ctx, &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: "cred", Namespace: ns},
+			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: "cred", Namespace: ns},
 			Data:       map[string][]byte{"password": []byte("dummy")},
 		})).To(Succeed())
 		if allowOwnNamespace {

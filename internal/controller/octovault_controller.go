@@ -368,32 +368,10 @@ func (r *OctoVaultReconciler) loadRepoAccess(ctx context.Context, ov *octovaultv
 		return repoAccess{}, contentRefFailure(&orepo, err)
 	}
 
-	var cred corev1.Secret
-	secKey := types.NamespacedName{Namespace: orepo.Spec.CredentialsRef.Namespace, Name: orepo.Spec.CredentialsRef.Name}
-
-	if err := getCredentialSecret(ctx, r.SecretCache, r.Client, secKey, &cred); err != nil {
-		if apierrors.IsNotFound(err) {
-
-			return repoAccess{}, permanentFailure("CredentialsNotFound", fmt.Sprintf("no Secret %q for OctoRepository %q", orepo.Spec.CredentialsRef.Name, orepo.Name))
-		}
-
-		return repoAccess{}, fmt.Errorf("failed to get credentials Secret %s for OctoRepository %q: %w", secKey, orepo.Name, err)
-	}
-
-	token, err := tokenFromSecret(&cred)
+	token, err := repositoryToken(ctx, credentialReader(r.SecretCache, r.Client), &orepo)
 	if err != nil {
 
-		var msg string
-		switch {
-		case errors.Is(err, errMissingPassword):
-			msg = fmt.Sprintf("no 'password' key in Secret %q for OctoRepository %q", cred.Name, orepo.Name) + legacyAnnotationHint(&cred)
-		case errors.Is(err, errLegacyPasswordEncoding):
-			msg = fmt.Sprintf("Secret %q for OctoRepository %q: %v", cred.Name, orepo.Name, err)
-		default:
-			msg = fmt.Sprintf("invalid base64 in 'password' key in Secret %q for OctoRepository %q", orepo.Spec.CredentialsRef.Name, orepo.Name)
-		}
-
-		return repoAccess{}, permanentFailure(tokenFailureReason(err), msg)
+		return repoAccess{}, err
 	}
 
 	return repoAccess{orepo: &orepo, content: content, token: token}, nil
