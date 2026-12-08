@@ -15,6 +15,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 	ssmtypes "github.com/aws/aws-sdk-go-v2/service/ssm/types"
+
+	"github.com/octovault/octovault/internal/aws/awserr"
 )
 
 type Meta struct {
@@ -109,9 +111,9 @@ func (p *Provider) fetch(ctx context.Context, name string, withDecryption bool) 
 		case errors.As(err, &nf):
 			return cacheEntry{}, fmt.Errorf("aws ssm: parameter %q not found", name)
 		case errors.As(err, &iae):
-			return cacheEntry{}, fmt.Errorf("aws ssm: invalid kms key for %q: %v", name, err)
+			return cacheEntry{}, fmt.Errorf("aws ssm: invalid kms key for %q: %w", name, awserr.Classify(err))
 		default:
-			return cacheEntry{}, fmt.Errorf("aws ssm: get parameter: %w", err)
+			return cacheEntry{}, fmt.Errorf("aws ssm: get parameter: %w", awserr.Classify(err))
 		}
 	}
 

@@ -29,6 +29,8 @@ import (
 	"github.com/octovault/octovault/internal/extsrc/ttlcache"
 	ovmetrics "github.com/octovault/octovault/internal/metrics"
 	"github.com/octovault/octovault/internal/ncp/signer"
+
+	"github.com/octovault/octovault/internal/apierr"
 )
 
 const (
@@ -381,7 +383,8 @@ func (p *Provider) lookupNames(ctx context.Context) (map[string]listedSecret, er
 	if err != nil && ctx.Err() == nil {
 
 		p.listFailMu.Lock()
-		p.listFailErr = fmt.Errorf("%w (not retried until %s)", err, p.now().Add(p.listRetry).UTC().Format(time.RFC3339))
+		// 다시 시도할 시각을 문구에 넣지 않는다. 그 시각은 실패할 때마다 달라져, 같은 실패인데도 status 를 매번 다시 쓴다.
+		p.listFailErr = fmt.Errorf("%w (not retried for %s)", err, p.listRetry)
 		p.listFailUntil = p.now().Add(p.listRetry)
 		p.listFailMu.Unlock()
 	}
@@ -600,7 +603,8 @@ func (p *Provider) getJSON(ctx context.Context, key signer.Key, id, path string,
 	resp, err := p.http.Do(req)
 	if err != nil {
 
-		return fmt.Errorf("ncp sm: GET %s: %w", path, err)
+		// *url.Error 는 URL 과 접속한 주소를 담아 시도마다 문구가 다르다. 요약만 status 로 가게 한다.
+		return fmt.Errorf("ncp sm: GET %s: %w", path, apierr.Transport(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -614,13 +618,18 @@ func (p *Provider) getJSON(ctx context.Context, key signer.Key, id, path string,
 			p.keys.Invalidate(key)
 		}
 
+		if apierr.TemporaryStatus(resp.StatusCode) {
+
+			return apierr.Temporary(apiErr.Error(), apiErr)
+		}
+
 		return apiErr
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes+1))
 	if err != nil {
 
-		return fmt.Errorf("ncp sm: read response for GET %s: %w", path, err)
+		return fmt.Errorf("ncp sm: read response for GET %s: %w", path, apierr.Transport(err))
 	}
 	if len(body) > MaxResponseBytes {
 

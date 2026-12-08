@@ -217,8 +217,13 @@ func TestGetSecret_ByNameListFailureIsNotRetriedImmediately(t *testing.T) {
 	require.EqualValues(t, 1, f.calls.Load())
 
 	_, _, err = p.GetSecret(context.Background(), "other", "")
-	require.ErrorContains(t, err, "not retried until")
+	require.ErrorContains(t, err, "not retried for")
 	require.EqualValues(t, 1, f.calls.Load())
+
+	// 같은 실패는 같은 문구여야 한다. 시각이 들어가면 실패가 이어지는 동안 poll 마다 status 를 다시 쓴다.
+	now = now.Add(time.Second)
+	_, _, again := p.GetSecret(context.Background(), "other", "")
+	require.Equal(t, err.Error(), again.Error())
 
 	now = now.Add(listRetryAfter + time.Second)
 	_, _, err = p.GetSecret(context.Background(), "db-pass", "")

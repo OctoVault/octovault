@@ -14,6 +14,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	sm "github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
+
+	"github.com/octovault/octovault/internal/aws/awserr"
 )
 
 type Meta struct {
@@ -111,11 +113,11 @@ func (p *Provider) fetch(ctx context.Context, name string) (cacheEntry, error) {
 		case errors.As(err, &rnfe):
 			return cacheEntry{}, fmt.Errorf("aws sm: secret %q not found", name)
 		case errors.As(err, &ne):
-			return cacheEntry{}, fmt.Errorf("aws sm: decryption failure for %q: %v", name, err)
+			return cacheEntry{}, fmt.Errorf("aws sm: decryption failure for %q: %w", name, awserr.Classify(err))
 		case errors.As(err, &pe):
-			return cacheEntry{}, fmt.Errorf("aws sm: invalid request for %q: %v", name, err)
+			return cacheEntry{}, fmt.Errorf("aws sm: invalid request for %q: %w", name, awserr.Classify(err))
 		default:
-			return cacheEntry{}, fmt.Errorf("aws sm: get secret value: %w", err)
+			return cacheEntry{}, fmt.Errorf("aws sm: get secret value: %w", awserr.Classify(err))
 		}
 	}
 
