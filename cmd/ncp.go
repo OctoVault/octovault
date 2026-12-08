@@ -3,6 +3,7 @@ package main
 import (
 	"github.com/octovault/octovault/internal/config"
 	"github.com/octovault/octovault/internal/controller"
+	"github.com/octovault/octovault/internal/extsrc/ttlcache"
 	"github.com/octovault/octovault/internal/ncp/credentials"
 	ncpsm "github.com/octovault/octovault/internal/ncp/secretmanager"
 )
@@ -35,7 +36,7 @@ func newNcpSecretManager(c config.NCP, getenv func(string) string) (
 		return nil, "", err
 	}
 
-	cache := ncpsm.CacheOptions{TTL: c.TTL, MaxEntries: c.CacheMaxEntries}
+	cache := ttlcache.Config{TTL: c.TTL, MaxEntries: c.CacheMaxEntries}
 	p, err := ncpsm.New(ncpsm.Endpoint, creds, ncpsm.WithCache(cache))
 	if err != nil {
 

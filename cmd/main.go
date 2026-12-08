@@ -25,9 +25,13 @@ import (
 	goruntime "runtime"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+
 	awsps "github.com/octovault/octovault/internal/aws/parameter_store"
 	awssm "github.com/octovault/octovault/internal/aws/secret_manager"
 	"github.com/octovault/octovault/internal/config"
+	"github.com/octovault/octovault/internal/extsrc/ttlcache"
 	"github.com/octovault/octovault/internal/github"
 
 	corev1 "k8s.io/api/core/v1"
@@ -270,24 +274,19 @@ func main() {
 	// provider 변수는 인터페이스 타입으로 두고 성공했을 때만 넣는다. 실패한 *Provider(nil 포인터)를
 	// 인터페이스에 넣으면 nil 이 아닌 인터페이스가 되어, 컨트롤러의 "설정되지 않음" 확인을 지나쳐
 	// nil 포인터로 호출하다 panic 난다.
+	//
+	// AWS 설정(자격 증명 체인, 리전)은 한 번만 읽어 두 provider 가 함께 쓴다. provider 마다 읽으면 공유 설정 파일과
+	// 자격 증명 체인을 두 번 해석하고, 그사이 바뀐 환경을 서로 다르게 볼 수 있다.
 	var awsSMProv controller.AwsSecretsProvider
-	smOpts := awssm.CacheOptions{TTL: cfg.AWS.SMTTL, MaxEntries: awsCacheMax}
-	if p, err := awssm.New(context.Background(), region, smOpts); err != nil {
-
-		setupLog.Error(err, "AWS Secrets Manager provider init failed; AwsSecretManager type will be unavailable")
-	} else {
-
-		awsSMProv = p
-	}
-
 	var awsPSProv controller.AwsParamProvider
-	psOpts := awsps.CacheOptions{TTL: cfg.AWS.PSTTL, MaxEntries: awsCacheMax}
-	if p, err := awsps.New(context.Background(), region, psOpts); err != nil {
+	if awsCfg, err := loadAWSConfig(context.Background(), region); err != nil {
 
-		setupLog.Error(err, "AWS Parameter Store provider init failed; AwsParameterStore type will be unavailable")
+		setupLog.Error(err, "AWS config could not be loaded; "+
+			"AwsSecretManager and AwsParameterStore types will be unavailable")
 	} else {
 
-		awsPSProv = p
+		awsSMProv = awssm.New(awsCfg, ttlcache.Config{TTL: cfg.AWS.SMTTL, MaxEntries: awsCacheMax})
+		awsPSProv = awsps.New(awsCfg, ttlcache.Config{TTL: cfg.AWS.PSTTL, MaxEntries: awsCacheMax})
 	}
 
 	// NCP Secret Manager 는 NCP_SM_ENABLED=true 일 때만 켠다. 꺼져 있으면 NCP 로 가는 요청이 전혀 없다.
@@ -418,6 +417,25 @@ func newTargetMetadataCache(mgr ctrl.Manager) (cache.Cache, error) {
 	}
 
 	return c, nil
+}
+
+// loadAWSConfig AWS SDK 의 기본 설정(자격 증명 체인: IRSA, EKS Pod Identity, 인스턴스 메타데이터 등)을 읽는다.
+// region 이 비어 있으면 SDK 의 기본 규칙으로 정한다.
+func loadAWSConfig(ctx context.Context, region string) (aws.Config, error) {
+
+	var opts []func(*awsconfig.LoadOptions) error
+	if region != "" {
+
+		opts = append(opts, awsconfig.WithRegion(region))
+	}
+
+	cfg, err := awsconfig.LoadDefaultConfig(ctx, opts...)
+	if err != nil {
+
+		return aws.Config{}, fmt.Errorf("load aws config: %w", err)
+	}
+
+	return cfg, nil
 }
 
 // GracefulShutdownTimeout 종료 신호를 받은 뒤 진행 중인 reconcile 을 기다리는 시간. 차트와 config/manager 의

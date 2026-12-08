@@ -1,6 +1,8 @@
 package ncpsm
 
 import (
+	"github.com/octovault/octovault/internal/extsrc/ttlcache"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -430,7 +432,7 @@ func TestGetSecret_FailuresAreNotCached(t *testing.T) {
 func TestCacheEvictionsAreCounted(t *testing.T) {
 
 	f := &fakeNCP{chain: map[string]any{"active": "v"}}
-	p := newTestProvider(t, f, WithCache(CacheOptions{TTL: time.Minute, MaxEntries: 2}))
+	p := newTestProvider(t, f, WithCache(ttlcache.Config{TTL: time.Minute, MaxEntries: 2}))
 
 	counter := ovmetrics.ExternalCacheEvictionsTotal.WithLabelValues(extsrc.ProviderNcpSecretManager)
 	value := func() float64 {
