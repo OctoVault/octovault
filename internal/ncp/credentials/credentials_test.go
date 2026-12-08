@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/octovault/octovault/internal/apierr"
 	"github.com/octovault/octovault/internal/ncp/signer"
 )
 
@@ -538,4 +540,52 @@ func TestFailureBackoff(t *testing.T) {
 	assert.Equal(t, 8*FailureBackoffMin, failureBackoff(4))
 	assert.Equal(t, RetryInterval, failureBackoff(5))
 	assert.Equal(t, RetryInterval, failureBackoff(1000))
+}
+
+// 임시 키 엔드포인트의 실패는 일시적이고 요약이 시도마다 같다. SDK 는 접속 주소와 포트를 담은 문구를 %v 로
+// 납작하게 만들어 돌려주므로, 그 문구는 로그(Detail)에만 남는다.
+func TestExpiringKeys_EndpointFailureIsTemporaryWithAStableSummary(t *testing.T) {
+
+	clk := &clock{t: time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)}
+	reset := func(port int) error {
+		return fmt.Errorf("pod identity exchange request failed: read tcp 10.0.3.7:%d->10.0.0.1:443: connection reset by peer", port)
+	}
+	fp := &fakeProvider{errs: []error{reset(51234), reset(51235)}}
+	c := newExpiring(fp, clk)
+
+	_, first := c.Key(context.Background())
+	clk.add(FailureBackoffMin)
+	_, second := c.Key(context.Background())
+
+	require.True(t, apierr.IsTemporary(first), "got %v", first)
+	require.Equal(t, first.Error(), second.Error())
+	require.NotContains(t, first.Error(), "51234")
+	require.Contains(t, apierr.Detail(first), "51234", "the SDK text stays available for logs")
+}
+
+// 받아 온 임시 키가 검사를 통과하지 못하면 고치기 전에는 같으므로 영구 실패다. 만료 시각은 요약에 넣지 않는다.
+func TestExpiringKeys_InvalidKeyIsPermanent(t *testing.T) {
+
+	clk := &clock{t: time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)}
+	fp := &fakeProvider{values: []sdkcred.Value{{AccessKey: "A", SecretKey: "S", Expiration: clk.now().Add(-time.Minute)}}}
+	c := newExpiring(fp, clk)
+
+	_, err := c.Key(context.Background())
+	require.Error(t, err)
+	require.False(t, apierr.IsTemporary(err))
+	require.Equal(t, "ncp credentials (PodIdentity): temporary credentials already expired", err.Error())
+}
+
+// 정적 키를 읽지 못하는 것은 설정 문제이므로 영구 실패다.
+func TestFileSource_FailureIsPermanent(t *testing.T) {
+
+	dir := t.TempDir()
+	c, err := New(Config{AccessKeyFile: filepath.Join(dir, "ak"), SecretKeyFile: filepath.Join(dir, "sk"), Getenv: envOf(nil)})
+	require.NoError(t, err)
+
+	_, err = c.Key(context.Background())
+	require.Error(t, err)
+	_, ok := apierr.As(err)
+	require.True(t, ok, "classified through apierr")
+	require.False(t, apierr.IsTemporary(err))
 }
