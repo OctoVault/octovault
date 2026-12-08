@@ -304,7 +304,8 @@ func TestProvider_Cache_Expires(t *testing.T) {
 	require.Equal(t, 2, call)
 }
 
-// MaxEntries 를 넘으면 밀려나고, 그 수가 지표로 나가야 한다.
+// MaxEntries 를 넘으면 밀려나고, 그 수가 이 provider 라벨로 지표에 나가야 한다.
+// 이전 AWS 지표에 함께 기록되는지는 metrics.CacheEvictHook 의 책임이라 metrics 패키지에서 검증한다.
 func TestProvider_CacheSizeIsConfigurableAndEvictionsAreCounted(t *testing.T) {
 	handler := rtFunc(func(r *http.Request) (*http.Response, error) {
 		m := readJSONBody(t, r)
@@ -329,8 +330,7 @@ func TestProvider_CacheSizeIsConfigurableAndEvictionsAreCounted(t *testing.T) {
 		return m.GetCounter().GetValue()
 	}
 	external := ovmetrics.ExternalCacheEvictionsTotal.WithLabelValues(extsrc.ProviderAwsParameterStore)
-	legacy := ovmetrics.AWSCacheEvictionsTotal.WithLabelValues(extsrc.ProviderAwsParameterStore)
-	beforeExternal, beforeLegacy := value(external), value(legacy)
+	beforeExternal := value(external)
 
 	for _, name := range []string{"/a", "/b", "/c", "/d"} {
 		_, _, err := p.GetParameter(context.Background(), name, false)
@@ -339,6 +339,4 @@ func TestProvider_CacheSizeIsConfigurableAndEvictionsAreCounted(t *testing.T) {
 
 	require.Equal(t, 2, p.cache.Len())
 	require.Equal(t, beforeExternal+2, value(external))
-	// 이전 지표도 같은 수만큼 늘어야 기존 대시보드가 깨지지 않는다.
-	require.Equal(t, beforeLegacy+2, value(legacy))
 }

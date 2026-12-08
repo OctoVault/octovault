@@ -727,7 +727,7 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 		targetUID = uid
 
 	case string(octovaultv1alpha1.OutputSecret):
-		bytes := make(map[string][]byte, len(doc.Spec.Data))
+		secretData := make(map[string][]byte, len(doc.Spec.Data))
 
 		for _, it := range doc.Spec.Data {
 
@@ -747,15 +747,15 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 				return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
 			}
 
-			bytes[k] = val
+			secretData[k] = val
 			if ref != nil {
 
 				extRefs = append(extRefs, *ref)
 			}
 		}
 
-		appliedHash = sha256OfBytesMap(bytes)
-		uid, err := r.applySecret(ctx, ov, targetNS, ov.Spec.TargetName, rev, appliedHash, bytes, doc.Metadata.Labels, doc.Metadata.Annotations)
+		appliedHash = sha256OfBytesMap(secretData)
+		uid, err := r.applySecret(ctx, ov, targetNS, ov.Spec.TargetName, rev, appliedHash, secretData, doc.Metadata.Labels, doc.Metadata.Annotations)
 		if err != nil {
 			// 소유하지 않은 리소스는 재시도해도 결과가 같다. 사용자가 이름을 바꾸거나
 			// 기존 리소스를 정리할 때까지 poll 주기로 물러난다.
