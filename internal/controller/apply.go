@@ -31,7 +31,6 @@ type appliedOutput struct {
 	resolvedType string
 	targetUID    types.UID
 	rev          string
-	hash         string
 	extRefs      []octovaultv1alpha1.ExternalRefStatus
 
 	// revLookupErr 커밋 조회가 실패해 rev 를 확정하지 못했다(revisionFor).
@@ -62,15 +61,17 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 		}
 	}
 
-	appliedHash := sha256OfMap(data)
-	rev := r.revisionFor(ov, gitRev, kind.name(), appliedHash)
-	targetUID, err := r.applyTarget(ctx, ov, kind, targetNS, ov.Spec.TargetName, rev, appliedHash, data, doc.Metadata.Labels, doc.Metadata.Annotations)
+	targetUID, rev, err := r.applyTarget(ctx, ov, targetWrite{
+		kind: kind, ns: targetNS, name: ov.Spec.TargetName,
+		gitRev: gitRev, dataHash: sha256OfMap(data), data: data,
+		userLabels: doc.Metadata.Labels, userAnnotations: doc.Metadata.Annotations,
+	})
 	if err != nil {
 
 		return appliedOutput{}, r.applyError(ov, lowerName(kind), err)
 	}
 
-	return appliedOutput{resolvedType: kind.name(), targetUID: targetUID, rev: rev, hash: appliedHash, extRefs: extRefs, revLookupErr: gitRev.lookupErr}, nil
+	return appliedOutput{resolvedType: kind.name(), targetUID: targetUID, rev: rev, extRefs: extRefs, revLookupErr: gitRev.lookupErr}, nil
 }
 
 // applyError 대상 적용 실패를 상태에 남길 실패로 바꾼다. 재시도해도 결과가 같은 실패는 poll 주기에 다시 보고,
@@ -156,44 +157,76 @@ func staleTargetExpected(ov *octovaultv1alpha1.OctoVault, kind targetKind) bool 
 	return false
 }
 
+// targetWrite applyTarget 이 쓸 대상 하나.
+type targetWrite struct {
+	kind     targetKind
+	ns, name string
+	gitRev   gitRevision
+	// dataHash data 의 해시. 대상의 AnnoDataHash 어노테이션에 쓰고, 커밋 조회가 실패했을 때 내용이 지난번과
+	// 같은지 보는 데 쓴다(revisionFor).
+	dataHash        string
+	data            map[string][]byte
+	userLabels      map[string]string
+	userAnnotations map[string]string
+}
+
 // applyTarget 대상을 values.yaml 대로 만든다. 없으면 만들고, 있으면 이 OctoVault 가 관리해도 되는지
 // 확인한 뒤(claimTarget) Server-Side Apply 로 쓰고, apply 로는 지울 수 없는 것을 정리한다(cleanupTarget).
+// 쓴 대상의 UID 와 revision 라벨에 쓴 값을 돌려준다.
 //
 // 새 대상은 Create 로 만든다. ConfigMap 조회는 캐시를 거치므로, 캐시에 아직 없는 남의 객체를 apply 로 덮으면
 // 소유 확인을 건너뛰게 된다. Create 는 그런 객체가 있으면 AlreadyExists 로 실패한다.
-func (r *OctoVaultReconciler) applyTarget(ctx context.Context, ov *octovaultv1alpha1.OctoVault, kind targetKind, ns, name, rev, dataHash string, data map[string][]byte, userLabels, userAnnotations map[string]string) (types.UID, error) {
+func (r *OctoVaultReconciler) applyTarget(ctx context.Context, ov *octovaultv1alpha1.OctoVault, w targetWrite) (types.UID, string, error) {
 
-	labels := mergeLabels(buildSysLabels(ov, rev), userLabels)
-	annotations := mergeAnnotations(buildSysAnnotations(ov, dataHash), userAnnotations)
-
-	existing := kind.newObject()
-	err := r.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, existing)
+	existing := w.kind.newObject()
+	err := r.Get(ctx, types.NamespacedName{Namespace: w.ns, Name: w.name}, existing)
 	if apierrors.IsNotFound(err) {
 
-		obj := kind.build(metav1.ObjectMeta{Labels: labels, Annotations: annotations, Name: name, Namespace: ns}, data)
+		rev := r.revisionFor(ov, w.gitRev, nil, w.dataHash)
+		obj := w.kind.build(metav1.ObjectMeta{Labels: w.labels(ov, rev), Annotations: w.annotations(ov), Name: w.name, Namespace: w.ns}, w.data)
 		err = r.Create(ctx, obj, client.FieldOwner(FieldOwner))
 
-		return obj.GetUID(), err
+		return obj.GetUID(), rev, err
 	} else if err != nil {
 
-		return "", err
+		return "", "", err
 	}
 
-	if !r.claimTarget(ctx, existing, ov) {
+	owned := ownedBy(existing, ov)
+	if !owned && !r.claimTarget(ctx, existing, ov) {
 
-		return "", fmt.Errorf("%s %s/%s: %w", lowerName(kind), ns, name, errTargetNotOwned)
+		return "", "", fmt.Errorf("%s %s/%s: %w", lowerName(w.kind), w.ns, w.name, errTargetNotOwned)
 	}
 
-	applied := kind.newObject()
-	if err := r.serverSideApply(ctx, existing, kind.applyConfiguration(name, ns, labels, annotations, data, existing), applied); err != nil {
+	// 이어받는 대상의 기록은 이 OctoVault 가 쓴 것이 아니므로 revision 판단에 쓰지 않는다.
+	var previous metav1.Object
+	if owned {
 
-		return "", err
+		previous = existing
 	}
 
-	return applied.GetUID(), r.cleanupTarget(ctx, applied, ov, func() bool {
+	rev := r.revisionFor(ov, w.gitRev, previous, w.dataHash)
+	applied := w.kind.newObject()
+	apply := w.kind.applyConfiguration(w.name, w.ns, w.labels(ov, rev), w.annotations(ov), w.data, existing)
+	if err := r.serverSideApply(ctx, existing, apply, applied); err != nil {
 
-		return kind.dropUndeclared(applied, data)
+		return "", "", err
+	}
+
+	return applied.GetUID(), rev, r.cleanupTarget(ctx, applied, ov, func() bool {
+
+		return w.kind.dropUndeclared(applied, w.data)
 	})
+}
+
+func (w targetWrite) labels(ov *octovaultv1alpha1.OctoVault, rev string) map[string]string {
+
+	return mergeLabels(buildSysLabels(ov, rev), w.userLabels)
+}
+
+func (w targetWrite) annotations(ov *octovaultv1alpha1.OctoVault) map[string]string {
+
+	return mergeAnnotations(buildSysAnnotations(ov, w.dataHash), w.userAnnotations)
 }
 
 // FieldOwner 대상(ConfigMap/Secret)을 쓰는 field manager.

@@ -14,18 +14,28 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// schemaFingerprints SchemaRevision 에서의 CRD 스키마 지문(설명 문구를 뺀 spec.versions 의 sha256).
+// schemaFingerprints 리비전별 CRD 스키마 지문(설명 문구를 뺀 spec.versions 의 sha256).
 //
 // 이 테스트가 실패하면 CRD 스키마가 바뀐 것이다. 옛 CRD 를 쓰는 클러스터에서 컨트롤러가 시작을 거부하도록
 // SchemaRevision 을 1 올리고, 두 타입의 +kubebuilder:metadata:annotations 마커를 같은 값으로 고친 뒤
-// make manifests helm-sync-crds 를 돌리고, 테스트가 알려주는 새 지문으로 아래 값을 바꾼다.
-var schemaFingerprints = map[string]string{
-	"octovault.it_octorepositories.yaml": "c4855370901cff24e743b5f9272a927ad0abf7dadb816bd1828ccaf09cc7fbcf",
-	"octovault.it_octovaults.yaml":       "21c67c2c6fac055396807c4ef3645bd0de844f7067e7502e8359fabcbc5b2fa3",
+// make manifests helm-sync-crds 를 돌리고, 테스트가 알려주는 새 지문을 새 리비전 항목으로 더한다. 지난 리비전의
+// 항목은 고치지 않는다. 리비전을 올리지 않고 지문만 바꾸려면 지난 항목을 고쳐야 하므로 리뷰에서 드러난다.
+var schemaFingerprints = map[string]map[int]string{
+	"octovault.it_octorepositories.yaml": {
+		1: "c4855370901cff24e743b5f9272a927ad0abf7dadb816bd1828ccaf09cc7fbcf",
+		2: "c4855370901cff24e743b5f9272a927ad0abf7dadb816bd1828ccaf09cc7fbcf",
+	},
+	"octovault.it_octovaults.yaml": {
+		1: "21c67c2c6fac055396807c4ef3645bd0de844f7067e7502e8359fabcbc5b2fa3",
+		2: "2dd530cd6960cd6e84b80d1262e3465f2d98f5ac2c2fc426b3a4b454f9b42767", // status.appliedDataHash 제거
+	},
 }
 
 func TestSchemaRevision(t *testing.T) {
-	for file, want := range schemaFingerprints {
+	for file, revisions := range schemaFingerprints {
+
+		want, ok := revisions[SchemaRevision]
+		require.True(t, ok, "%s: no fingerprint recorded for SchemaRevision %d", file, SchemaRevision)
 
 		b, err := os.ReadFile(filepath.Join("..", "..", "config", "crd", "bases", file))
 		require.NoError(t, err)

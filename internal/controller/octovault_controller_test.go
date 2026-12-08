@@ -157,12 +157,12 @@ func TestOctoVault_Reconcile_ConfigMap_Success(t *testing.T) {
 	require.Equal(t, "bar", cm.Data["foo"])
 	require.Equal(t, "world", cm.Data["hello"])
 
-	// 상태 확인: Phase, Type, Rev, Hash
+	// 상태 확인: Phase, Type, Rev
 	var got octovaultv1alpha1.OctoVault
 	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: ov.Name, Namespace: ns}, &got))
 	require.Equal(t, octovaultv1alpha1.OVPhaseSynced, got.Status.Phase)
 	require.Equal(t, string(octovaultv1alpha1.OutputConfigMap), got.Status.ResolvedType)
-	require.NotEmpty(t, got.Status.AppliedDataHash)
+	require.NotEmpty(t, cm.Annotations[AnnoDataHash])
 	require.NotEmpty(t, got.Status.ObservedRevision) // 커밋 SHA or sha256:xxxx
 	require.WithinDuration(t, time.Now(), got.Status.LastSyncedTime.Time, 5*time.Second)
 }
@@ -243,6 +243,6 @@ func TestOctoVault_Reconcile_Secret_Success(t *testing.T) {
 	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: ov.Name, Namespace: ns}, &got))
 	require.Equal(t, octovaultv1alpha1.OVPhaseSynced, got.Status.Phase)
 	require.Equal(t, string(octovaultv1alpha1.OutputSecret), got.Status.ResolvedType)
-	require.NotEmpty(t, got.Status.AppliedDataHash)
+	require.NotEmpty(t, sec.Annotations[AnnoDataHash])
 	require.NotEmpty(t, got.Status.ObservedRevision)
 }

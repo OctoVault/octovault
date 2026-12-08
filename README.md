@@ -12,7 +12,7 @@ It also supports external secret sources referenced from your Git-backed `values
     - `OctoRepository` **(cluster-scoped)** — stores GitHub owner/organization and a reference to a namespaced credentials `Secret`. Any namespace can reuse it.
     - `OctoVault` **(namespaced)** — points at a repo/path (and optional `gitRef`), validates & applies data into a target `ConfigMap`/`Secret`.
 
-- **Status you can trust**: `Phase` (`Pending`/`Synced`/`Failed`), `ObservedRevision` (blob SHA of `values.yaml`; commit SHA with `GIT_REVISION_FROM_COMMIT=true`), `ResolvedType` (`ConfigMap|Secret`), `AppliedDataHash`, `LastSyncedTime`, and a `Ready` condition.
+- **Status you can trust**: `Phase` (`Pending`/`Synced`/`Failed`), `ObservedRevision` (blob SHA of `values.yaml`; commit SHA with `GIT_REVISION_FROM_COMMIT=true`), `ResolvedType` (`ConfigMap|Secret`), `LastSyncedTime`, and a `Ready` condition.
 
 ---
 
@@ -185,7 +185,6 @@ status:
   # (costs one extra GitHub request per poll).
   observedRevision: 5b32c1f...
   resolvedType: ConfigMap
-  appliedDataHash: 4a8d...
   lastSyncedTime: 2025-09-01T03:20:10Z
   conditions:
     - type: Ready
@@ -339,6 +338,14 @@ controller:
 ### Upgrading
 
 Breaking changes to check before upgrading:
+
+- **`status.appliedDataHash` is removed, and the CRDs must be upgraded first (schema revision 2).** It was an
+  unsalted SHA-256 of the target's values, readable by anyone allowed to read the `OctoVault`, which revealed
+  short or guessable `Secret` values without access to the `Secret`. The hash stays on the target itself
+  (`reconcile.octovault.it/data-hash`), where only readers of the target see it. Tools that read the status
+  field should compare `status.observedRevision` instead. The controller refuses to start until both CRDs
+  carry `octovault.it/schema-revision: "2"`; apply `charts/octovault/crds/` (Helm does not upgrade CRDs)
+  before the new controller.
 
 - **`spec.repository` owners must match the `OctoRepository` organization.** Earlier versions ignored the
   owner part of `owner/repo` and silently read `<organization>/<repo>`. An `OctoVault` whose owner differs

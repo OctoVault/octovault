@@ -40,7 +40,7 @@ func TestOctoVault_FallbackRevision_IsValidLabelValue(t *testing.T) {
 	var cm corev1.ConfigMap
 	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: ov.Spec.TargetName, Namespace: ov.Namespace}, &cm))
 
-	rev := cm.Labels["reconcile.octovault.it/revision"]
+	rev := cm.Labels[LabelRevision]
 	require.NotEmpty(t, rev)
 	assert.Empty(t, validation.IsValidLabelValue(rev), "revision label %q must be a valid label value", rev)
 }
@@ -113,7 +113,7 @@ func TestOctoVault_CommitLookupFailure_UnchangedContent_KeepsRevision(t *testing
 
 	var cm corev1.ConfigMap
 	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: target, Namespace: req.Namespace}, &cm))
-	require.Equal(t, "commit-sha", cm.Labels["reconcile.octovault.it/revision"])
+	require.Equal(t, "commit-sha", cm.Labels[LabelRevision])
 	before := cm.ResourceVersion
 
 	rt.failCommits = true
@@ -123,7 +123,7 @@ func TestOctoVault_CommitLookupFailure_UnchangedContent_KeepsRevision(t *testing
 	assert.Equal(t, DefaultPollInterval, res.RequeueAfter)
 
 	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: target, Namespace: req.Namespace}, &cm))
-	assert.Equal(t, "commit-sha", cm.Labels["reconcile.octovault.it/revision"], "blob SHA 로 바뀌면 안 된다")
+	assert.Equal(t, "commit-sha", cm.Labels[LabelRevision], "blob SHA 로 바뀌면 안 된다")
 	assert.Equal(t, before, cm.ResourceVersion, "내용이 같으면 대상을 다시 쓰면 안 된다")
 
 	var got octovaultv1alpha1.OctoVault
@@ -156,7 +156,7 @@ func TestOctoVault_CommitLookupFailure_ChangedContent_SyncsWithUnresolvedRevisio
 	var cm corev1.ConfigMap
 	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: target, Namespace: req.Namespace}, &cm))
 	assert.Equal(t, "changed", cm.Data["foo"], "커밋 조회가 실패해도 바뀐 내용은 반영해야 한다")
-	assert.Equal(t, RevisionUnresolved, cm.Labels["reconcile.octovault.it/revision"])
+	assert.Equal(t, RevisionUnresolved, cm.Labels[LabelRevision])
 
 	var got octovaultv1alpha1.OctoVault
 	require.NoError(t, cl.Get(ctx, req.NamespacedName, &got))
@@ -178,7 +178,7 @@ func TestOctoVault_CommitLookupFailure_ChangedContent_SyncsWithUnresolvedRevisio
 	require.NoError(t, err)
 
 	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: target, Namespace: req.Namespace}, &cm))
-	assert.Equal(t, "commit-sha-2", cm.Labels["reconcile.octovault.it/revision"])
+	assert.Equal(t, "commit-sha-2", cm.Labels[LabelRevision])
 
 	require.NoError(t, cl.Get(ctx, req.NamespacedName, &got))
 	assert.Equal(t, "commit-sha-2", got.Status.ObservedRevision)

@@ -123,9 +123,6 @@ type OctoVaultStatus struct {
 	ObservedRevision string `json:"observedRevision,omitempty"`
 
 	// +optional
-	AppliedDataHash string `json:"appliedDataHash,omitempty"`
-
-	// +optional
 	ResolvedType string `json:"resolvedType,omitempty"` // ConfigMap | Secret
 
 	// TargetUID 마지막으로 만들거나 갱신한 대상(ConfigMap/Secret)의 UID. 대상의 octovault.it/owner-uid
@@ -150,7 +147,7 @@ type OctoVaultStatus struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Namespaced,shortName=ov;ovl
-// +kubebuilder:metadata:annotations="octovault.it/schema-revision=1"
+// +kubebuilder:metadata:annotations="octovault.it/schema-revision=2"
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="OctoRepositoryRef",type=string,JSONPath=`.spec.octoRepositoryRef.name`
 // +kubebuilder:printcolumn:name="Repo",type=string,JSONPath=`.spec.repository`

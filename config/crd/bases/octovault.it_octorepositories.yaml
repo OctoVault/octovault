@@ -4,7 +4,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.18.0
-    octovault.it/schema-revision: "1"
+    octovault.it/schema-revision: "2"
   name: octorepositories.octovault.it
 spec:
   group: octovault.it

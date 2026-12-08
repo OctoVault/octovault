@@ -22,6 +22,9 @@ const (
 	AnnoOVOwnerUID = "octovault.it/owner-uid"
 	FinalizerOV    = "octovault.it/finalizer"
 
+	// LabelRevision 대상에 쓴 values.yaml 의 revision(revisionFor).
+	LabelRevision = "reconcile.octovault.it/revision"
+
 	// AnnoDataHash 대상에 쓴 data 의 해시. OctoVault 만 쓴다(upgradeManagedFields 가 이전 버전을 찾는 데에도 쓴다).
 	AnnoDataHash = "reconcile.octovault.it/data-hash"
 )
@@ -41,7 +44,7 @@ func buildSysLabels(ov *octovaultv1alpha1.OctoVault, rev string) map[string]stri
 	return map[string]string{
 		"reconcile.octovault.it/managed-by": "octovault",
 		"reconcile.octovault.it/owner":      labelSafe(ov.Name),
-		"reconcile.octovault.it/revision":   rev,
+		LabelRevision:                       rev,
 		LabelManagedBy:                      "octovault",
 		LabelOVOwnerNS:                      ov.Namespace,
 		LabelOVOwnerName:                    labelSafe(ov.Name),

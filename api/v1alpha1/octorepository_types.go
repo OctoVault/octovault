@@ -161,7 +161,7 @@ type OctoRepositoryStatus struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Cluster,shortName=orepo;or
-// +kubebuilder:metadata:annotations="octovault.it/schema-revision=1"
+// +kubebuilder:metadata:annotations="octovault.it/schema-revision=2"
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Owner",type=string,JSONPath=`.spec.organization`
 // +kubebuilder:printcolumn:name="Secret",type=string,JSONPath=`.spec.credentialsRef.name`

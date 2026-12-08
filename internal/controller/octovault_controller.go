@@ -33,6 +33,7 @@ import (
 	ncpsm "github.com/octovault/octovault/internal/ncp/secretmanager"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
@@ -445,20 +446,27 @@ func (r *OctoVaultReconciler) tryFetch(ctx context.Context, access repoAccess) (
 // revisionFor 대상 라벨과 status 에 기록할 revision.
 //
 // 커밋 조회가 실패했으면 blob SHA 로 대신하지 않는다. 그러면 조회가 실패할 때마다 라벨이 commit SHA 와
-// blob SHA 를 오가며 내용이 같아도 대상을 다시 쓴다. 대신 적용할 내용이 지난번과 같으면(같은 ref, 종류,
-// data hash) 대상도 그대로이므로 이전 revision 을 유지하고, 내용이 바뀌었으면 어느 커밋인지 모르므로
-// RevisionUnresolved 로 표시한다. 라벨이 바뀌는 것은 내용이 실제로 바뀌었을 때와, 그 뒤 조회가 성공해
-// 커밋 SHA 를 확정할 때뿐이다.
-func (r *OctoVaultReconciler) revisionFor(ov *octovaultv1alpha1.OctoVault, rev gitRevision, resolvedType, dataHash string) string {
+// blob SHA 를 오가며 내용이 같아도 대상을 다시 쓴다. 대신 이 OctoVault 가 지난번에 쓴 대상(previous)의 내용이
+// 지금 쓸 내용과 같으면(같은 ref, 같은 data 해시) 대상도 그대로이므로 그 대상의 revision 라벨을 유지하고,
+// 내용이 바뀌었거나 지난번 대상이 없으면 어느 커밋인지 모르므로 RevisionUnresolved 로 표시한다. 라벨이 바뀌는
+// 것은 내용이 실제로 바뀌었을 때와, 그 뒤 조회가 성공해 커밋 SHA 를 확정할 때뿐이다.
+//
+// 비교는 대상의 data-hash 어노테이션으로 한다. 해시를 status 에 두면 대상(Secret)을 읽을 수 없고 OctoVault 만
+// 읽을 수 있는 사용자에게 값의 해시가 드러나, 짧거나 짐작할 수 있는 값은 대입으로 알아낼 수 있다.
+func (r *OctoVaultReconciler) revisionFor(ov *octovaultv1alpha1.OctoVault, rev gitRevision, previous metav1.Object, dataHash string) string {
 	if rev.lookupErr == nil {
 
 		return rev.value
 	}
 
-	prev := ov.Status
-	if prev.ObservedRevision != "" && prev.AppliedDataHash == dataHash && prev.ResolvedType == resolvedType && prev.ObservedRef == r.effectiveRef(ov) {
+	if previous == nil || ov.Status.ObservedRef != r.effectiveRef(ov) || previous.GetAnnotations()[AnnoDataHash] != dataHash {
 
-		return prev.ObservedRevision
+		return RevisionUnresolved
+	}
+
+	if kept := previous.GetLabels()[LabelRevision]; kept != "" {
+
+		return kept
 	}
 
 	return RevisionUnresolved
