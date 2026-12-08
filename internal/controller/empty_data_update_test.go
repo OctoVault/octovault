@@ -27,7 +27,8 @@ func TestOctoVault_EmptyData_NoUpdateWhenUnchanged(t *testing.T) {
 			const path = "values/empty-data.yaml"
 			yaml := []byte("metadata:\n  type: " + typ + "\nspec:\n  data: []\n")
 
-			rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: yaml}, rev: "rev1"})
+			fx := newFixture(t, withValues(path, yaml))
+			rec, cl, ov := fx.rec, fx.cl, fx.ov
 			key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
 			target := client.ObjectKey{Name: ov.Spec.TargetName, Namespace: ov.Namespace}
 

@@ -40,7 +40,8 @@ func TestOctoVault_ParameterStore_WithDecryption_IsPassedThrough(t *testing.T) {
 	ctx := context.Background()
 	const path = "values/ps.yaml"
 
-	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: parameterStoreYAML}, rev: "rev1"})
+	fx := newFixture(t, withValues(path, parameterStoreYAML))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	ps := nameEchoSource("7")
 	rec.AwsPS = ps
 

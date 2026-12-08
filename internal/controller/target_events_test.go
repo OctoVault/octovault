@@ -100,6 +100,60 @@ func TestTargetChanged(t *testing.T) {
 		"deletes (including dropping out of the label-scoped cache) always reconcile")
 }
 
+// 대상 watch 에 거는 predicate 자체를 본다. Update 는 targetChanged 로 거르고 생성, 삭제, generic 은 항상 반응한다.
+// cmd 의 TestDeletedTargetsAreRestoredByWatch 가 실제 watch 로 거칠게 보는 경우(다른 주체가 붙인 라벨, 손으로 고친 값)를
+// 시간 창 없이 같은 모양의 old/new 객체로 본다.
+func TestTargetEventFilter(t *testing.T) {
+
+	at := metav1.NewTime(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	entry := func(manager string, op metav1.ManagedFieldsOperationType, fields string) metav1.ManagedFieldsEntry {
+		return metav1.ManagedFieldsEntry{
+			Manager: manager, Operation: op, APIVersion: "v1", Time: &at, FieldsType: "FieldsV1",
+			FieldsV1: metav1.NewFieldsV1(fields),
+		}
+	}
+	// 컨트롤러가 Server-Side Apply 로 쓴 대상.
+	written := func() *metav1.PartialObjectMetadata {
+		return &metav1.PartialObjectMetadata{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "out-cm", Namespace: "ns",
+				Labels:      map[string]string{LabelManagedBy: "octovault", LabelOVOwnerNS: "ns", LabelOVOwnerName: "out-cm"},
+				Annotations: map[string]string{AnnoDataHash: "h1", AnnoOVOwnerUID: "ov-uid"},
+				ManagedFields: []metav1.ManagedFieldsEntry{
+					entry(FieldOwner, metav1.ManagedFieldsOperationApply, `{"f:data":{"f:a":{}},"f:metadata":{"f:labels":{},"f:annotations":{}}}`),
+				},
+			},
+		}
+	}
+
+	p := targetEventFilter[*metav1.PartialObjectMetadata]()
+	update := func(oldObj, newObj *metav1.PartialObjectMetadata) bool {
+		return p.Update(event.TypedUpdateEvent[*metav1.PartialObjectMetadata]{ObjectOld: oldObj, ObjectNew: newObj})
+	}
+
+	// 다른 주체가 Update 로 라벨만 붙였다.
+	labelled := written()
+	labelled.Labels["injected-by-webhook"] = "yes"
+	labelled.ManagedFields = append(labelled.ManagedFields,
+		entry("webhook", metav1.ManagedFieldsOperationUpdate, `{"f:metadata":{"f:labels":{"f:injected-by-webhook":{}}}}`))
+	assert.False(t, update(written(), labelled), "a foreign label must not trigger a reconcile")
+
+	// 같은 주체가 이어서 값을 손으로 고쳤다.
+	edited := labelled.DeepCopy()
+	edited.ManagedFields[1] = entry("webhook", metav1.ManagedFieldsOperationUpdate,
+		`{"f:data":{"f:a":{}},"f:metadata":{"f:labels":{"f:injected-by-webhook":{}}}}`)
+	assert.True(t, update(labelled, edited), "a hand edit to managed data must trigger a reconcile")
+
+	// 소유 표시를 바꾼 변경.
+	taken := written()
+	taken.Annotations[AnnoOVOwnerUID] = "other-uid"
+	assert.True(t, update(written(), taken))
+
+	assert.True(t, p.Create(event.TypedCreateEvent[*metav1.PartialObjectMetadata]{Object: written()}))
+	assert.True(t, p.Delete(event.TypedDeleteEvent[*metav1.PartialObjectMetadata]{Object: written()}))
+	assert.True(t, p.Generic(event.TypedGenericEvent[*metav1.PartialObjectMetadata]{Object: written()}))
+}
+
 // adopt 는 사용자가 붙여 claimTarget 의 판단을 바꾼다. adopt 를 요청하게 되는 변경에는 바로 반응한다(TargetNotOwned 는
 // poll 주기에만 다시 본다). 요청을 거두는 변경(이어받은 뒤 cleanupTarget 이 지우는 것 포함)에는 반응하지 않는다.
 // retained-from-uid 는 보지 않는다. 컨트롤러만 쓰고(놓아줄 때), 되가져오기는 그 OctoVault 의 spec 변경이 일으킨다.

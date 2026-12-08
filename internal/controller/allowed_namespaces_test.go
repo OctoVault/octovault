@@ -6,10 +6,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/client-go/tools/events"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 
@@ -31,44 +29,16 @@ func reconcileWithAllowedNamespaces(t *testing.T, ovNS string, allowed []string)
 func reconcileWithNamespacePolicy(t *testing.T, ovNS string, allowed []string, requireList bool) (octovaultv1alpha1.OctoVault, client.Client) {
 	t.Helper()
 
-	const (
-		credNS = "cred-ns"
-		path   = "values/allowed.yaml"
-		target = "target-resource"
+	const path = "values/allowed.yaml"
+
+	fx := newFixture(t,
+		withNamespace(ovNS),
+		withCredentialsNamespace("cred-ns"),
+		withRepository(func(r *octovaultv1alpha1.OctoRepository) { r.Spec.AllowedNamespaces = allowed }),
+		withValues(path, sampleConfigMapYAML),
 	)
-
-	scheme := newScheme(t)
-
-	cred := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: "cred", Namespace: credNS},
-		Data:       map[string][]byte{"password": []byte("dummy")},
-	}
-	orepo := &octovaultv1alpha1.OctoRepository{
-		ObjectMeta: metav1.ObjectMeta{Name: "orepo-allowed"},
-		Spec: octovaultv1alpha1.OctoRepositorySpec{
-			Organization:      "github.com/test-org",
-			CredentialsRef:    octovaultv1alpha1.NamespacedObjectRef{Name: "cred", Namespace: credNS},
-			AllowedNamespaces: allowed,
-		},
-	}
-	ov := &octovaultv1alpha1.OctoVault{
-		ObjectMeta: metav1.ObjectMeta{Name: "ov-allowed", Namespace: ovNS},
-		Spec: octovaultv1alpha1.OctoVaultSpec{
-			OctoRepositoryRef: octovaultv1alpha1.LocalObjectRef{Name: "orepo-allowed"},
-			Repository:        "test-org/test-repo",
-			Path:              path,
-			TargetName:        target,
-		},
-	}
-
-	cl := newFakeClient(t, scheme, cred, orepo, ov)
-	rec := &OctoVaultReconciler{
-		Client:   cl,
-		Recorder: events.NewFakeRecorder(64),
-		Git:      &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"},
-
-		RequireAllowedNamespaces: requireList,
-	}
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
+	rec.RequireAllowedNamespaces = requireList
 
 	ctx := context.Background()
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
@@ -114,41 +84,27 @@ func TestOctoVault_AllowedNamespaces_RejectsBeforeReadingCredentials(t *testing.
 	ctx := context.Background()
 	const path = "values/allowed.yaml"
 
-	scheme := newScheme(t)
-	orepo := &octovaultv1alpha1.OctoRepository{
-		ObjectMeta: metav1.ObjectMeta{Name: "orepo-allowed"},
-		Spec: octovaultv1alpha1.OctoRepositorySpec{
-			Organization:      "github.com/test-org",
-			CredentialsRef:    octovaultv1alpha1.NamespacedObjectRef{Name: "missing", Namespace: "cred-ns"},
-			AllowedNamespaces: []string{"team-a"},
-		},
-	}
-	ov := &octovaultv1alpha1.OctoVault{
-		ObjectMeta: metav1.ObjectMeta{Name: "ov-allowed", Namespace: "intruder"},
-		Spec: octovaultv1alpha1.OctoVaultSpec{
-			OctoRepositoryRef: octovaultv1alpha1.LocalObjectRef{Name: "orepo-allowed"},
-			Repository:        "test-org/test-repo",
-			Path:              path,
-			TargetName:        "target-resource",
-		},
-	}
-
 	secretReads := 0
-	cl := interceptor.NewClient(newFakeClient(t, scheme, orepo, ov).(client.WithWatch), interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if _, ok := obj.(*corev1.Secret); ok {
+	fx := newFixture(t,
+		withNamespace("intruder"),
+		withoutCredentials(),
+		withRepository(func(r *octovaultv1alpha1.OctoRepository) {
+			r.Spec.CredentialsRef = octovaultv1alpha1.NamespacedObjectRef{Name: "missing", Namespace: "cred-ns"}
+			r.Spec.AllowedNamespaces = []string{"team-a"}
+		}),
+		withValues(path, sampleConfigMapYAML),
+		withInterceptor(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*corev1.Secret); ok {
 
-				secretReads++
-			}
+					secretReads++
+				}
 
-			return c.Get(ctx, key, obj, opts...)
-		},
-	})
-	rec := &OctoVaultReconciler{
-		Client:   cl,
-		Recorder: events.NewFakeRecorder(64),
-		Git:      &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"},
-	}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}),
+	)
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
 	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
@@ -213,6 +169,6 @@ func TestOctoVault_RequireAllowedNamespaces_StarAndListAllow(t *testing.T) {
 
 		updated, _ = reconcileWithNamespacePolicy(t, "intruder", []string{"team-a"}, requireList)
 		assert.Equal(t, octovaultv1alpha1.OVPhaseFailed, updated.Status.Phase, "unlisted, requireList=%v", requireList)
-		assert.Equal(t, `OctoRepository "orepo-allowed" does not allow namespace "intruder"`, updated.Status.Message)
+		assert.Equal(t, `OctoRepository "orepo" does not allow namespace "intruder"`, updated.Status.Message)
 	}
 }

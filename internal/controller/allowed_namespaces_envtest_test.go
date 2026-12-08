@@ -30,31 +30,16 @@ var _ = Describe("OctoRepository allowedNamespaces", func() {
 
 		ns := fmt.Sprintf("allowed-ns-%d", seq.Add(1))
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
-		Expect(k8sClient.Create(ctx, &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: "cred", Namespace: ns},
-			Data:       map[string][]byte{"password": []byte("dummy")},
-		})).To(Succeed())
+		cred := credentialsSecret(ns, "cred")
+		Expect(k8sClient.Create(ctx, cred)).To(Succeed())
 		if allowOwnNamespace {
 			allowed = append(allowed, ns)
 		}
-		Expect(k8sClient.Create(ctx, &octovaultv1alpha1.OctoRepository{
-			ObjectMeta: metav1.ObjectMeta{Name: "orepo-" + ns},
-			Spec: octovaultv1alpha1.OctoRepositorySpec{
-				Organization:      "github.com/test-org",
-				CredentialsRef:    octovaultv1alpha1.NamespacedObjectRef{Name: "cred", Namespace: ns},
-				AllowedNamespaces: allowed,
-			},
-		})).To(Succeed())
+		orepo := octoRepository("orepo-"+ns, cred)
+		orepo.Spec.AllowedNamespaces = allowed
+		Expect(k8sClient.Create(ctx, orepo)).To(Succeed())
 
-		ov := &octovaultv1alpha1.OctoVault{
-			ObjectMeta: metav1.ObjectMeta{Name: "ov", Namespace: ns},
-			Spec: octovaultv1alpha1.OctoVaultSpec{
-				OctoRepositoryRef: octovaultv1alpha1.LocalObjectRef{Name: "orepo-" + ns},
-				Repository:        "test-org/test-repo",
-				Path:              valuesPath,
-				TargetName:        "target",
-			},
-		}
+		ov := octoVault(ns, orepo.Name, valuesPath, "target")
 		Expect(k8sClient.Create(ctx, ov)).To(Succeed())
 
 		rec := &OctoVaultReconciler{

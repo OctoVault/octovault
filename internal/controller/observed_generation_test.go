@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -11,7 +10,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/client-go/tools/events"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -19,7 +17,6 @@ import (
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
@@ -31,7 +28,8 @@ func TestOctoVault_ObservedGeneration(t *testing.T) {
 	ctx := context.Background()
 	const path = "values/generation.yaml"
 
-	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"})
+	fx := newFixture(t, withValues(path, sampleConfigMapYAML))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
 
 	var cur octovaultv1alpha1.OctoVault
@@ -63,20 +61,12 @@ func TestOctoVault_ObservedGeneration(t *testing.T) {
 func TestOctoRepository_ObservedGeneration(t *testing.T) {
 
 	ctx := context.Background()
-	scheme := schemeForRepoTests(t)
-	sec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: "creds", Namespace: "devops"},
-		Data:       map[string][]byte{"password": []byte("dummy")},
-	}
-	orepo := &octovaultv1alpha1.OctoRepository{
-		ObjectMeta: metav1.ObjectMeta{Name: "orepo", Generation: 4},
-		Spec: octovaultv1alpha1.OctoRepositorySpec{
-			Organization:   "github.com/octovault",
-			CredentialsRef: octovaultv1alpha1.NamespacedObjectRef{Name: "creds", Namespace: "devops"},
-		},
-	}
-	cl := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(orepo).WithObjects(sec, orepo).Build()
-	r := &OctoRepositoryReconciler{Client: cl, Recorder: events.NewFakeRecorder(64), Checker: fixedChecker{}}
+	fx := newFixture(t,
+		withoutOctoVault(),
+		withOrganization("github.com/octovault"),
+		withRepository(func(r *octovaultv1alpha1.OctoRepository) { r.Generation = 4 }),
+	)
+	cl, r := fx.cl, fx.repo
 
 	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}})
 	require.NoError(t, err)
@@ -89,41 +79,6 @@ func TestOctoRepository_ObservedGeneration(t *testing.T) {
 	assert.Equal(t, got.Generation, meta.FindStatusCondition(got.Status.Conditions, CondReady).ObservedGeneration)
 }
 
-// drainEvents 지금까지 쌓인 이벤트를 꺼낸다.
-func drainEvents(rec events.EventRecorder) []string {
-
-	fr := rec.(*events.FakeRecorder)
-	var out []string
-	for {
-		select {
-		case e := <-fr.Events:
-			out = append(out, e)
-		default:
-			return out
-		}
-	}
-}
-
-// countSynced events 중 Synced 이벤트 수.
-func countSynced(got []string) int {
-
-	return countEvents(got, "Normal Synced")
-}
-
-// countEvents prefix("타입 reason")로 시작하는 이벤트 수.
-func countEvents(got []string, prefix string) int {
-
-	n := 0
-	for _, e := range got {
-		if strings.HasPrefix(e, prefix) {
-
-			n++
-		}
-	}
-
-	return n
-}
-
 // 상태를 계산하지 못한 일시적 실패(조용히 다시 시도하는 대상 conflict)는 observedGeneration 을 올리지 않는다.
 // 올리면 kubectl wait 나 Argo 처럼 generation 과 observedGeneration 을 비교하는 도구가 적용되지 않은 spec 을
 // 처리됐다고 본다. 그 기록에 Synced 이벤트도 남기지 않는다.
@@ -132,7 +87,8 @@ func TestOctoVault_ObservedGeneration_NotAdvancedByTransientFailure(t *testing.T
 	ctx := context.Background()
 	const path = "values/generation.yaml"
 
-	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"})
+	fx := newFixture(t, withValues(path, sampleConfigMapYAML))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
 
 	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
@@ -173,7 +129,8 @@ func TestOctoVault_SyncedEvent_NotForGenerationOnlyChange(t *testing.T) {
 	ctx := context.Background()
 	const path = "values/generation.yaml"
 
-	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"})
+	fx := newFixture(t, withValues(path, sampleConfigMapYAML))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
 
 	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
@@ -200,31 +157,23 @@ func TestOctoVault_SyncedEvent_NotForGenerationOnlyChange(t *testing.T) {
 func TestOctoRepository_ObservedGeneration_TransientAndGenerationOnly(t *testing.T) {
 
 	ctx := context.Background()
-	scheme := schemeForRepoTests(t)
-	sec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: "creds", Namespace: "devops"},
-		Data:       map[string][]byte{"password": []byte("dummy")},
-	}
-	orepo := &octovaultv1alpha1.OctoRepository{
-		ObjectMeta: metav1.ObjectMeta{Name: "orepo", Generation: 4},
-		Spec: octovaultv1alpha1.OctoRepositorySpec{
-			Organization:   "github.com/octovault",
-			CredentialsRef: octovaultv1alpha1.NamespacedObjectRef{Name: "creds", Namespace: "devops"},
-		},
-	}
-	base := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(orepo).WithObjects(sec, orepo).Build()
 	failSecret := false
-	cl := interceptor.NewClient(base, interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if _, ok := obj.(*corev1.Secret); ok && failSecret {
+	fx := newFixture(t,
+		withoutOctoVault(),
+		withOrganization("github.com/octovault"),
+		withRepository(func(r *octovaultv1alpha1.OctoRepository) { r.Generation = 4 }),
+		withInterceptor(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*corev1.Secret); ok && failSecret {
 
-				return apierrors.NewInternalError(errors.New("etcd unavailable"))
-			}
+					return apierrors.NewInternalError(errors.New("etcd unavailable"))
+				}
 
-			return c.Get(ctx, key, obj, opts...)
-		},
-	})
-	r := &OctoRepositoryReconciler{Client: cl, Recorder: events.NewFakeRecorder(64), Checker: fixedChecker{}}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}),
+	)
+	cl, r := fx.cl, fx.repo
 	req := reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}}
 
 	_, err := r.Reconcile(ctx, req)
@@ -234,10 +183,10 @@ func TestOctoRepository_ObservedGeneration_TransientAndGenerationOnly(t *testing
 	bumpGeneration := func() int64 {
 
 		var cur octovaultv1alpha1.OctoRepository
-		require.NoError(t, base.Get(ctx, req.NamespacedName, &cur))
+		require.NoError(t, cl.Get(ctx, req.NamespacedName, &cur))
 		cur.Generation++
 		cur.Spec.AllowedNamespaces = append(cur.Spec.AllowedNamespaces, "ns"+string(rune('a'+cur.Generation)))
-		require.NoError(t, base.Update(ctx, &cur))
+		require.NoError(t, cl.Update(ctx, &cur))
 
 		return cur.Generation
 	}
@@ -248,9 +197,9 @@ func TestOctoRepository_ObservedGeneration_TransientAndGenerationOnly(t *testing
 	require.Error(t, err)
 
 	var got octovaultv1alpha1.OctoRepository
-	require.NoError(t, base.Get(ctx, req.NamespacedName, &got))
+	require.NoError(t, cl.Get(ctx, req.NamespacedName, &got))
 	assert.Equal(t, gen-1, got.Status.ObservedGeneration, "a transient Secret read failure must not claim the new generation")
-	ready := getReady(got.Status.Conditions)
+	ready := meta.FindStatusCondition(got.Status.Conditions, CondReady)
 	require.NotNil(t, ready)
 	assert.Equal(t, metav1.ConditionUnknown, ready.Status, "the failure is visible in the status, not only in the logs")
 	assert.Equal(t, octovaultv1alpha1.ReasonReconcileError, ready.Reason)
@@ -260,7 +209,7 @@ func TestOctoRepository_ObservedGeneration_TransientAndGenerationOnly(t *testing
 	failSecret = false
 	_, err = r.Reconcile(ctx, req)
 	require.NoError(t, err)
-	require.NoError(t, base.Get(ctx, req.NamespacedName, &got))
+	require.NoError(t, cl.Get(ctx, req.NamespacedName, &got))
 	assert.Equal(t, gen, got.Status.ObservedGeneration)
 	assert.Equal(t, 1, countEvents(drainEvents(r.Recorder), "Normal Accessible"), "recovering from the failure is a new result")
 }

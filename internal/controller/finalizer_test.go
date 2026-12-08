@@ -26,7 +26,8 @@ func TestOctoVault_Finalizer_IsPatchedWithOptimisticLock(t *testing.T) {
 	ctx := context.Background()
 	const path = "values/finalizer.yaml"
 
-	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"})
+	fx := newFixture(t, withValues(path, sampleConfigMapYAML))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
 
 	var patches []map[string]any

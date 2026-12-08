@@ -7,7 +7,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -45,7 +44,8 @@ func TestOctoVault_RecordsHandledReconcileRequest(t *testing.T) {
 
 	ctx := context.Background()
 	const path = "values/request.yaml"
-	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"})
+	fx := newFixture(t, withValues(path, sampleConfigMapYAML))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	key := client.ObjectKeyFromObject(ov)
 
 	var current octovaultv1alpha1.OctoVault
@@ -65,19 +65,15 @@ func TestOctoVault_RecordsHandledReconcileRequest(t *testing.T) {
 func TestOctoRepository_RecordsHandledReconcileRequest(t *testing.T) {
 
 	ctx := context.Background()
-	scheme := schemeForRepoTests(t)
-	orepo := &octovaultv1alpha1.OctoRepository{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "orepo",
-			Annotations: map[string]string{octovaultv1alpha1.ReconcileRequestAnnotation: "1700000000"},
-		},
-		Spec: octovaultv1alpha1.OctoRepositorySpec{
-			Organization:   "octovault", // 실패한 reconcile 도 요청을 처리한 것이다.
-			CredentialsRef: octovaultv1alpha1.NamespacedObjectRef{Name: "creds", Namespace: "devops"},
-		},
-	}
-	cl := fakeClientRepo(t, scheme, orepo)
-	r := &OctoRepositoryReconciler{Client: cl, Recorder: events.NewFakeRecorder(64)}
+	fx := newFixture(t,
+		withoutOctoVault(),
+		withoutCredentials(),
+		withOrganization("octovault"), // 실패한 reconcile 도 요청을 처리한 것이다.
+		withRepository(func(r *octovaultv1alpha1.OctoRepository) {
+			r.Annotations = map[string]string{octovaultv1alpha1.ReconcileRequestAnnotation: "1700000000"}
+		}),
+	)
+	cl, r := fx.cl, fx.repo
 
 	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}})
 	require.NoError(t, err)

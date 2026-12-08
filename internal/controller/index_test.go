@@ -96,7 +96,7 @@ func TestCredentialsKey_IndexAndReaderAgree(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{Name: "orepo"},
 			Spec:       octovaultv1alpha1.OctoRepositorySpec{CredentialsRef: ref},
 		}
-		rec := &recordingReader{Reader: newFakeClient(t, newScheme(t))}
+		rec := &recordingReader{Reader: newFakeClient(t)}
 		_, err := repositoryToken(context.Background(), rec, orepo)
 		require.Error(t, err)
 		require.Len(t, rec.keys, 1)

@@ -31,7 +31,8 @@ func TestOctoVault_ExternalRefVersionChange_IsRecorded(t *testing.T) {
 	ctx := context.Background()
 	const path = "values/rotation.yaml"
 
-	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: singleParameterYAML}, rev: "rev1"})
+	fx := newFixture(t, withValues(path, singleParameterYAML))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	version := "1"
 	rec.AwsPS = &fakeSource{fetch: func(extsrc.Ref) (extsrc.Value, error) {
 		return extsrc.Value{Data: []byte("same-value"), VersionID: version}, nil

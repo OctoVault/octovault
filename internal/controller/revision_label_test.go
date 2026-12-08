@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 
@@ -32,7 +33,8 @@ func TestOctoVault_FallbackRevision_IsValidLabelValue(t *testing.T) {
 	ctx := context.Background()
 	const path = "values/rev.yaml"
 
-	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: ""})
+	fx := newFixture(t, withFetcher(path, &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: ""}))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 
 	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}})
 	require.NoError(t, err)
@@ -83,7 +85,8 @@ func (s *commitLookupRT) RoundTrip(r *http.Request) (*http.Response, error) {
 func newCommitLookupReconciler(t *testing.T) (*OctoVaultReconciler, client.Client, reconcile.Request, *commitLookupRT, string) {
 	t.Helper()
 
-	rec, cl, ov := newUpdateMetaReconciler(t, "values/rev.yaml", &staticFetcher{})
+	fx := newFixture(t, withFetcher("values/rev.yaml", &staticFetcher{}))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 
 	rt := &commitLookupRT{content: sampleConfigMapYAML, commit: "commit-sha"}
 	rec.Git = ghclient.NewFetcher(ghclient.Options{
@@ -130,7 +133,7 @@ func TestOctoVault_CommitLookupFailure_UnchangedContent_KeepsRevision(t *testing
 	require.NoError(t, cl.Get(ctx, req.NamespacedName, &got))
 	assert.Equal(t, octovaultv1alpha1.OVPhaseSynced, got.Status.Phase)
 	assert.Equal(t, "commit-sha", got.Status.ObservedRevision)
-	ready := getReady(got.Status.Conditions)
+	ready := meta.FindStatusCondition(got.Status.Conditions, CondReady)
 	require.NotNil(t, ready)
 	assert.Equal(t, metav1.ConditionTrue, ready.Status)
 	assert.Equal(t, octovaultv1alpha1.ReasonRevisionUnresolved, ready.Reason)
@@ -161,7 +164,7 @@ func TestOctoVault_CommitLookupFailure_ChangedContent_SyncsWithUnresolvedRevisio
 	var got octovaultv1alpha1.OctoVault
 	require.NoError(t, cl.Get(ctx, req.NamespacedName, &got))
 	assert.Equal(t, RevisionUnresolved, got.Status.ObservedRevision)
-	assert.Equal(t, octovaultv1alpha1.ReasonRevisionUnresolved, getReady(got.Status.Conditions).Reason)
+	assert.Equal(t, octovaultv1alpha1.ReasonRevisionUnresolved, meta.FindStatusCondition(got.Status.Conditions, CondReady).Reason)
 
 	// 조회가 계속 실패하는 동안에는 같은 표시를 유지하고 대상을 다시 쓰지 않는다.
 	before := cm.ResourceVersion
@@ -182,6 +185,6 @@ func TestOctoVault_CommitLookupFailure_ChangedContent_SyncsWithUnresolvedRevisio
 
 	require.NoError(t, cl.Get(ctx, req.NamespacedName, &got))
 	assert.Equal(t, "commit-sha-2", got.Status.ObservedRevision)
-	assert.Equal(t, "Synced", getReady(got.Status.Conditions).Reason)
+	assert.Equal(t, "Synced", meta.FindStatusCondition(got.Status.Conditions, CondReady).Reason)
 	assert.Empty(t, got.Status.Message)
 }

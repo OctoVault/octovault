@@ -100,7 +100,8 @@ func TestOctoVault_ReconcileRequestWithoutChangeEmitsNoEvent(t *testing.T) {
 
 	ctx := context.Background()
 	const path = "values/request-event.yaml"
-	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"})
+	fx := newFixture(t, withValues(path, sampleConfigMapYAML))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	fake, ok := rec.Recorder.(*events.FakeRecorder)
 	require.True(t, ok)
 	key := client.ObjectKeyFromObject(ov)

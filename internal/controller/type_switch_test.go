@@ -31,7 +31,8 @@ func TestOctoVault_TypeSwitch_DeletesPreviousOwnedTarget(t *testing.T) {
 	const path = "values/switch.yaml"
 
 	fetcher := &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"}
-	rec, cl, ov := newUpdateMetaReconciler(t, path, fetcher)
+	fx := newFixture(t, withFetcher(path, fetcher))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
 	target := client.ObjectKey{Name: ov.Spec.TargetName, Namespace: ov.Namespace}
 
@@ -59,7 +60,8 @@ func TestOctoVault_TypeSwitch_KeepsUnownedTarget(t *testing.T) {
 	const path = "values/switch.yaml"
 
 	fetcher := &staticFetcher{files: map[string][]byte{path: sampleSecretYAML}, rev: "rev1"}
-	rec, cl, ov := newUpdateMetaReconciler(t, path, fetcher)
+	fx := newFixture(t, withFetcher(path, fetcher))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
 
 	// 이전에 ConfigMap 으로 동기화된 것처럼 상태를 두고, 같은 이름의 ConfigMap 은 남이 만든 것으로 둔다.
@@ -115,7 +117,8 @@ func TestOctoVault_TypeSwitch_CleanupFailure_KeepsNewTargetOnDelete(t *testing.T
 	const path = "values/switch.yaml"
 
 	fetcher := &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"}
-	rec, cl, ov := newUpdateMetaReconciler(t, path, fetcher)
+	fx := newFixture(t, withFetcher(path, fetcher))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	failing := true
 	failDeletes(t, rec, cl, &corev1.ConfigMap{}, &failing)
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
@@ -152,7 +155,8 @@ func TestOctoVault_TypeSwitch_RevertBeforeCleanup_DeletesIntermediateTarget(t *t
 	const path = "values/switch.yaml"
 
 	fetcher := &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"}
-	rec, cl, ov := newUpdateMetaReconciler(t, path, fetcher)
+	fx := newFixture(t, withFetcher(path, fetcher))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	failing := true
 	failDeletes(t, rec, cl, &corev1.ConfigMap{}, &failing)
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
@@ -188,7 +192,8 @@ func TestOctoVault_TypeSwitch_CleanupRetrySurvivesOtherFailures(t *testing.T) {
 	const path = "values/switch.yaml"
 
 	fetcher := &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"}
-	rec, cl, ov := newUpdateMetaReconciler(t, path, fetcher)
+	fx := newFixture(t, withFetcher(path, fetcher))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	failing := true
 	failDeletes(t, rec, cl, &corev1.ConfigMap{}, &failing)
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
@@ -235,7 +240,8 @@ func TestOctoVault_TypeSwitch_CleanupRejectionIsPermanent(t *testing.T) {
 	const path = "values/switch.yaml"
 
 	fetcher := &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"}
-	rec, cl, ov := newUpdateMetaReconciler(t, path, fetcher)
+	fx := newFixture(t, withFetcher(path, fetcher))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
 	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 	require.NoError(t, err)
@@ -283,7 +289,8 @@ func TestOctoVault_TypeSwitch_SecretMissingFromMetadataCacheIsStillCleaned(t *te
 	const path = "values/switch.yaml"
 
 	fetcher := &staticFetcher{files: map[string][]byte{path: sampleSecretYAML}, rev: "rev1"}
-	rec, cl, ov := newUpdateMetaReconciler(t, path, fetcher)
+	fx := newFixture(t, withFetcher(path, fetcher))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	rec.TargetMetadata = blindSecretCache{}
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
 	target := client.ObjectKey{Name: ov.Spec.TargetName, Namespace: ov.Namespace}
@@ -352,7 +359,8 @@ func TestOctoVault_StaleSecret_IsDeletedThroughMetadataCache(t *testing.T) {
 	const path = "values/switch.yaml"
 
 	fetcher := &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"}
-	rec, cl, ov := newUpdateMetaReconciler(t, path, fetcher)
+	fx := newFixture(t, withFetcher(path, fetcher))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	metaCache := &metadataSecretCache{src: cl}
 	rec.TargetMetadata = metaCache
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}

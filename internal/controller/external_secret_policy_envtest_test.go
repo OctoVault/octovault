@@ -91,22 +91,14 @@ var _ = Describe("OctoRepository externalSecrets allowlist", func() {
 		for _, ns := range []string{nsA, nsB} {
 			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		}
-		Expect(k8sClient.Create(ctx, &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: "cred", Namespace: nsA},
-			Data:       map[string][]byte{"password": []byte("dummy")},
-		})).To(Succeed())
-		orepoName := fmt.Sprintf("orepo-allowlist-%d", n)
-		Expect(k8sClient.Create(ctx, &octovaultv1alpha1.OctoRepository{
-			ObjectMeta: metav1.ObjectMeta{Name: orepoName},
-			Spec: octovaultv1alpha1.OctoRepositorySpec{
-				Organization:      "github.com/test-org",
-				CredentialsRef:    octovaultv1alpha1.NamespacedObjectRef{Name: "cred", Namespace: nsA},
-				AllowedNamespaces: []string{nsA, nsB},
-				ExternalSecrets: &octovaultv1alpha1.ExternalSecretsAllowlist{
-					AwsSecretsManager: rulesFor([]string{nsA}, "team-a/*"),
-				},
-			},
-		})).To(Succeed())
+		cred := credentialsSecret(nsA, "cred")
+		Expect(k8sClient.Create(ctx, cred)).To(Succeed())
+		orepo := octoRepository(fmt.Sprintf("orepo-allowlist-%d", n), cred)
+		orepo.Spec.AllowedNamespaces = []string{nsA, nsB}
+		orepo.Spec.ExternalSecrets = &octovaultv1alpha1.ExternalSecretsAllowlist{
+			AwsSecretsManager: rulesFor([]string{nsA}, "team-a/*"),
+		}
+		Expect(k8sClient.Create(ctx, orepo)).To(Succeed())
 
 		sm := nameEchoSource("v1")
 		rec := &OctoVaultReconciler{
@@ -117,15 +109,7 @@ var _ = Describe("OctoRepository externalSecrets allowlist", func() {
 				"metadata:\n  type: Secret\nspec:\n  data:\n    - key: DB\n      type: AwsSecretManager\n      name: team-a/db\n")}},
 		}
 		reconcileIn := func(ns string) octovaultv1alpha1.OctoVault {
-			ov := &octovaultv1alpha1.OctoVault{
-				ObjectMeta: metav1.ObjectMeta{Name: "ov", Namespace: ns},
-				Spec: octovaultv1alpha1.OctoVaultSpec{
-					OctoRepositoryRef: octovaultv1alpha1.LocalObjectRef{Name: orepoName},
-					Repository:        "test-org/test-repo",
-					Path:              valuesPath,
-					TargetName:        "target",
-				},
-			}
+			ov := octoVault(ns, orepo.Name, valuesPath, "target")
 			Expect(k8sClient.Create(ctx, ov)).To(Succeed())
 			_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ov)})
 			Expect(err).NotTo(HaveOccurred())

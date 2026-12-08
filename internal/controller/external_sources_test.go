@@ -133,7 +133,8 @@ func TestOctoVault_NcpSecretManager_SyncsValuesAndStatus(t *testing.T) {
 	ctx := context.Background()
 	const path = "values/ncp.yaml"
 
-	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: ncpSecretYAML}, rev: "rev1"})
+	fx := newFixture(t, withValues(path, ncpSecretYAML))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	ncp := stagedSource("2025-07-22T04:37:01.411Z", map[string]map[string]string{ncpTestSecretID: {
 		"active":   `{"test-key":"test-value"}`,
 		"previous": `{"test-key":"old-value"}`,
@@ -169,7 +170,8 @@ func TestOctoVault_NcpSecretManager_RotationIsRecorded(t *testing.T) {
 	ctx := context.Background()
 	const path = "values/ncp.yaml"
 
-	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: ncpSecretYAML}, rev: "rev1"})
+	fx := newFixture(t, withValues(path, ncpSecretYAML))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	values := map[string]map[string]string{ncpTestSecretID: {
 		"active":   `{"test-key":"test-value"}`,
 		"previous": `{"test-key":"old-value"}`,
@@ -216,7 +218,8 @@ spec:
       type: NcpSecretManager
       name: ` + ncpTestSecretID + "\n")
 
-	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: yaml}, rev: "rev1"})
+	fx := newFixture(t, withValues(path, yaml))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	ncp := stagedSource("", map[string]map[string]string{ncpTestSecretID: {"active": "secret"}})
 	rec.NcpSM = ncp
 
@@ -269,7 +272,8 @@ func TestOctoVault_NcpSecretManager_NotConfigured(t *testing.T) {
 	ctx := context.Background()
 	const path = "values/ncp.yaml"
 
-	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: ncpSecretYAML}, rev: "rev1"})
+	fx := newFixture(t, withValues(path, ncpSecretYAML))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 
 	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}})
 	require.NoError(t, err)

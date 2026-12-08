@@ -47,7 +47,8 @@ func TestWarnChanged(t *testing.T) {
 func TestOctoVault_NotFound_ForgetsState(t *testing.T) {
 
 	const path = "values/state.yaml"
-	rec, _, _ := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"})
+	fx := newFixture(t, withValues(path, sampleConfigMapYAML))
+	rec := fx.rec
 
 	gone := types.NamespacedName{Namespace: "devops", Name: "gone"}
 	rec.states.update(gone, "old-uid", func(st *objectState) { st.migrated = true })
@@ -62,7 +63,8 @@ func TestOctoVault_NotFound_ForgetsState(t *testing.T) {
 func TestOctoVault_Deleted_ForgetsState(t *testing.T) {
 
 	const path = "values/state.yaml"
-	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"})
+	fx := newFixture(t, withValues(path, sampleConfigMapYAML))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	ctx := context.Background()
 	key := client.ObjectKeyFromObject(ov)
 

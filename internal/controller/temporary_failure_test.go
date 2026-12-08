@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -31,7 +32,8 @@ func TestOctoVault_TemporaryFailureIsReadyUnknown(t *testing.T) {
 
 	ctx := context.Background()
 	const path = "values/temporary.yaml"
-	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"})
+	fx := newFixture(t, withValues(path, sampleConfigMapYAML))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	key := client.ObjectKeyFromObject(ov)
 
 	reconcileOnce := func() octovaultv1alpha1.OctoVault {
@@ -57,7 +59,7 @@ func TestOctoVault_TemporaryFailureIsReadyUnknown(t *testing.T) {
 	rec.Git = failingFetcher{err: apierr.Temporary(apierr.StatusMessage(503), errors.New("upstream"))}
 	for range 2 {
 		got := reconcileOnce()
-		ready := getReady(got.Status.Conditions)
+		ready := meta.FindStatusCondition(got.Status.Conditions, CondReady)
 		require.NotNil(t, ready)
 		assert.Equal(t, metav1.ConditionUnknown, ready.Status)
 		assert.Equal(t, "FetchFailed", ready.Reason)
@@ -68,7 +70,7 @@ func TestOctoVault_TemporaryFailureIsReadyUnknown(t *testing.T) {
 
 	rec.Git = failingFetcher{err: apierr.New("404 Not Found", nil)}
 	got := reconcileOnce()
-	ready := getReady(got.Status.Conditions)
+	ready := meta.FindStatusCondition(got.Status.Conditions, CondReady)
 	require.NotNil(t, ready)
 	assert.Equal(t, metav1.ConditionFalse, ready.Status)
 	assert.Equal(t, octovaultv1alpha1.OVPhaseFailed, got.Status.Phase)

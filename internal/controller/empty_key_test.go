@@ -30,7 +30,8 @@ func TestOctoVault_Secret_EmptyKey_BacksOffWithoutError(t *testing.T) {
 	ctx := context.Background()
 	const path = "values/empty-key.yaml"
 
-	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: emptyKeySecretYAML}, rev: "rev1"})
+	fx := newFixture(t, withValues(path, emptyKeySecretYAML))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
 
 	res, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})

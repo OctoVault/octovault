@@ -26,7 +26,8 @@ func reconcileWithRepository(t *testing.T, repository string) octovaultv1alpha1.
 	ctx := context.Background()
 	const path = "values/owner.yaml"
 
-	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"})
+	fx := newFixture(t, withValues(path, sampleConfigMapYAML))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
 
 	var current octovaultv1alpha1.OctoVault
@@ -95,7 +96,8 @@ func TestOctoVault_InvalidReference_StopsBeforeCredentialsAndFetch(t *testing.T)
 			const path = "values/owner.yaml"
 
 			static := &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"}
-			rec, cl, ov := newUpdateMetaReconciler(t, path, static)
+			fx := newFixture(t, withFetcher(path, static))
+			rec, cl, ov := fx.rec, fx.cl, fx.ov
 			fetcher := &countingFetcher{GitFetcher: static}
 			rec.Git = fetcher
 			key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
@@ -134,7 +136,8 @@ func TestOctoVault_RepositoryOwner_IgnoresOrganizationWhitespace(t *testing.T) {
 	ctx := context.Background()
 	const path = "values/owner.yaml"
 
-	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"})
+	fx := newFixture(t, withValues(path, sampleConfigMapYAML))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 
 	var orepo octovaultv1alpha1.OctoRepository
 	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: ov.Spec.OctoRepositoryRef.Name}, &orepo))

@@ -35,7 +35,7 @@ func TestRepositoryToken_RequiresOptInLabel(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 
-			cl := newFakeClient(t, newScheme(t), secret(tc.labels))
+			cl := newFakeClient(t, secret(tc.labels))
 			token, err := repositoryToken(context.Background(), cl, orepo)
 			if tc.ok {
 

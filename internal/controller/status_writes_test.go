@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"k8s.io/client-go/tools/events"
 
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -22,7 +21,6 @@ import (
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -211,7 +209,8 @@ func TestOctoVault_StatusWriteFailure_IsReturned(t *testing.T) {
 			ctx := context.Background()
 			const path = "values/status.yaml"
 
-			rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"})
+			fx := newFixture(t, withValues(path, sampleConfigMapYAML))
+			rec, cl, ov := fx.rec, fx.cl, fx.ov
 			recorder := events.NewFakeRecorder(64)
 			rec.Recorder = recorder
 			rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
@@ -223,7 +222,7 @@ func TestOctoVault_StatusWriteFailure_IsReturned(t *testing.T) {
 			res, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}})
 			require.ErrorIs(t, err, tc.err)
 			assert.Zero(t, res)
-			assert.Zero(t, drainSyncedEvents(recorder), "no event may claim a status that was not written")
+			assert.Zero(t, countSynced(drainEvents(recorder)), "no event may claim a status that was not written")
 		})
 	}
 }
@@ -232,31 +231,17 @@ func TestOctoVault_StatusWriteFailure_IsReturned(t *testing.T) {
 func TestOctoRepository_NonConflictStatusWriteFailure_IsReturned(t *testing.T) {
 
 	ctx := context.Background()
-	scheme := schemeForRepoTests(t)
-	sec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: "creds", Namespace: "devops"},
-		Data:       map[string][]byte{"password": []byte("dummy")},
-	}
-	orepo := &octovaultv1alpha1.OctoRepository{
-		ObjectMeta: metav1.ObjectMeta{Name: "orepo"},
-		Spec: octovaultv1alpha1.OctoRepositorySpec{
-			Organization:   "github.com/octovault",
-			CredentialsRef: octovaultv1alpha1.NamespacedObjectRef{Name: "creds", Namespace: "devops"},
-		},
-	}
-
-	cl := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithStatusSubresource(&octovaultv1alpha1.OctoRepository{}).
-		WithObjects(sec, orepo).
-		WithInterceptorFuncs(interceptor.Funcs{
+	fx := newFixture(t,
+		withoutOctoVault(),
+		withOrganization("github.com/octovault"),
+		withChecker(deniedChecker{}),
+		withInterceptor(interceptor.Funcs{
 			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 				return errForbidden
 			},
-		}).
-		Build()
-
-	r := &OctoRepositoryReconciler{Client: cl, Recorder: events.NewFakeRecorder(64), Checker: deniedChecker{}}
+		}),
+	)
+	r := fx.repo
 
 	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}})
 	require.ErrorIs(t, err, errForbidden)
@@ -266,9 +251,7 @@ func TestOctoRepository_NonConflictStatusWriteFailure_IsReturned(t *testing.T) {
 func TestPatchStatus_UsesOptimisticLock(t *testing.T) {
 
 	ctx := context.Background()
-	scheme := schemeForRepoTests(t)
-	orepo := &octovaultv1alpha1.OctoRepository{ObjectMeta: metav1.ObjectMeta{Name: "orepo"}}
-	cl := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(orepo).WithObjects(orepo).Build()
+	cl := newFakeClient(t, &octovaultv1alpha1.OctoRepository{ObjectMeta: metav1.ObjectMeta{Name: "orepo"}})
 
 	var stale octovaultv1alpha1.OctoRepository
 	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: "orepo"}, &stale))

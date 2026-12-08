@@ -6,10 +6,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/client-go/tools/events"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 
@@ -28,37 +26,15 @@ func TestOctoVault_TokenInAnnotation_IsIgnored(t *testing.T) {
 		path = "values/cred.yaml"
 	)
 
-	scheme := newScheme(t)
-	cred := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "cred", Namespace: ns,
-			Labels:      map[string]string{LabelRepo: LabelRepoTrue},
-			Annotations: map[string]string{"octovault.it/password": "token-in-annotation"},
-		},
-	}
-	orepo := &octovaultv1alpha1.OctoRepository{
-		ObjectMeta: metav1.ObjectMeta{Name: "orepo-cred"},
-		Spec: octovaultv1alpha1.OctoRepositorySpec{
-			Organization:   "github.com/test-org",
-			CredentialsRef: octovaultv1alpha1.NamespacedObjectRef{Name: "cred", Namespace: ns},
-		},
-	}
-	ov := &octovaultv1alpha1.OctoVault{
-		ObjectMeta: metav1.ObjectMeta{Name: "ov-cred", Namespace: ns},
-		Spec: octovaultv1alpha1.OctoVaultSpec{
-			OctoRepositoryRef: octovaultv1alpha1.LocalObjectRef{Name: "orepo-cred"},
-			Repository:        "test-org/test-repo",
-			Path:              path,
-			TargetName:        "target-resource",
-		},
-	}
-
-	cl := newFakeClient(t, scheme, cred, orepo, ov)
-	rec := &OctoVaultReconciler{
-		Client:   cl,
-		Recorder: events.NewFakeRecorder(64),
-		Git:      &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"},
-	}
+	fx := newFixture(t,
+		withNamespace(ns),
+		withCredentials(func(s *corev1.Secret) {
+			s.Data = nil
+			s.Annotations = map[string]string{"octovault.it/password": "token-in-annotation"}
+		}),
+		withValues(path, sampleConfigMapYAML),
+	)
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 
 	key := client.ObjectKey{Name: ov.Name, Namespace: ns}
 	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})

@@ -21,7 +21,8 @@ func TestOctoVault_LastSyncedTimeMarksTheCurrentResult(t *testing.T) {
 	ctx := context.Background()
 	const path = "values/last-synced.yaml"
 	fetcher := &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"}
-	rec, cl, ov := newUpdateMetaReconciler(t, path, fetcher)
+	fx := newFixture(t, withFetcher(path, fetcher))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	key := client.ObjectKeyFromObject(ov)
 
 	reconcileOnce := func() octovaultv1alpha1.OctoVault {

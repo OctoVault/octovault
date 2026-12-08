@@ -2,29 +2,26 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
 	ghclient "github.com/octovault/octovault/internal/github"
 
-	"k8s.io/client-go/tools/events"
-
 	corev1 "k8s.io/api/core/v1"
-	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 
 	"github.com/stretchr/testify/require"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 
-	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 // --- 테스트용 고정 Fetcher ----------------------------------------------------
 
+// staticFetcher 경로마다 정해 둔 values.yaml 을 돌려준다. 정하지 않은 경로는 GitHub 처럼 404 로 실패한다.
+// 빈 내용으로 성공하면 경로를 잘못 적은 테스트가 빈 values.yaml 을 동기화한 것으로 통과한다.
 type staticFetcher struct {
 	files map[string][]byte // key: path (e.g. "test/resources/configmap-values.yaml")
 	rev   string
@@ -32,10 +29,24 @@ type staticFetcher struct {
 
 func (f *staticFetcher) Fetch(ctx context.Context, src ghclient.ContentRef, token string) ([]byte, string, error) {
 	if b, ok := f.files[src.Path()]; ok {
+
 		return b, f.rev, nil
 	}
-	// not found → 컨트롤러에서 rev==""면 sha256 폴백 사용
-	return nil, "", nil
+
+	return nil, "", fmt.Errorf("404 not found: %s", src.Path())
+}
+
+// 경로를 잘못 적은 테스트는 values.yaml 을 찾지 못해 실패해야 한다.
+func TestStaticFetcher_UnknownPathIsNotFound(t *testing.T) {
+
+	f := &staticFetcher{files: map[string][]byte{"values/a.yaml": sampleConfigMapYAML}, rev: "rev1"}
+	ref, err := ghclient.ParseContentRef(ghclient.ContentSpec{Organization: "github.com/test-org", Repository: "test-repo", Path: "values/b.yaml"})
+	require.NoError(t, err)
+
+	b, rev, err := f.Fetch(context.Background(), ref, "tok")
+	require.ErrorContains(t, err, "404 not found: values/b.yaml")
+	require.Nil(t, b)
+	require.Empty(t, rev)
 }
 
 // --- 샘플 values.yaml ---------------------------------------------------------
@@ -65,83 +76,16 @@ spec:
 
 // ------------------------------------------------------------------------------
 
-func newScheme(t *testing.T) *runtime.Scheme {
-	t.Helper()
-	s := runtime.NewScheme()
-	require.NoError(t, clientgoscheme.AddToScheme(s))
-	require.NoError(t, octovaultv1alpha1.AddToScheme(s))
-	return s
-}
-
-func newFakeClient(t *testing.T, scheme *runtime.Scheme, objs ...client.Object) client.Client {
-	t.Helper()
-	return fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithStatusSubresource(&octovaultv1alpha1.OctoVault{}).
-		WithObjects(objs...).
-		WithReturnManagedFields().
-		Build()
-}
-
 func TestOctoVault_Reconcile_ConfigMap_Success(t *testing.T) {
 	ctx := context.Background()
-	scheme := newScheme(t)
+	const path = "test/resources/configmap-values.yaml"
 
-	ns := "devops"
-	orepoName := "octorepository-sample"
-	credName := "octorepository-sample-credentials"
-
-	// 준비: 자격증명 Secret (네임스페이스 리소스)
-	cred := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue},
-			Name:      credName,
-			Namespace: ns,
-		},
-		Data: map[string][]byte{
-			"password": []byte("dummy"),
-		},
-	}
-
-	// CredentialsRef 는 NamespacedObjectRef 로 비춰짐(네임스페이스 포함)
-	orepo := &octovaultv1alpha1.OctoRepository{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: orepoName,
-		},
-		Spec: octovaultv1alpha1.OctoRepositorySpec{
-			Organization: "github.com/dev-whoan",
-			CredentialsRef: octovaultv1alpha1.NamespacedObjectRef{
-				Name:      credName,
-				Namespace: ns,
-			},
-		},
-	}
-
-	// OctoVault: 네임스페이스 리소스
-	ov := &octovaultv1alpha1.OctoVault{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "configmap-test",
-			Namespace: ns,
-		},
-		Spec: octovaultv1alpha1.OctoVaultSpec{
-			OctoRepositoryRef: octovaultv1alpha1.LocalObjectRef{Name: orepoName},
-			Repository:        "dev-whoan/octovault",
-			Path:              "test/resources/configmap-values.yaml",
-			TargetName:        "my-configmap",
-			// PollInterval 비우면 1m 기본
-		},
-	}
-
-	cl := newFakeClient(t, scheme, cred, orepo, ov)
-	rec := &OctoVaultReconciler{
-		Client:   cl,
-		Recorder: events.NewFakeRecorder(64),
-		Git: &staticFetcher{
-			files: map[string][]byte{
-				"test/resources/configmap-values.yaml": sampleConfigMapYAML,
-			},
-			rev: "cafebabe1234567",
-		},
-	}
+	fx := newFixture(t,
+		withFetcher(path, &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "cafebabe1234567"}),
+		withOctoVault(func(ov *octovaultv1alpha1.OctoVault) { ov.Spec.TargetName = "my-configmap" }),
+	)
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
+	ns := ov.Namespace
 
 	// 실행
 	res, err := rec.Reconcile(ctx, reconcile.Request{
@@ -168,59 +112,14 @@ func TestOctoVault_Reconcile_ConfigMap_Success(t *testing.T) {
 
 func TestOctoVault_Reconcile_Secret_Success(t *testing.T) {
 	ctx := context.Background()
-	scheme := newScheme(t)
+	const path = "test/resources/secret-values.yaml"
 
-	ns := "devops"
-	orepoName := "octorepository-sample"
-	credName := "octorepository-sample-credentials"
-
-	cred := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue},
-			Name:      credName,
-			Namespace: ns,
-		},
-		Data: map[string][]byte{
-			"password": []byte("dummy"),
-		},
-	}
-
-	orepo := &octovaultv1alpha1.OctoRepository{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: orepoName,
-		},
-		Spec: octovaultv1alpha1.OctoRepositorySpec{
-			Organization: "github.com/dev-whoan",
-			CredentialsRef: octovaultv1alpha1.NamespacedObjectRef{
-				Name:      credName,
-				Namespace: ns,
-			},
-		},
-	}
-
-	ov := &octovaultv1alpha1.OctoVault{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "secret-test",
-			Namespace: ns,
-		},
-		Spec: octovaultv1alpha1.OctoVaultSpec{
-			OctoRepositoryRef: octovaultv1alpha1.LocalObjectRef{Name: orepoName},
-			Repository:        "dev-whoan/octovault",
-			Path:              "test/resources/secret-values.yaml",
-			TargetName:        "my-secret",
-		},
-	}
-
-	cl := newFakeClient(t, scheme, cred, orepo, ov)
-	rec := &OctoVaultReconciler{
-		Client:   cl,
-		Recorder: events.NewFakeRecorder(64),
-		Git: &staticFetcher{
-			files: map[string][]byte{
-				"test/resources/secret-values.yaml": sampleSecretYAML,
-			},
-			rev: "deadbeefcafebabe",
-		},
-	}
+	fx := newFixture(t,
+		withFetcher(path, &staticFetcher{files: map[string][]byte{path: sampleSecretYAML}, rev: "deadbeefcafebabe"}),
+		withOctoVault(func(ov *octovaultv1alpha1.OctoVault) { ov.Spec.TargetName = "my-secret" }),
+	)
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
+	ns := ov.Namespace
 
 	// 실행
 	res, err := rec.Reconcile(ctx, reconcile.Request{

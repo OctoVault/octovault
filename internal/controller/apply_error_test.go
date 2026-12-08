@@ -46,7 +46,8 @@ func TestOctoVault_InvalidKey_BacksOffWithoutApply(t *testing.T) {
 			const path = "values/invalid-key.yaml"
 			yaml := []byte("metadata:\n  type: " + typ + "\nspec:\n  data:\n    - key: a/b\n      value: x\n")
 
-			rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: yaml}, rev: "rev1"})
+			fx := newFixture(t, withValues(path, yaml))
+			rec, cl, ov := fx.rec, fx.cl, fx.ov
 			writes := 0
 			rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
 				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
@@ -96,7 +97,8 @@ func TestOctoVault_ApplyError_PermanentBacksOff_TransientRetries(t *testing.T) {
 			ctx := context.Background()
 			const path = "values/apply-error.yaml"
 
-			rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"})
+			fx := newFixture(t, withValues(path, sampleConfigMapYAML))
+			rec, cl, ov := fx.rec, fx.cl, fx.ov
 			rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
 				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 					if _, ok := obj.(*corev1.ConfigMap); ok {
@@ -136,7 +138,8 @@ func TestOctoVault_ApplyError_NonConflictResetsConflictCount(t *testing.T) {
 	const path = "values/apply-error.yaml"
 	gr := schema.GroupResource{Resource: "configmaps"}
 
-	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"})
+	fx := newFixture(t, withValues(path, sampleConfigMapYAML))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	var next error
 	rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
 		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
@@ -187,7 +190,8 @@ func TestOctoVault_ApplyError_PersistentConflictBecomesApplyFailed(t *testing.T)
 	ctx := context.Background()
 	const path = "values/apply-error.yaml"
 
-	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"})
+	fx := newFixture(t, withValues(path, sampleConfigMapYAML))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
 	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 	require.NoError(t, err)

@@ -47,7 +47,8 @@ func TestOctoVault_TargetRename_ReleasesPreviousTarget(t *testing.T) {
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 
-			rec, cl, ov := newOwnershipReconciler(t, tc.values, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: ownershipNS}})
+			fx := newFixture(t, withNamespace(ownershipNS), withValues(ownershipPath, tc.values), withObjects(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: ownershipNS}}))
+			rec, cl, ov := fx.rec, fx.cl, fx.ov
 			lists := 0
 			rec.TargetMetadata = listCountingCache{src: cl, lists: &lists}
 			ctx := context.Background()
@@ -84,7 +85,8 @@ func TestOctoVault_TargetRename_ReleasesPreviousTarget(t *testing.T) {
 // 가리켜 claimTarget 이 거부했다.
 func TestOctoVault_TargetRename_PreviousTargetCanBeAdopted(t *testing.T) {
 
-	rec, cl, ov := newOwnershipReconciler(t, sampleConfigMapYAML, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: ownershipNS}})
+	fx := newFixture(t, withNamespace(ownershipNS), withValues(ownershipPath, sampleConfigMapYAML), withObjects(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: ownershipNS}}))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	ctx := context.Background()
 
 	reconcileOwnership(t, rec, cl, ov)
@@ -115,10 +117,11 @@ func TestOctoVault_TargetRename_LeavesTargetsOwnedByOthers(t *testing.T) {
 
 	foreign := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
 		Name: "taken-over", Namespace: ownershipNS,
-		Labels:      map[string]string{LabelOVOwnerNS: ownershipNS, LabelOVOwnerName: "ov-ownership"},
+		Labels:      map[string]string{LabelOVOwnerNS: ownershipNS, LabelOVOwnerName: fixtureOVName},
 		Annotations: map[string]string{AnnoOVOwnerUID: "someone-else"},
 	}}
-	rec, cl, ov := newOwnershipReconciler(t, sampleConfigMapYAML, foreign)
+	fx := newFixture(t, withNamespace(ownershipNS), withValues(ownershipPath, sampleConfigMapYAML), withObjects(foreign))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 
 	_, updated := reconcileOwnership(t, rec, cl, ov)
 	require.Equal(t, octovaultv1alpha1.OVPhaseSynced, updated.Status.Phase)
@@ -132,7 +135,8 @@ func TestOctoVault_TargetRename_LeavesTargetsOwnedByOthers(t *testing.T) {
 // 이전 대상을 놓아주지 못하면 그대로 넘어가지 않고 StaleTargetCleanupFailed 로 드러낸다. 다음 reconcile 이 다시 시도한다.
 func TestOctoVault_TargetRename_ReleaseFailureIsReported(t *testing.T) {
 
-	rec, cl, ov := newOwnershipReconciler(t, sampleConfigMapYAML, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: ownershipNS}})
+	fx := newFixture(t, withNamespace(ownershipNS), withValues(ownershipPath, sampleConfigMapYAML), withObjects(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: ownershipNS}}))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 
 	reconcileOwnership(t, rec, cl, ov)
 	renameTarget(t, cl, ov, renamedTarget)
@@ -176,7 +180,8 @@ func TestOctoVault_TargetRename_ReleaseFailureIsReported(t *testing.T) {
 // 메타데이터 캐시가 이 라벨로 범위를 좁히므로, 지우면 되가져오기와 adopt 가 그 대상을 보지 못한다.
 func TestOctoVault_ReleasedTarget_DropsOwnerRoutingMarks(t *testing.T) {
 
-	rec, cl, ov := newOwnershipReconciler(t, sampleConfigMapYAML, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: ownershipNS}})
+	fx := newFixture(t, withNamespace(ownershipNS), withValues(ownershipPath, sampleConfigMapYAML), withObjects(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: ownershipNS}}))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	ctx := context.Background()
 
 	reconcileOwnership(t, rec, cl, ov)
@@ -223,15 +228,16 @@ func TestOctoVault_TargetReleasedByEarlierBuild_DropsOwnerRoutingMarks(t *testin
 		Name: "released-earlier", Namespace: ownershipNS,
 		Labels: map[string]string{
 			LabelManagedBy: ManagedByValue, labelLegacyManagedBy: ManagedByValue,
-			LabelOVOwnerNS: ownershipNS, LabelOVOwnerName: "ov-ownership", labelLegacyOwner: "ov-ownership",
+			LabelOVOwnerNS: ownershipNS, LabelOVOwnerName: fixtureOVName, labelLegacyOwner: fixtureOVName,
 		},
 		Annotations: map[string]string{
-			AnnoOVOwnerFull:       ownershipNS + "/ov-ownership",
-			AnnoOVRetainedBy:      ownershipNS + "/ov-ownership",
+			AnnoOVOwnerFull:       ownershipNS + "/" + fixtureOVName,
+			AnnoOVRetainedBy:      ownershipNS + "/" + fixtureOVName,
 			AnnoOVRetainedFromUID: "ov-uid",
 		},
 	}}
-	rec, cl, ov := newOwnershipReconciler(t, sampleConfigMapYAML, releasedEarlier)
+	fx := newFixture(t, withNamespace(ownershipNS), withValues(ownershipPath, sampleConfigMapYAML), withObjects(releasedEarlier))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	lists := 0
 	rec.TargetMetadata = listCountingCache{src: cl, lists: &lists}
 	ctx := context.Background()
@@ -247,7 +253,7 @@ func TestOctoVault_TargetReleasedByEarlierBuild_DropsOwnerRoutingMarks(t *testin
 	assert.NotContains(t, released.Annotations, AnnoOVOwnerFull)
 	assert.Equal(t, ManagedByValue, released.Labels[LabelManagedBy])
 	assert.Equal(t, ManagedByValue, released.Labels[labelLegacyManagedBy])
-	assert.Equal(t, ownershipNS+"/ov-ownership", released.Annotations[AnnoOVRetainedBy])
+	assert.Equal(t, ownershipNS+"/"+fixtureOVName, released.Annotations[AnnoOVRetainedBy])
 	assert.Equal(t, "ov-uid", released.Annotations[AnnoOVRetainedFromUID], "the OctoVault can still take it back")
 	assert.NotContains(t, released.Annotations, AnnoOVOwnerUID, "the target stays released")
 	assert.Empty(t, rec.mapTargetToOctoVault(ctx, &released), "events on the released target must not wake the OctoVault")
@@ -256,7 +262,8 @@ func TestOctoVault_TargetReleasedByEarlierBuild_DropsOwnerRoutingMarks(t *testin
 // targetName 을 되돌리면(GitOps revert) 이 OctoVault 가 놓아준 이전 대상을 adopt 없이 다시 관리한다.
 func TestOctoVault_TargetRename_RenamingBackReclaimsTarget(t *testing.T) {
 
-	rec, cl, ov := newOwnershipReconciler(t, sampleConfigMapYAML, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: ownershipNS}})
+	fx := newFixture(t, withNamespace(ownershipNS), withValues(ownershipPath, sampleConfigMapYAML), withObjects(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: ownershipNS}}))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 
 	reconcileOwnership(t, rec, cl, ov)
 	var original corev1.ConfigMap
@@ -285,10 +292,11 @@ func TestOctoVault_ReleasedTarget_IsNotReclaimedByARecreatedOctoVault(t *testing
 
 	released := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
 		Name: ownershipTarget, Namespace: ownershipNS,
-		Labels:      map[string]string{LabelOVOwnerNS: ownershipNS, LabelOVOwnerName: "ov-ownership"},
-		Annotations: map[string]string{AnnoOVRetainedBy: ownershipNS + "/ov-ownership", AnnoOVRetainedFromUID: "deleted-ov-uid"},
+		Labels:      map[string]string{LabelOVOwnerNS: ownershipNS, LabelOVOwnerName: fixtureOVName},
+		Annotations: map[string]string{AnnoOVRetainedBy: ownershipNS + "/" + fixtureOVName, AnnoOVRetainedFromUID: "deleted-ov-uid"},
 	}}
-	rec, cl, ov := newOwnershipReconciler(t, sampleConfigMapYAML, released)
+	fx := newFixture(t, withNamespace(ownershipNS), withValues(ownershipPath, sampleConfigMapYAML), withObjects(released))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 
 	_, updated := reconcileOwnership(t, rec, cl, ov)
 	assert.Equal(t, "TargetNotOwned", meta.FindStatusCondition(updated.Status.Conditions, CondReady).Reason)

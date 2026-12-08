@@ -155,7 +155,8 @@ spec:
       value: bar
 `)
 
-	rec, _, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: values}, rev: "rev1"})
+	fx := newFixture(t, withValues(path, values))
+	rec, ov := fx.rec, fx.ov
 	recorder := rec.Recorder.(*events.FakeRecorder)
 	req := reconcile.Request{NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}}
 

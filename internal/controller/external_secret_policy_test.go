@@ -221,7 +221,8 @@ spec:
 			synced: true, calls: []string{"team-a/db", "team-b/db"}},
 	} {
 
-		rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: values}, rev: "rev1"})
+		fx := newFixture(t, withValues(path, values))
+		rec, cl, ov := fx.rec, fx.cl, fx.ov
 		sm := nameEchoSource("v1")
 		rec.AwsSM = sm
 		rec.RequireExternalSecretAllowlist = tc.requireList

@@ -101,18 +101,18 @@ func TestManagerWiring(t *testing.T) {
 
 	// 같은 변경은 그 OctoRepository 를 쓰는 OctoVault 도 poll 주기를 기다리지 않고 다시 동기화하게 한다
 	// (IndexCredentialsRef -> IndexOctoRepositoryRef). OctoVault 는 토큰을 Secret 에서 직접 읽는다.
-	fetches := fetcher.calls.Load()
+	fetches := fetcher.fetches("cm.yaml")
 	require.NoError(t, direct.Get(ctx, client.ObjectKeyFromObject(cred), cred))
 	cred.Data["password"] = []byte("rotated-again")
 	require.NoError(t, direct.Update(ctx, cred))
-	require.Eventually(t, func() bool { return fetcher.calls.Load() > fetches }, wait, tick,
+	require.Eventually(t, func() bool { return fetcher.fetches("cm.yaml") > fetches }, wait, tick,
 		"a credentials Secret change reconciles the OctoVaults that use it")
 
 	// OctoRepository 의 spec 이 바뀌면(IndexOctoRepositoryRef) 그것을 쓰는 OctoVault 를 poll 주기를 기다리지 않고 다시 본다.
-	fetches = fetcher.calls.Load()
+	fetches = fetcher.fetches("cm.yaml")
 	require.NoError(t, direct.Get(ctx, client.ObjectKeyFromObject(orepo), orepo))
 	orepo.Spec.AllowedNamespaces = []string{ns}
 	require.NoError(t, direct.Update(ctx, orepo))
-	require.Eventually(t, func() bool { return fetcher.calls.Load() > fetches }, wait, tick,
+	require.Eventually(t, func() bool { return fetcher.fetches("cm.yaml") > fetches }, wait, tick,
 		"an OctoRepository spec change reconciles its OctoVaults")
 }

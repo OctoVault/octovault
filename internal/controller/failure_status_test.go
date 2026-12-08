@@ -3,12 +3,10 @@ package controller
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/client-go/tools/events"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -39,7 +37,8 @@ func TestOctoVault_Failure_PreservesLastSyncRecord(t *testing.T) {
 	const path = "values/failure.yaml"
 
 	fetcher := &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"}
-	rec, cl, ov := newUpdateMetaReconciler(t, path, fetcher)
+	fx := newFixture(t, withFetcher(path, fetcher))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
 
 	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
@@ -69,7 +68,8 @@ func TestOctoVault_DeleteAfterFailure_RetainsTarget(t *testing.T) {
 	const path = "values/failure.yaml"
 
 	fetcher := &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"}
-	rec, cl, ov := newUpdateMetaReconciler(t, path, fetcher)
+	fx := newFixture(t, withFetcher(path, fetcher))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
 
 	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
@@ -99,7 +99,8 @@ func TestOctoVault_DeleteWithEmptyResolvedType_RetainsTarget(t *testing.T) {
 	const path = "values/failure.yaml"
 
 	fetcher := &staticFetcher{files: map[string][]byte{path: sampleSecretYAML}, rev: "rev1"}
-	rec, cl, ov := newUpdateMetaReconciler(t, path, fetcher)
+	fx := newFixture(t, withFetcher(path, fetcher))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
 
 	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
@@ -127,7 +128,8 @@ func TestOctoVault_Delete_ReleasesTargetsOfBothKinds(t *testing.T) {
 	const path = "values/failure.yaml"
 
 	fetcher := &staticFetcher{files: map[string][]byte{path: sampleSecretYAML}, rev: "rev1"}
-	rec, cl, ov := newUpdateMetaReconciler(t, path, fetcher)
+	fx := newFixture(t, withFetcher(path, fetcher))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
 
 	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
@@ -153,7 +155,8 @@ func TestOctoVault_DeleteAfterTargetRename_RetainsBothTargets(t *testing.T) {
 	ctx := context.Background()
 	const path = "values/failure.yaml"
 
-	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"})
+	fx := newFixture(t, withValues(path, sampleConfigMapYAML))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
 
 	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
@@ -186,7 +189,8 @@ func TestOctoVault_OrphanFailure_KeepsFinalizer(t *testing.T) {
 	ctx := context.Background()
 	const path = "values/failure.yaml"
 
-	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"})
+	fx := newFixture(t, withValues(path, sampleConfigMapYAML))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
 
 	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
@@ -213,15 +217,7 @@ func TestOctoVault_OrphanFailure_KeepsFinalizer(t *testing.T) {
 	require.NoError(t, cl.Get(ctx, key, &current), "the OctoVault must still exist")
 	assert.Contains(t, current.Finalizers, FinalizerOV)
 
-	recorder := rec.Recorder.(*events.FakeRecorder)
-	found := false
-	for len(recorder.Events) > 0 {
-		if e := <-recorder.Events; strings.HasPrefix(e, "Warning ReleaseTargetsFailed") {
-
-			found = true
-		}
-	}
-	assert.True(t, found, "a stuck deletion must be visible as a Warning event")
+	assert.Positive(t, countEvents(drainEvents(rec.Recorder), "Warning ReleaseTargetsFailed"), "a stuck deletion must be visible as a Warning event")
 
 	var cm corev1.ConfigMap
 	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: ov.Spec.TargetName, Namespace: ov.Namespace}, &cm))
@@ -234,7 +230,8 @@ func TestOctoVault_OrphanNotFound_DoesNotBlockDeletion(t *testing.T) {
 	ctx := context.Background()
 	const path = "values/failure.yaml"
 
-	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"})
+	fx := newFixture(t, withValues(path, sampleConfigMapYAML))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
 
 	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
@@ -267,7 +264,8 @@ func TestOctoVault_DeleteAfterTargetNamespaceChange_ReleasesOriginalTarget(t *te
 	ctx := context.Background()
 	const path = "values/failure.yaml"
 
-	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"})
+	fx := newFixture(t, withValues(path, sampleConfigMapYAML))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
 
 	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
@@ -307,7 +305,8 @@ func TestOctoVault_Orphan_ReadsTheAPIServerAndPatches(t *testing.T) {
 	ctx := context.Background()
 	const path = "values/failure.yaml"
 
-	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"})
+	fx := newFixture(t, withValues(path, sampleConfigMapYAML))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
 
 	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})

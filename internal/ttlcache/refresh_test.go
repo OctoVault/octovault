@@ -109,6 +109,61 @@ func TestRefreshAhead_FailedReloadKeepsTheValue(t *testing.T) {
 	require.Eventually(t, func() bool { return loads.Load() == 3 }, 5*time.Second, 10*time.Millisecond)
 }
 
+// 실패한 다시 읽기는 그 load 가 실패에 준 기간이 지나야 다시 시도한다. 그 전의 조회가 다시 읽기를 시작했는지는
+// 같은 키의 Reload 로 확인한다. Reload 는 진행 중인 다시 읽기에 합류하므로, 다시 읽기가 (막혀) 진행 중이면 자기 load 를
+// 부르지 못한다. 시간 창으로 "일어나지 않음"을 기다리지 않는다.
+func TestRefreshAhead_FailedReloadIsRetriedAfterItsTTL(t *testing.T) {
+
+	ctx := context.Background()
+	clk := &clock{now: time.Unix(1_700_000_000, 0)}
+	c := New(time.Minute, WithClock[string](clk.Now), WithRefreshAhead[string](30*time.Second))
+
+	var loads atomic.Int32
+	_, _, err := c.Fetch(ctx, "k", fixed(&loads, "v1", time.Minute, nil))
+	require.NoError(t, err)
+
+	// Fetch 가 refresh-ahead 로 시작하는 것과 같은 다시 읽기를 직접 돌려, 저장(settle)까지 끝난 뒤에 이어 간다.
+	clk.Add(30 * time.Second)
+	res := <-c.flight(ctx, "k", refreshDue, fixed(&loads, "", 10*time.Second, errors.New("list failed")))
+	require.ErrorContains(t, res.Err, "list failed")
+
+	// 실패의 기간(10s) 안: 조회는 있던 값을 돌려주고 다시 읽기를 시작하지 않는다. 잘못 시작했다면 그 load 는 release
+	// 전까지 끝나지 않으므로 뒤이은 Reload 가 그 load 에 합류해 probe 를 부르지 못한다.
+	clk.Add(5 * time.Second)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	blocked := func(context.Context) (string, time.Duration, error) {
+		<-release
+
+		return "", 10 * time.Second, errors.New("list failed")
+	}
+	v, _, err := c.Fetch(ctx, "k", blocked)
+	require.NoError(t, err)
+	assert.Equal(t, "v1", v)
+
+	errProbe := errors.New("probe")
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	_, err = c.Reload(probeCtx, "k", func(context.Context) (string, error) { return "", errProbe })
+	require.ErrorIs(t, err, errProbe, "no refresh may start within the failed reload's TTL")
+
+	// 기간이 지나면 다음 조회가 다시 읽기를 시작한다.
+	clk.Add(5 * time.Second)
+	started := make(chan struct{}, 1)
+	v, _, err = c.Fetch(ctx, "k", func(context.Context) (string, time.Duration, error) {
+		started <- struct{}{}
+
+		return "v2", time.Minute, nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "v1", v)
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the refresh must be retried once the failed reload's TTL has passed")
+	}
+}
+
 // 다시 읽기가 계속 실패해도 TTL 이 지나면 값은 지워지고, 다음 조회는 기다려서 새로 읽는다.
 func TestRefreshAhead_TTLStillDropsTheValue(t *testing.T) {
 

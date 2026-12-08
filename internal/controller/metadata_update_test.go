@@ -6,13 +6,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/client-go/tools/events"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
-
-	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -91,52 +86,6 @@ spec:
 
 // --- 헬퍼 ---
 
-func newUpdateMetaReconciler(t *testing.T, path string, fetcher *staticFetcher) (*OctoVaultReconciler, client.Client, *octovaultv1alpha1.OctoVault) {
-	t.Helper()
-
-	const (
-		ns        = "devops"
-		orepoName = "orepo-update-meta"
-		credName  = "orepo-update-meta-cred"
-		ovName    = "ov-update-meta"
-		target    = "target-resource"
-	)
-
-	scheme := newScheme(t)
-
-	cred := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: credName, Namespace: ns},
-		Data:       map[string][]byte{"password": []byte("dummy")},
-	}
-	orepo := &octovaultv1alpha1.OctoRepository{
-		ObjectMeta: metav1.ObjectMeta{Name: orepoName},
-		Spec: octovaultv1alpha1.OctoRepositorySpec{
-			Organization: "github.com/test-org",
-			CredentialsRef: octovaultv1alpha1.NamespacedObjectRef{
-				Name: credName, Namespace: ns,
-			},
-		},
-	}
-	ov := &octovaultv1alpha1.OctoVault{
-		ObjectMeta: metav1.ObjectMeta{Name: ovName, Namespace: ns, UID: types.UID("ov-update-meta-uid")},
-		Spec: octovaultv1alpha1.OctoVaultSpec{
-			OctoRepositoryRef: octovaultv1alpha1.LocalObjectRef{Name: orepoName},
-			Repository:        "test-org/test-repo",
-			Path:              path,
-			TargetName:        target,
-		},
-	}
-
-	cl := newFakeClient(t, scheme, cred, orepo, ov)
-	rec := &OctoVaultReconciler{
-		Client:   cl,
-		Recorder: events.NewFakeRecorder(64),
-		Git:      fetcher,
-	}
-
-	return rec, cl, ov
-}
-
 func TestOctoVault_ConfigMap_Labels_AreUpdated_OnNextReconcile(t *testing.T) {
 	// __analysis/2_METADATA.md > Red Task List > 5. 업데이트 - labels/annotations 갱신
 	// values.yaml의 metadata.labels가 변경된 후 Reconcile 시 기존 ConfigMap의 labels가 갱신됨
@@ -148,7 +97,8 @@ func TestOctoVault_ConfigMap_Labels_AreUpdated_OnNextReconcile(t *testing.T) {
 		files: map[string][]byte{path: updateV1ConfigMapYAML},
 		rev:   UpdateRevBefore,
 	}
-	rec, cl, ov := newUpdateMetaReconciler(t, path, fetcher)
+	fx := newFixture(t, withFetcher(path, fetcher))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 
 	// 1차 Reconcile: v1 labels로 ConfigMap 생성
 	_, err := rec.Reconcile(ctx, reconcile.Request{
@@ -190,7 +140,8 @@ func TestOctoVault_ConfigMap_UserLabels_RemovedWhenNotInValues(t *testing.T) {
 		files: map[string][]byte{path: updateV1ConfigMapYAML},
 		rev:   UpdateRevBefore,
 	}
-	rec, cl, ov := newUpdateMetaReconciler(t, path, fetcher)
+	fx := newFixture(t, withFetcher(path, fetcher))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 
 	// 1차 Reconcile: user labels 있음
 	_, err := rec.Reconcile(ctx, reconcile.Request{
@@ -235,7 +186,8 @@ func TestOctoVault_ConfigMap_UserAnnotations_RemovedWhenNotInValues(t *testing.T
 		files: map[string][]byte{path: updateV1ConfigMapYAML},
 		rev:   UpdateRevBefore,
 	}
-	rec, cl, ov := newUpdateMetaReconciler(t, path, fetcher)
+	fx := newFixture(t, withFetcher(path, fetcher))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 
 	// 1차 Reconcile: user annotations 있음
 	_, err := rec.Reconcile(ctx, reconcile.Request{
@@ -279,7 +231,8 @@ func TestOctoVault_Secret_UserAnnotations_RemovedWhenNotInValues(t *testing.T) {
 		files: map[string][]byte{path: updateV1SecretYAML},
 		rev:   UpdateRevBefore,
 	}
-	rec, cl, ov := newUpdateMetaReconciler(t, path, fetcher)
+	fx := newFixture(t, withFetcher(path, fetcher))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 
 	// 1차 Reconcile: user annotations 있음
 	_, err := rec.Reconcile(ctx, reconcile.Request{
@@ -323,7 +276,8 @@ func TestOctoVault_Secret_UserLabels_RemovedWhenNotInValues(t *testing.T) {
 		files: map[string][]byte{path: updateV1SecretYAML},
 		rev:   UpdateRevBefore,
 	}
-	rec, cl, ov := newUpdateMetaReconciler(t, path, fetcher)
+	fx := newFixture(t, withFetcher(path, fetcher))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 
 	// 1차 Reconcile: user labels 있음
 	_, err := rec.Reconcile(ctx, reconcile.Request{
@@ -361,7 +315,8 @@ func TestOctoVault_ConfigMap_BinaryData_IsRemoved(t *testing.T) {
 	ctx := context.Background()
 	const path = "values/binary.yaml"
 
-	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"})
+	fx := newFixture(t, withValues(path, sampleConfigMapYAML))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
 	req := reconcile.Request{NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}}
 
 	_, err := rec.Reconcile(ctx, req)
