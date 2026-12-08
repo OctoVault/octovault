@@ -4,9 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
-
-	"github.com/octovault/octovault/internal/extsrc/jsonkey"
 )
 
 // Ref values.yaml 의 외부 소스 항목 하나. 공통 검증(type, name, 전용 필드)을 마친 값이다.
@@ -17,7 +16,7 @@ type Ref struct {
 	// Name 외부 소스의 시크릿/파라미터 식별자. 앞뒤 공백을 뗀 값이며 비어 있지 않다.
 	Name string
 
-	// Stage NcpSecretManager 의 스테이지. Spec.StageSupported 인 소스만 받으며, Spec.NormalizeStage 로 검사하고
+	// Stage NcpSecretManager 의 스테이지. FieldStage 를 받는 소스만 받으며, Spec.NormalizeStage 로 검사하고
 	// 정규화한 값이다. middleware 도 이 값을 본다.
 	Stage string
 
@@ -32,7 +31,7 @@ type Value struct {
 	VersionStages []string
 }
 
-// Source 외부 소스 하나에서 값을 가져온다. jsonKey 추출은 하지 않는다(파이프라인이 Spec.Extract 로 한 번 한다).
+// Source 외부 소스 하나에서 값을 가져온다. jsonKey 추출은 하지 않는다(파이프라인이 jsonkey.Extract 로 한 번 한다).
 type Source interface {
 	Fetch(ctx context.Context, ref Ref) (Value, error)
 }
@@ -77,15 +76,13 @@ type Spec struct {
 	// Types 이 소스를 고르는 values.yaml data.type 이름들. 대소문자와 앞뒤 공백은 보지 않는다.
 	Types []string
 
-	// StageSupported stage 필드를 받는지.
-	StageSupported bool
+	// Fields 이 소스가 받는 선택 필드. 여기 없는 필드를 쓴 항목은 조용히 무시하지 않고 잘못된 입력으로 거부한다
+	// (예: Secrets Manager 항목의 withDecryption 은 아무 일도 하지 않는다).
+	Fields []Field
 
-	// NormalizeStage stage 를 검사하고 정규화한다. StageSupported 이면 필요하다. 파이프라인이 조회와
+	// NormalizeStage stage 를 검사하고 정규화한다. FieldStage 를 받으면 필요하다. 파이프라인이 조회와
 	// middleware 보다 먼저 부르고, 에러는 잘못된 입력(InvalidData)으로 알린다.
 	NormalizeStage func(stage string) (string, error)
-
-	// Extract jsonKey 로 값을 꺼낸다. nil 이면 jsonkey.Extract.
-	Extract func(value []byte, jsonKey string) ([]byte, error)
 
 	Reasons Reasons
 
@@ -102,14 +99,18 @@ type Spec struct {
 	JSONKeySubject string
 }
 
-// ExtractJSONKey s.Extract 가 있으면 그것으로, 없으면 jsonkey.Extract 로 꺼낸다.
-func (s Spec) ExtractJSONKey(value []byte, jsonKey string) ([]byte, error) {
-	if s.Extract != nil {
+// Field values.yaml 항목의 선택 필드 가운데 소스마다 받는지가 다른 것. 값은 values.yaml 의 필드 이름이다.
+type Field string
 
-		return s.Extract(value, jsonKey)
-	}
+const (
+	FieldJSONKey        Field = "jsonKey"
+	FieldStage          Field = "stage"
+	FieldWithDecryption Field = "withDecryption"
+)
 
-	return jsonkey.Extract(value, jsonKey)
+// Accepts 이 소스가 f 를 받는지.
+func (s Spec) Accepts(f Field) bool {
+	return slices.Contains(s.Fields, f)
 }
 
 func (s *Spec) validate() error {
@@ -122,8 +123,8 @@ func (s *Spec) validate() error {
 		return fmt.Errorf("extsrc: %s: every reason is required", s.Provider)
 	case s.NotConfiguredMessage == nil || s.MissingNameMessage == nil || s.FetchSubject == "" || s.JSONKeySubject == "":
 		return fmt.Errorf("extsrc: %s: every message is required", s.Provider)
-	case s.StageSupported && s.NormalizeStage == nil:
-		return fmt.Errorf("extsrc: %s: StageSupported needs NormalizeStage", s.Provider)
+	case s.Accepts(FieldStage) && s.NormalizeStage == nil:
+		return fmt.Errorf("extsrc: %s: FieldStage needs NormalizeStage", s.Provider)
 	}
 
 	for _, t := range s.Types {

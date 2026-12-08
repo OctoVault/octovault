@@ -69,8 +69,8 @@ type Validator interface {
 	Validate(valuesYAML []byte, schemaJSON []byte) error
 }
 
-// 외부 소스 provider 는 값을 가져오기만 한다. jsonKey 추출은 파이프라인(resolveExternalItem)이 provider 별
-// 규칙(extsrc.Spec.Extract)으로 한 번 한다.
+// 외부 소스 provider 는 값을 가져오기만 한다. jsonKey 추출은 파이프라인(resolveExternalItem)이 jsonkey.Extract 로
+// 한 번 한다.
 type AwsSecretsProvider interface {
 	GetSecret(ctx context.Context, name string) (value []byte, meta awssm.Meta, err error)
 }

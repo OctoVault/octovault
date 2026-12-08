@@ -273,8 +273,19 @@ spec:
 
 - If `metadata.type` is `Secret`, values become `.data[bytes]` (`Opaque`).
 - Only Secret types `Text` (default), `AwsSecretManager`, `AwsParameterStore`, and `NcpSecretManager` are supported.
-- `stage` is only accepted on `NcpSecretManager` items; on any other type it fails the sync
-  with `InvalidData`. A value of only spaces counts as not set.
+- Each type accepts only its own fields; any other field fails the sync with `InvalidData` instead of being
+  ignored. A value of only spaces counts as not set.
+
+  | type | fields |
+  |---|---|
+  | `Text` (default) | `value` |
+  | `AwsSecretManager` | `name`, `jsonKey` |
+  | `AwsParameterStore` | `name`, `jsonKey`, `withDecryption` |
+  | `NcpSecretManager` | `name`, `jsonKey`, `stage` |
+
+- `jsonKey` is the same for every type: it first looks for a top-level key with exactly that name (so
+  `db.password` works as a key), then follows the dot path (`db.password` → `{"db":{"password":...}}`).
+  Strings are written as they are and other values as JSON. A `null` value fails like a missing key.
 
 > Notes
 >
@@ -297,9 +308,6 @@ spec:
 > -	StringList is returned as-is (comma-separated); OctoVault does not split it automatically.
 >
 > **NcpSecretManager**
->
-> -	`jsonKey` first looks for a top-level key with exactly that name (so `db.password` works as a key), then
->   falls back to the dot-path rule used by the AWS types.
 >
 > -	`status.externalRefs[].versionID` is the time the secret last changed in NCP (`updateDate`, RFC 3339).
 >   NCP has no per-value version ID, so this is what shows a rotation, even one that keeps the same value.
@@ -359,6 +367,12 @@ controller:
 
 Breaking changes to check before upgrading:
 
+- **External items reject fields their type does not use.** `withDecryption` on an `AwsSecretManager` or
+  `NcpSecretManager` item, `value` on an external item, and `name`, `jsonKey`, `stage` or `withDecryption` on a
+  `Text` item were ignored; they now fail the sync with `InvalidData` (see the table under OctoVault).
+- **`jsonKey` follows one rule for every type.** The AWS types now look for a top-level key with the exact name
+  before following the dot path, as `NcpSecretManager` did: `db.password` on `{"db.password":"a","db":{"password":"b"}}`
+  now yields `a`. A `null` value fails with the provider's jsonKey reason instead of writing the text `null`.
 - **An external secret referenced by ARN needs an `arn:` allowlist pattern.** Name patterns were matched against
   the ARN text, so `*` allowed `arn:aws:secretsmanager:<region>:<any account>:secret:<name>`: a secret in another
   account shared through a resource policy. Name patterns now match only names (which AWS resolves in the
@@ -652,7 +666,7 @@ If the old key is deleted before the controller picks up the new one, NCP items 
 | `NcpNotConfigured` | The controller runs without NCP (`NCP_SM_ENABLED` is not `true`). |
 | `NcpSecretFetchFailed` | NCP returned an error, or the name was not found. The message carries the NCP error code and a hint (permission, authentication, a secret scheduled for deletion, a possible global-key secret). |
 | `NcpSecretJSONKeyError` | `jsonKey` was not found in the value. |
-| `InvalidData` | Missing `name`, an unknown `stage`, or an NCP-only field on another type. |
+| `InvalidData` | Missing `name`, an unknown `stage`, or a field the item's type does not accept. |
 | `ExternalSecretNotAllowed` | The `OctoRepository`'s `spec.externalSecrets.ncpSecretManager` does not allow the `name` for the `OctoVault`'s namespace (see [External secret allowlist](#external-secret-allowlist)). |
 
 ---

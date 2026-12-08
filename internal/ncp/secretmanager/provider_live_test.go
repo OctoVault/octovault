@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/octovault/octovault/internal/extsrc/jsonkey"
 	"github.com/octovault/octovault/internal/ncp/credentials"
 )
 
@@ -51,7 +52,7 @@ func TestLive_GetSecret(t *testing.T) {
 
 	if k := os.Getenv("NCP_LIVE_JSON_KEY"); k != "" {
 
-		out, err := ExtractJSONKey(v, k)
+		out, err := jsonkey.Extract(v, k)
 		require.NoError(t, err)
 		t.Logf("jsonKey=%q value length=%d", k, len(out))
 	}

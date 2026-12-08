@@ -68,7 +68,7 @@ func TestRegistry_RejectsDuplicateAndIncompleteSpecs(t *testing.T) {
 	assert.Panics(t, func() { reg.Register(noTypes, notConfigured) })
 
 	stageWithoutNormalizer := testSpec("E", "e")
-	stageWithoutNormalizer.StageSupported = true
+	stageWithoutNormalizer.Fields = []Field{FieldStage}
 	assert.Panics(t, func() { reg.Register(stageWithoutNormalizer, notConfigured) })
 
 	assert.Panics(t, func() { reg.Register(testSpec("F", "f"), nil) })
@@ -142,19 +142,6 @@ func TestRegistry_Middleware(t *testing.T) {
 
 	_, src, _ = reg.Lookup("b")
 	assert.Nil(t, src)
-}
-
-func TestSpec_ExtractJSONKey(t *testing.T) {
-
-	spec := testSpec("A", "a")
-	got, err := spec.ExtractJSONKey([]byte(`{"db":{"password":"p"}}`), "db.password")
-	require.NoError(t, err)
-	assert.Equal(t, "p", string(got), "jsonkey.Extract is the default")
-
-	spec.Extract = func([]byte, string) ([]byte, error) { return []byte("custom"), nil }
-	got, err = spec.ExtractJSONKey(nil, "k")
-	require.NoError(t, err)
-	assert.Equal(t, "custom", string(got))
 }
 
 func TestDeniedError(t *testing.T) {
