@@ -62,11 +62,12 @@ var (
 		Help: "Entries evicted from an AWS lookup cache because it was full (deprecated: use octovault_external_cache_evictions_total).",
 	}, []string{labelProvider})
 
-	// RequestsSuppressedTotal 토큰이 rate limit 이나 401 로 기억돼 있어 보내지 않은 요청 수. reason 은
-	// rate_limited 또는 rejected_token 이다. 요청을 보내지 않으므로 RequestsTotal 에는 없다.
+	// RequestsSuppressedTotal 보내지 않은 요청 수. reason 은 rate_limited, rejected_token(토큰이 rate limit 이나
+	// 401 로 기억돼 있음) 또는 token_busy(같은 토큰의 앞 요청들이 끝나기를 기다리다 상한을 넘음)다. 요청을 보내지
+	// 않으므로 RequestsTotal 에는 없다.
 	RequestsSuppressedTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "octovault_github_requests_suppressed_total",
-		Help: "GitHub requests not sent because the credential is rate limited or was rejected with 401, by endpoint kind and reason.",
+		Help: "GitHub requests not sent because the credential is rate limited, was rejected with 401, or had earlier requests still in progress, by endpoint kind and reason.",
 	}, []string{labelKind, labelReason})
 
 	// CredentialCheckCacheTotal OctoRepository 자격증명 검증 캐시의 hit/miss

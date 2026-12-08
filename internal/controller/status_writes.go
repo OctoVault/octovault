@@ -164,6 +164,20 @@ func rateLimited(msg string, err error, after time.Duration) error {
 	return reconcile.TerminalError(&syncFailure{reason: octovaultv1alpha1.ReasonRateLimited, msg: msg, retryAfter: after, err: err, temporary: true})
 }
 
+// tokenBusy GitHub 요청을 같은 토큰의 차례를 기다리다 보내지 않았다(github.ErrTokenBusy). 상태를 바꾸지 않고
+// ErrorRetryBaseInterval 뒤에 다시 본다.
+//
+// RateLimited 가 아니다. rateLimited 는 GitHub 가 이 토큰을 제한했다는 판정이고 리셋 시각까지 기다리지만, 이것은
+// 이 컨트롤러 안의 차례 기다림이라 GitHub 와 대상에 대해 알게 된 것이 없다. 실패로 기록하면 같은 토큰을 쓰는 객체가
+// 몰릴 때마다 Ready 가 True 와 Unknown 을 오가고 Warning 이벤트가 쌓인다. 대상은 마지막으로 동기화한 그대로이므로
+// 지금 status 가 여전히 맞다. 백오프로 늘리지도 않는다. 줄은 몇 초 안에 줄어들고, 기다리는 동안 GitHub 를 부르지
+// 않으므로 빨리 다시 봐도 한도를 쓰지 않는다. 계속 밀리는지는 octovault_github_requests_suppressed_total
+// {reason="token_busy"} 로 본다.
+func tokenBusy(err error) error {
+
+	return silentRetry{err: err, after: ErrorRetryBaseInterval}
+}
+
 // externalFailure 외부 API(GitHub, AWS, NCP) 조회의 실패. apierr 가 일시적이라고 분류한 것(네트워크, 타임아웃,
 // 408, 429, 5xx, throttling)만 일시적 실패다. 그 밖의 것(없는 시크릿, 권한, 잘못된 응답)은 고쳐야 풀린다.
 func externalFailure(reason, msg string, err error) *syncFailure {
@@ -171,8 +185,14 @@ func externalFailure(reason, msg string, err error) *syncFailure {
 	return &syncFailure{reason: reason, msg: msg, err: err, temporary: apierr.IsTemporary(err)}
 }
 
-// silentRetry 상태를 바꾸지 않고 다시 시도할 에러(tolerateTargetConflict). settle 이 기록하지 않는다.
-type silentRetry struct{ err error }
+// silentRetry 상태를 바꾸지 않고 다시 시도할 에러(tolerateTargetConflict, tokenBusy). settle 이 기록하지 않는다.
+//
+// after 가 0 이면 에러로 돌려 rate limiter 간격으로 다시 시도한다. 0 보다 크면 에러로 돌려주지 않고 그 시간 뒤에
+// 다시 본다(백오프로 늘리지 않고 에러 로그도 남기지 않는다).
+type silentRetry struct {
+	err   error
+	after time.Duration
+}
 
 func (s silentRetry) Error() string { return s.err.Error() }
 func (s silentRetry) Unwrap() error { return s.err }
@@ -243,6 +263,14 @@ func settle(ctx context.Context, res ctrl.Result, err error, poll time.Duration,
 		record(f)
 	default:
 		record(unclassifiedFailure(err))
+	}
+
+	if silent.after > 0 {
+
+		retryAfter := jittered(silent.after)
+		logf.FromContext(ctx).V(1).Info("not synced yet; retrying shortly", "cause", silent.Error(), "retryAfter", retryAfter)
+
+		return ctrl.Result{RequeueAfter: retryAfter}, nil
 	}
 
 	if !errors.Is(err, reconcile.TerminalError(nil)) {

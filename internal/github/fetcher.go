@@ -38,7 +38,7 @@ var errUnexpectedNotModified = errors.New("GitHub answered 304 Not Modified to a
 // 실패다. 일시적 실패는 같은 요청이 그대로 성공할 수 있고 원인이 알려진 일시적 원인(전송 오류, 타임아웃, 5xx,
 // 429)일 때만이다. 응답 내용이 틀린 것은 그렇지 않다. 일시적으로 보면 원인이 계속되는 동안 Ready=Unknown 으로
 // 남는다. 영구 실패도
-// 다음 poll 에 다시 받고, 이 바디는 캐시하지 않으므로 그때 새로 받는다(doJSON).
+// 다음 poll 에 다시 받고, 이 바디는 캐시하지 않으므로 그때 새로 받는다(request).
 // 요약은 늘 같고, 디코드 에러는 로그로 간다. 내용 때문에 쓸 수 없는 파일(디렉터리, symlink, 경로 불일치, 1MB
 // 초과, 인코딩)은 GitHub 의 정상 응답이라 여기에 들지 않는다.
 func malformedResponse(err error) error {
@@ -51,7 +51,7 @@ const (
 	kindCommits  = "commits"
 )
 
-// fetchTimeout HTTPClient 를 넘기지 않았을 때 요청 하나에 허용하는 시간.
+// fetchTimeout 요청 하나에 허용하는 시간. 같은 토큰의 앞 요청을 기다린 시간은 세지 않는다(apiClient.do).
 const fetchTimeout = 15 * time.Second
 
 // errNotFound 요청한 경로가 저장소에 없다(404).
@@ -59,7 +59,7 @@ var errNotFound = errors.New("404 not found")
 
 type Options struct {
 	BaseURL    *url.URL     // nil 이면 DefaultBaseURL. host 가 있는 절대 URL(GIT_API_URL 은 config.Load 가 검사한다)
-	HTTPClient *http.Client // nil 이면 fetchTimeout 을 건 클라이언트
+	HTTPClient *http.Client // nil 이면 http.Client{}. 어느 쪽이든 요청마다 fetchTimeout 이 걸린다
 
 	Ref       string // default ref (fallback when per-call ref is empty)
 	UserAgent string // 비우면 DefaultUserAgent
@@ -69,10 +69,13 @@ type Options struct {
 	// 파일 내용이 바뀔 때만 변하므로 revision 마커로 충분하며 요청 1개를 아낀다.
 	RevisionFromCommit bool
 
-	// CacheEntries ETag 캐시 크기. 0 이면 DefaultCacheEntries.
+	// CacheEntries ETag 캐시의 최대 항목 수. 0 이면 DefaultCacheEntries.
 	CacheEntries int
 
-	// DisableConditionalRequests true 면 If-None-Match 를 보내지 않는다. 디버깅용.
+	// CacheBytes ETag 캐시가 담는 내용의 최대 바이트 수. 0 이면 DefaultCacheBytes.
+	CacheBytes int64
+
+	// DisableConditionalRequests true 면 If-None-Match 를 보내지 않고 ETag 캐시도 만들지 않는다. 디버깅용.
 	DisableConditionalRequests bool
 
 	// TokenGate 토큰별 rate limit 기억. AccessChecker 와 같은 값을 넘기면 한쪽이 받은 제한을 함께 지킨다.
@@ -86,17 +89,52 @@ type Fetcher struct {
 	api                apiClient
 	ref                string
 	revisionFromCommit bool
-	conditional        bool
-	cache              *lru.Cache[etagEntry]
+
+	// cache 조건부 요청에 쓰는 ETag 캐시. 조건부 요청을 끄면 nil 이다(읽지 않을 캐시는 만들지 않는다).
+	cache *lru.Cache[etagEntry]
 }
 
-// etagEntry 조건부 요청에 필요한 ETag 와, 304 응답 시 되돌려줄 원본 바디.
+// resource 응답에서 쓰는 것. contents 는 푼 파일 내용과 blob SHA, /commits 는 커밋 SHA 만 쓴다.
+type resource struct {
+	content []byte
+	sha     string
+}
+
+// etagEntry 조건부 요청에 필요한 ETag 와, 304 응답에 되돌려줄 해석 결과.
 //
 // GitHub 는 If-None-Match 로 304 를 받은 요청을 primary rate limit 에 카운트하지 않는다.
 // 따라서 내용이 바뀌지 않는 한 폴링 비용이 0 이 된다.
+//
+// 응답 바디가 아니라 바디를 해석한 결과를 둔다. 바디는 base64 를 담은 JSON 이라 1MB 파일이면 약 1.4MB 인데, 쓰는
+// 것은 푼 내용과 SHA 뿐이다. 해석은 바디만으로 정해지므로(같은 ETag 면 같은 결과) 결과를 두면 바디를 둔 것과 같다.
+// err 는 바디가 GitHub 의 정상 응답이지만 쓸 수 없는 내용일 때(디렉터리, symlink, 1MB 초과 등)의 판정이다. 304 에도
+// 같은 판정을 돌려준다.
 type etagEntry struct {
 	etag string
-	body []byte
+	res  *resource
+	err  error
+}
+
+// usable 304 에 되돌려줄 해석 결과가 있는지.
+func (e etagEntry) usable() bool {
+
+	return e.etag != "" && (e.res != nil || e.err != nil)
+}
+
+// etagEntryCost 캐시 바이트 한도에 셈하는 항목의 크기. 키(URL 과 토큰 지문), ETag, 내용, SHA, 판정 문구다.
+func etagEntryCost(key string, e etagEntry) int64 {
+
+	n := len(key) + len(e.etag)
+	if e.res != nil {
+
+		n += len(e.res.content) + len(e.res.sha)
+	}
+	if e.err != nil {
+
+		n += len(e.err.Error())
+	}
+
+	return int64(n)
 }
 
 func NewFetcher(opts Options) *Fetcher {
@@ -108,14 +146,25 @@ func NewFetcher(opts Options) *Fetcher {
 		TokenGate: opts.TokenGate, Timeout: fetchTimeout,
 	}.build()
 
-	return &Fetcher{
+	f := &Fetcher{
 		baseURL:            base,
 		api:                api,
 		ref:                strings.TrimSpace(opts.Ref),
 		revisionFromCommit: opts.RevisionFromCommit,
-		conditional:        !opts.DisableConditionalRequests,
-		cache:              lru.New[etagEntry](opts.CacheEntries),
 	}
+
+	if !opts.DisableConditionalRequests {
+
+		cacheBytes := opts.CacheBytes
+		if cacheBytes <= 0 {
+
+			cacheBytes = DefaultCacheBytes
+		}
+
+		f.cache = lru.New(opts.CacheEntries, lru.WithMaxCost(cacheBytes, etagEntryCost))
+	}
+
+	return f
 }
 
 // 컨트롤러 인터페이스 준수
@@ -163,6 +212,14 @@ func (f *Fetcher) Fetch(ctx context.Context, src ContentRef, token string) ([]by
 			ref:   refParam,
 			token: token,
 		})
+		// 같은 토큰의 차례를 기다리다 보내지 않은 조회는 실패한 조회가 아니다. RevisionLookupError 로 돌려주면 내용이
+		// 바뀐 동기화가 RevisionUnresolved 로 기록된다. Fetch 전체를 ErrTokenBusy 로 돌려 곧 다시 시도하게 한다. 그때
+		// 내용은 ETag 로 304 를 받으므로 한도를 쓰지 않는다.
+		if errors.Is(cErr, ErrTokenBusy) {
+
+			return nil, "", fmt.Errorf("fetch commit revision: %w", cErr)
+		}
+
 		if cErr != nil {
 
 			return values, "", &RevisionLookupError{Err: cErr}
@@ -215,15 +272,22 @@ type contentRequest struct {
 
 func (f *Fetcher) fetchContentBase64(ctx context.Context, cr contentRequest) ([]byte, string, error) {
 
-	var cb contentsBody
-	if err := f.doJSON(ctx, cr, &cb); err != nil {
+	res, err := fetchResource(ctx, f, cr, func(cb contentsBody) (resource, error) {
+		return fileContent(cr, cb)
+	})
+	if err != nil {
 
 		return nil, "", err
 	}
 
+	return res.content, res.sha, nil
+}
+
+// fileContent contents 응답에서 파일 내용과 blob SHA 를 꺼낸다. 응답만으로 정해지므로 결과를 ETag 와 함께 캐시한다.
+func fileContent(cr contentRequest, cb contentsBody) (resource, error) {
 	if cb.dir {
 
-		return nil, "", errors.New("path is a directory, not a file")
+		return resource{}, errors.New("path is a directory, not a file")
 	}
 	c := cb.file
 
@@ -231,26 +295,26 @@ func (f *Fetcher) fetchContentBase64(ctx context.Context, cr contentRequest) ([]
 	// 아래 1MB 판정보다 먼저 걸러야 원인과 다른 메시지가 나가지 않는다.
 	if c.Type != "" && c.Type != "file" {
 
-		return nil, "", fmt.Errorf("path is a %s, not a file", c.Type)
+		return resource{}, fmt.Errorf("path is a %s, not a file", c.Type)
 	}
 
 	// 받은 파일이 요청한 파일인지 확인한다. 서버나 프록시가 요청 경로를 정규화하거나 다시 쓰면 다른 파일,
 	// 다른 저장소의 내용이 올 수 있다. 입력 검증(ParseFilePath)이 놓친 변형이 있어도 여기서 막힌다.
 	if c.Path != cr.path {
 
-		return nil, "", fmt.Errorf("GitHub returned path %q for requested path %q", c.Path, cr.path)
+		return resource{}, fmt.Errorf("GitHub returned path %q for requested path %q", c.Path, cr.path)
 	}
 
 	// 1MB 를 넘는 파일은 contents API 가 내용 없이 encoding "none" 으로 돌려준다.
 	// ConfigMap/Secret 자체가 1MiB 를 넘을 수 없으므로 다른 API 로 받아올 이유가 없다.
 	if strings.EqualFold(strings.TrimSpace(c.Encoding), "none") || (c.Content == "" && c.Size > 0) {
 
-		return nil, "", fmt.Errorf("file is %d bytes: GitHub's contents API does not return files over 1MB inline, and a ConfigMap or Secret cannot exceed 1MiB", c.Size)
+		return resource{}, fmt.Errorf("file is %d bytes: GitHub's contents API does not return files over 1MB inline, and a ConfigMap or Secret cannot exceed 1MiB", c.Size)
 	}
 
 	if strings.ToLower(strings.TrimSpace(c.Encoding)) != "base64" {
 
-		return nil, "", fmt.Errorf("unsupported encoding %q", c.Encoding)
+		return resource{}, fmt.Errorf("unsupported encoding %q", c.Encoding)
 	}
 
 	raw := strings.ReplaceAll(c.Content, "\n", "")
@@ -258,10 +322,10 @@ func (f *Fetcher) fetchContentBase64(ctx context.Context, cr contentRequest) ([]
 	out, err := base64.StdEncoding.DecodeString(raw)
 	if err != nil {
 
-		return nil, "", fmt.Errorf("base64 decode: %w", err)
+		return resource{}, fmt.Errorf("base64 decode: %w", err)
 	}
 
-	return out, c.SHA, nil
+	return resource{content: out, sha: c.SHA}, nil
 }
 
 type commitRequest struct {
@@ -287,52 +351,58 @@ func (f *Fetcher) fetchLatestCommitSHA(ctx context.Context, cr commitRequest) (s
 
 	u += "?" + v.Encode()
 
-	var commits []commitResp
-	if err := f.doJSON(ctx, contentRequest{url: u, token: cr.token, kind: kindCommits}, &commits); err != nil {
+	res, err := fetchResource(ctx, f, contentRequest{url: u, token: cr.token, kind: kindCommits}, func(commits []commitResp) (resource, error) {
+		if len(commits) == 0 || commits[0].SHA == "" {
+
+			return resource{}, fmt.Errorf("no commit found for path %q", cr.path)
+		}
+
+		return resource{sha: commits[0].SHA}, nil
+	})
+	if err != nil {
 
 		return "", err
 	}
 
-	if len(commits) == 0 || commits[0].SHA == "" {
-
-		return "", fmt.Errorf("no commit found for path %q", cr.path)
-	}
-
-	return commits[0].SHA, nil
+	return res.sha, nil
 }
 
-// doJSON 조건부 요청을 담당하는 단일 진입점. 헤더, rate limit, 메트릭은 transport 체인이 맡는다.
-// 바디를 out 에 푼다. 200 이면 바디를 ETag 와 함께 캐시하고, 304 면 캐시된 바디를 푼다.
+// fetchResource 조건부 요청을 담당하는 단일 진입점. 헤더, rate limit, 메트릭은 transport 체인이 맡는다.
+// 200 이면 바디를 B 로 풀고 interpret 로 해석해, 그 결과를 ETag 와 함께 캐시한다. 304 면 캐시한 결과를 돌려준다.
 //
-// If-None-Match 는 304 에 되돌려줄 바디가 있을 때만 보낸다. 그런데도 조건 없이 보낸 요청에 304 가 오면(스스로
+// If-None-Match 는 304 에 되돌려줄 결과가 있을 때만 보낸다. 그런데도 조건 없이 보낸 요청에 304 가 오면(스스로
 // 조건부 요청을 붙이는 중간 캐시 등) 같은 호출 안에서 한 번만 다시 조건 없이 요청한다. 다음 poll 까지 미루면
 // 그동안 쓸 내용이 없다. 다시 304 면 그 에러를 돌려준다.
-func (f *Fetcher) doJSON(ctx context.Context, cr contentRequest, out any) error {
+//
+// 돌려주는 내용은 캐시한 것의 사본이다. 호출자가 고쳐도 다음 304 에 돌려줄 내용은 바뀌지 않는다.
+func fetchResource[B any](ctx context.Context, f *Fetcher, cr contentRequest, interpret func(B) (resource, error)) (resource, error) {
 
 	key := fingerprintOf(cr.token).scopedKey(cr.url)
 
 	var cond *etagEntry
-	if cached, ok := f.cache.Get(key); ok && f.conditional && len(cached.body) > 0 {
+	if cached, ok := f.cache.Get(key); ok && cached.usable() {
 
 		cond = &cached
 	}
 
-	err := f.request(ctx, cr, key, cond, out)
+	res, err := request(ctx, f, cr, key, cond, interpret)
 	if errors.Is(err, errUnexpectedNotModified) {
 
-		err = f.request(ctx, cr, key, nil, out)
+		res, err = request(ctx, f, cr, key, nil, interpret)
 	}
 
-	return err
+	res.content = bytes.Clone(res.content)
+
+	return res, err
 }
 
-// request 요청 하나. cond 가 있으면 그 ETag 로 조건부로 보내고, 304 에는 그 바디를 푼다.
-func (f *Fetcher) request(ctx context.Context, cr contentRequest, key string, cond *etagEntry, out any) error {
+// request 요청 하나. cond 가 있으면 그 ETag 로 조건부로 보내고, 304 에는 그 결과를 돌려준다.
+func request[B any](ctx context.Context, f *Fetcher, cr contentRequest, key string, cond *etagEntry, interpret func(B) (resource, error)) (resource, error) {
 
 	req, err := newRequest(ctx, cr.url, cr.kind, cr.token)
 	if err != nil {
 
-		return err
+		return resource{}, err
 	}
 	if cond != nil {
 
@@ -342,7 +412,7 @@ func (f *Fetcher) request(ctx context.Context, cr contentRequest, key string, co
 	resp, err := f.api.do(req)
 	if err != nil {
 
-		return err
+		return resource{}, err
 	}
 	defer drainAndClose(resp)
 
@@ -351,57 +421,65 @@ func (f *Fetcher) request(ctx context.Context, cr contentRequest, key string, co
 		body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 		if err != nil {
 
-			return apierr.Transport(err)
+			return resource{}, apierr.Transport(err)
 		}
 		if len(body) > maxResponseBytes {
 
-			return errResponseTooLarge
+			return resource{}, errResponseTooLarge
 		}
 
 		// 풀리지 않는 바디는 캐시하지 않는다. 캐시하면 다음 poll 부터 304 로 같은 바디를 되돌려 받는다.
-		if err := json.Unmarshal(body, out); err != nil {
+		var decoded B
+		if err := json.Unmarshal(body, &decoded); err != nil {
 
-			return malformedResponse(err)
+			return resource{}, malformedResponse(err)
 		}
 
+		res, err := interpret(decoded)
 		if etag := strings.TrimSpace(resp.Header.Get("ETag")); etag != "" {
 
-			f.cache.Put(key, etagEntry{etag: etag, body: body})
+			entry := etagEntry{etag: etag, err: err}
+			if err == nil {
+
+				entry.res = &res
+			}
+
+			f.cache.Put(key, entry)
 		}
 
-		return nil
+		return res, err
 
 	case http.StatusNotModified:
 		if cond == nil {
 
-			return errUnexpectedNotModified
+			return resource{}, errUnexpectedNotModified
 		}
 
 		ovmetrics.ConditionalHitsTotal.WithLabelValues(cr.kind).Inc()
 
-		// 캐시한 바디는 풀린 것만 넣었다.
-		if err := json.Unmarshal(cond.body, out); err != nil {
+		// 캐시한 결과는 풀린 바디에서 얻은 것만 넣었다.
+		if cond.err != nil {
 
-			return malformedResponse(err)
+			return resource{}, cond.err
 		}
 
-		return nil
+		return *cond.res, nil
 	}
 
 	// 1MB 초과는 파일 내용을 받는 요청에서만 생긴다. 공통 분류기에 두면 접근 프로브나 /commits 의 403 까지
 	// 파일 크기 문제로 보고한다.
 	if resp.StatusCode == http.StatusForbidden && cr.kind == kindContents && isTooLarge(resp) {
 
-		return errTooLarge
+		return resource{}, errTooLarge
 	}
 
 	err = responseError(resp)
 	if errors.Is(err, errNotFound) {
 
-		return fmt.Errorf("%w: %s", err, cr.url)
+		return resource{}, fmt.Errorf("%w: %s", err, cr.url)
 	}
 
-	return err
+	return resource{}, err
 }
 
 func (f *Fetcher) apiURL(p string) string {

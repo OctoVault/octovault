@@ -34,12 +34,13 @@ const (
 	// 지연이 이 값이므로 negative TTL 보다 짧게 잡는다.
 	DefaultAccessTransientTTL = time.Minute
 
+	// probeTimeout 프로브 요청 하나에 허용하는 시간. 같은 토큰의 앞 요청을 기다린 시간은 세지 않는다(apiClient.do).
 	probeTimeout = 10 * time.Second
 )
 
 type AccessOptions struct {
 	BaseURL      *url.URL     // nil 이면 DefaultBaseURL. host 가 있는 절대 URL(GIT_API_URL 은 config.Load 가 검사한다)
-	HTTPClient   *http.Client // nil 이면 probeTimeout 을 건 클라이언트
+	HTTPClient   *http.Client // nil 이면 http.Client{}. 어느 쪽이든 요청마다 probeTimeout 이 걸린다
 	UserAgent    string       // 비우면 DefaultUserAgent
 	TTL          time.Duration
 	NegativeTTL  time.Duration
@@ -220,7 +221,7 @@ func countLookup(hit bool) {
 //
 // 캐시가 빈 키를 여러 호출자가 동시에 검증하면 프로브는 한 번만 나간다. 프로브는 어느 한 호출자의
 // ctx 에 묶이지 않는다. 처음 요청한 reconcile 이 취소돼도 기다리던 다른 호출자까지 실패하지 않도록
-// 취소를 끊은 ctx 로 보내고(프로브마다 probeTimeout 이 걸린다), 각 호출자는 자기 ctx 가 끝나면
+// 취소를 끊은 ctx 로 보내고(요청마다 probeTimeout 이 걸린다), 각 호출자는 자기 ctx 가 끝나면
 // 결과를 기다리지 않고 돌아간다.
 func (a *AccessChecker) CheckAccess(ctx context.Context, org, token string) (AccessResult, error) {
 
@@ -368,7 +369,9 @@ func (a *AccessChecker) probe(ctx context.Context, target probeTarget) (probeOut
 
 // cacheTTLFor 성공은 TTL, 확정적인 거절은 negative TTL, 일시적 실패는 transient TTL 동안 캐시한다. rate limit 은
 // 캐시하지 않는다. 리셋 시각은 TokenGate 가 토큰 단위로 한 곳에서 기억하고, 남은 시간으로 RetryAfter 를
-// 다시 계산해 준다. 그 밖의 실패(요청을 만들지 못함)도 캐시하지 않는다.
+// 다시 계산해 준다. 같은 토큰의 차례를 기다리다 보내지 않은 검증(ErrTokenBusy)도 캐시하지 않는다. GitHub 에 대해
+// 알게 된 것이 없고, 캐시하면 같은 조직과 토큰을 쓰는 OctoRepository 모두가 줄이 길었다는 이유만으로 같은 실패를
+// 읽는다. 그 밖의 실패(요청을 만들지 못함)도 캐시하지 않는다.
 func (a *AccessChecker) cacheTTLFor(err error) time.Duration {
 	if err == nil {
 
@@ -399,10 +402,7 @@ type probeSpec struct {
 // probeList 성공하면 토큰이 public 저장소로 제한되는지 함께 반환한다.
 func (a *AccessChecker) probeList(ctx context.Context, spec probeSpec) (bool, error) {
 
-	cctx, cancel := context.WithTimeout(ctx, probeTimeout)
-	defer cancel()
-
-	req, err := newRequest(cctx, spec.url, spec.kind, spec.token)
+	req, err := newRequest(ctx, spec.url, spec.kind, spec.token)
 	if err != nil {
 
 		return false, err

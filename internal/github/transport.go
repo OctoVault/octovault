@@ -17,10 +17,10 @@ import (
 
 // Fetcher 와 AccessChecker 는 같은 apiClient 로 GitHub 를 부른다.
 //
-//	apiClient.do(TokenGate: 보내기 전 확인, 최종 응답 판단) → http.Client(같은 origin 리다이렉트만) →
-//	authTransport(헤더) → 호출자가 준 Transport
+//	apiClient.do(TokenGate: 보내기 전 확인과 토큰별 동시 요청 자리, 최종 응답 판단) →
+//	http.Client(같은 origin 리다이렉트만) → authTransport(헤더) → 호출자가 준 Transport
 //
-// 헤더 설정, 토큰별 rate limit 차단/기억, 사용량 메트릭, 403/429 의 rate limit 판별이 여기 한 곳에만 있다.
+// 헤더 설정, 토큰별 rate limit 차단/기억, 토큰별 동시 요청 수 제한, 사용량 메트릭, 403/429 의 rate limit 판별이 여기 한 곳에만 있다.
 // 클라이언트는 newRequest 로 요청을 만들고 apiClient.do 로 보낸 뒤, 성공이 아닌 응답은 responseError 로 분류한다.
 
 // requestMeta 요청 하나의 자격증명과 메트릭 라벨. 요청 컨텍스트로 transport 체인에 전달한다.
@@ -69,7 +69,7 @@ type apiClientOptions struct {
 	UserAgent  string
 	TokenGate  *TokenGate
 
-	// Timeout HTTPClient 가 nil 일 때 만드는 클라이언트의 요청 타임아웃.
+	// Timeout 요청 하나에 허용하는 시간(apiClient.do). HTTPClient 를 넘겨도 걸린다.
 	Timeout time.Duration
 }
 
@@ -85,7 +85,7 @@ func (o apiClientOptions) build() (baseURL string, api apiClient) {
 	hc := o.HTTPClient
 	if hc == nil {
 
-		hc = &http.Client{Timeout: o.Timeout}
+		hc = &http.Client{}
 	}
 
 	ua := o.UserAgent
@@ -100,7 +100,7 @@ func (o apiClientOptions) build() (baseURL string, api apiClient) {
 		gate = NewTokenGate(nil)
 	}
 
-	return strings.TrimRight(base.String(), "/"), newAPIClient(hc, base, ua, gate)
+	return strings.TrimRight(base.String(), "/"), newAPIClient(hc, base, ua, gate, o.Timeout)
 }
 
 // newAPIClient hc 를 복사해 Transport 를 authTransport 로 감싼다. 호출자의 클라이언트는 바꾸지 않는다.
@@ -111,7 +111,7 @@ func (o apiClientOptions) build() (baseURL string, api apiClient) {
 // 거절로 분류한다.
 //
 // base 는 host 가 있는 절대 URL 이다. 설정에서 오는 값은 config.Load 가 시작할 때 검사한다(GIT_API_URL).
-func newAPIClient(hc *http.Client, base *url.URL, userAgent string, gate *TokenGate) apiClient {
+func newAPIClient(hc *http.Client, base *url.URL, userAgent string, gate *TokenGate, timeout time.Duration) apiClient {
 
 	next := hc.Transport
 	if next == nil {
@@ -123,7 +123,7 @@ func newAPIClient(hc *http.Client, base *url.URL, userAgent string, gate *TokenG
 	c := redirect.SameOrigin(hc, origin)
 	c.Transport = &authTransport{origin: origin, userAgent: userAgent, next: next}
 
-	return apiClient{hc: c, gate: gate}
+	return apiClient{hc: c, gate: gate, timeout: timeout}
 }
 
 // maxDrainBytes drainAndClose 가 커넥션을 다시 쓰려고 읽어 버리는 바디의 최대 크기. 성공 응답(조직 저장소 목록
@@ -131,8 +131,9 @@ func newAPIClient(hc *http.Client, base *url.URL, userAgent string, gate *TokenG
 // 이보다 남았으면 그냥 닫고 커넥션을 버린다. 오류 바디를 들여다보는 한도(maxErrorBodyBytes)와는 목적이 다르다.
 const maxDrainBytes = 64 << 10
 
-// drainAndClose 커넥션 재사용을 위해 남은 바디를 버리고 닫는다. HTTP/1.1 은 바디를 끝까지 읽어야 커넥션을 풀에
-// 돌려준다. Go 1.27 의 Transport 는 닫을 때 스스로 읽지만 go.mod 가 허용하는 Go 1.26 은 그러지 않는다.
+// drainAndClose 커넥션 재사용을 위해 남은 바디를 버리고 닫는다. apiClient.do 가 돌려준 응답이면 닫을 때 그 토큰의
+// 요청 자리도 돌려준다. HTTP/1.1 은 바디를 끝까지 읽어야 커넥션을 풀에 돌려준다. Go 1.27 의 Transport 는 닫을 때
+// 스스로 읽지만 go.mod 가 허용하는 Go 1.26 은 그러지 않는다.
 func drainAndClose(resp *http.Response) {
 
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxDrainBytes))
@@ -172,7 +173,7 @@ func (t *authTransport) sendsTokenTo(req *http.Request) bool {
 }
 
 // errTooLarge 기본 미디어 타입으로 1MB 를 넘는 파일을 요청하면 GitHub 는 403 과 code "too_large" 를 돌려준다.
-// 권한 문제로 보고하면 원인을 찾기 어렵다. 파일 내용을 받는 요청에서만 확인한다(Fetcher.doJSON).
+// 권한 문제로 보고하면 원인을 찾기 어렵다. 파일 내용을 받는 요청에서만 확인한다(request).
 var errTooLarge = errors.New("file is larger than 1MB: GitHub's contents API does not return it inline, and a ConfigMap or Secret cannot exceed 1MiB")
 
 // isTooLarge 403 바디가 too_large 인지. 읽은 바디는 되돌려 놓는다.

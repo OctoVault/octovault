@@ -180,6 +180,12 @@ func (r *OctoRepositoryReconciler) checkAccess(ctx context.Context, o *octovault
 		return access, nil
 	}
 
+	// 같은 토큰의 차례를 기다리다 프로브를 보내지 않았다. 상태를 바꾸지 않고 곧 다시 본다.
+	if errors.Is(err, ghclient.ErrTokenBusy) {
+
+		return access, tokenBusy(err)
+	}
+
 	// rate limit 은 권한 문제가 아니다. 같은 이유로 계속 찔러봐야 한도만 더 소모하므로
 	// GitHub 이 알려준 리셋 시각까지 기다린다.
 	if retryAfter, limited := ghclient.RetryAfterFor(err); limited {

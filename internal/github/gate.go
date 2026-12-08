@@ -2,19 +2,22 @@ package github
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"io"
 	"net/http"
 	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/octovault/octovault/internal/apierr"
 	ovmetrics "github.com/octovault/octovault/internal/metrics"
 )
 
 // apiClient GitHub API 를 부르는 클라이언트. 토큰별 판단(TokenGate)은 논리적인 요청 하나에 대해 한 번, 보내기
-// 전(admit)과 최종 응답(observe)에서만 한다.
+// 전(enter)과 최종 응답(observe)에서만 한다.
 //
 // 이 판단을 RoundTripper 에 두지 않는다. RoundTripper 는 리다이렉트 hop 마다 다시 불리고, 응답을 받았으면
 // err == nil 을 돌려줘야 한다(net/http 의 계약). hop 마다 판단하면 같은 요청의 응답을 여러 번 세고, 403 을
@@ -22,26 +25,56 @@ import (
 type apiClient struct {
 	hc   *http.Client
 	gate *TokenGate
+
+	// timeout 요청 하나에 허용하는 시간. 자리를 잡은 뒤부터 바디를 닫을 때까지다(do).
+	timeout time.Duration
 }
 
 // do 요청을 보낸다.
 //   - 이 토큰이 rate limit 이나 401 로 기억돼 있으면 보내지 않고 RateLimitError / AccessDeniedError 를 돌려준다.
+//   - 같은 토큰의 요청이 나가 있으면 그것이 끝날 때까지 기다린다(TokenGate.enter). maxSlotWait 안에 차례가 오지
+//     않으면 보내지 않고 ErrTokenBusy 를, 기다리다 ctx 가 끝나면 보내지 않고 일시적 실패(apierr.Transport)를 돌려준다.
 //   - 응답을 받지 못한 실패는 일시적 실패(apierr.Transport)다. *url.Error 는 URL 과 접속한 주소를 담아 시도마다
 //     문구가 다르므로 요약만 status 로 간다.
 //   - 403/429 가 rate limit 이면 응답을 닫고 RateLimitError 를 돌려준다. 그 밖의 응답은 그대로 돌려준다(rate limit
 //     이 아닌 403 은 바디를 되돌려 둔다).
 //
 // 요청 수 메트릭은 최종 응답의 상태 코드로 요청마다 한 번 센다. 보내지 않고 거절한 요청은 따로 센다.
+//
+// 돌려준 응답의 바디는 호출자가 반드시 닫아야 한다(drainAndClose). 이 토큰의 자리는 바디를 닫을 때 돌려준다.
 func (c apiClient) do(req *http.Request) (*http.Response, error) {
 
 	meta, _ := metaOf(req)
 
-	if err := c.gate.admit(&meta); err != nil {
+	// 자리는 응답 바디를 닫을 때 돌려준다(releasingBody). 바디는 많게는 maxResponseBytes 까지 받는데, 그동안
+	// 연결과 GitHub 쪽 처리는 아직 이 요청의 것이다. 응답 헤더를 받았을 때 돌려주면 다른 워커가 같은 토큰으로 보낸
+	// 요청이 이 바디를 받는 동안 함께 나간다. 바디를 넘기지 못하고 끝나는 길(에러, rate limit, panic)에서는 defer 가
+	// 돌려준다.
+	release, err := c.gate.enter(req.Context(), &meta)
+	if err != nil {
 
 		return nil, err
 	}
 
-	resp, err := c.hc.Do(req)
+	// 요청의 시간 제한은 자리를 잡은 지금부터 잰다. 자리를 기다린 시간은 GitHub 가 늦은 것이 아니다. 기다린 시간까지
+	// 세면 앞 요청이 오래 걸린 것만으로 보내 보지도 않은 요청이 timeout(일시적 실패)이 된다. 리다이렉트와 바디를 읽는
+	// 시간까지 포함하는 것은 http.Client.Timeout 과 같다. 호출자의 http.Client 에 제한이 없어도 걸리므로, 응답하지 않는
+	// 요청이 이 토큰의 자리를 끝없이 잡지 않는다.
+	ctx, cancel := context.WithTimeout(req.Context(), c.timeout)
+	done := func() {
+		cancel()
+		release()
+	}
+
+	handedOff := false
+	defer func() {
+		if !handedOff {
+
+			done()
+		}
+	}()
+
+	resp, err := c.hc.Do(req.WithContext(ctx))
 	if err != nil {
 
 		return nil, apierr.Transport(err)
@@ -61,7 +94,25 @@ func (c apiClient) do(req *http.Request) (*http.Response, error) {
 		return nil, rle
 	}
 
+	resp.Body = &releasingBody{ReadCloser: resp.Body, release: done}
+	handedOff = true
+
 	return resp, nil
+}
+
+// releasingBody 닫힐 때 이 요청의 시간 제한을 끝내고 자리를 돌려주는 응답 바디. 자리는 여러 번 돌려줘도 한 번만
+// 돌려주므로(enter) 바디를 두 번 닫아도 된다.
+type releasingBody struct {
+	io.ReadCloser
+	release func()
+}
+
+func (b *releasingBody) Close() error {
+
+	err := b.ReadCloser.Close()
+	b.release()
+
+	return err
 }
 
 // peekBody 바디의 앞 n 바이트를 읽고, 바디는 처음부터 다시 읽을 수 있게 되돌려 둔다.
@@ -89,11 +140,57 @@ func peekBody(resp *http.Response, n int64) []byte {
 //
 // 토큰 하나의 상태는 한 레코드에 두고 한 lock 안에서 읽고 바꾼다. 판단("이 응답이 새 대기 구간을 여는가")이
 // 여러 잠금 구간에 나뉘면 동시에 받은 응답들이 서로의 결과를 모른 채 각자 판단한다.
+//
+// 한 토큰으로 동시에 보내는 요청은 maxInFlightPerToken 개다(enter). 나머지는 들어온 순서대로 기다린다.
 type TokenGate struct {
 	now func() time.Time
 
 	mu     sync.Mutex
 	tokens map[tokenFingerprint]*tokenState
+
+	// slotWait 자리를 기다리는 최대 시간(enter). 기본은 maxSlotWait 이다.
+	slotWait time.Duration
+
+	// lanes 토큰별 동시 요청 자리. 보내는 중이거나 기다리는 요청이 있는 토큰만 둔다. tokens 는 응답을 받은 토큰을
+	// idleTokenTTL 동안 기억하고 그 뒤 지우므로, 아직 쓰는 자리를 거기 두면 함께 지워질 수 있다.
+	lanes map[tokenFingerprint]*lane
+}
+
+// maxInFlightPerToken 토큰 하나로 동시에 보내는 요청 수.
+//
+// GitHub 는 secondary rate limit 을 피하려면 요청을 동시에 보내지 말고 차례로 보내라고 안내한다("you should make
+// requests serially instead of concurrently. To achieve this, you can implement a queue system for requests.",
+// REST API 문서 Best practices for using the REST API, Avoid concurrent requests). 동시 요청 수는 secondary rate
+// limit 의 기준이기도 하다(Rate limits for the REST API, About secondary rate limits). 한도와 인증이 토큰 단위이므로
+// 줄도 토큰마다 하나이고, 다른 토큰의 요청은 기다리지 않는다. 이 패키지의 요청은 모두 작은 GET 이라(contents,
+// /commits, 저장소 목록 per_page=1) 차례로 보내도 poll 주기 안에 충분히 끝난다.
+//
+// 워커(MAX_WORKERS)를 늘리면 여러 토큰의 요청을 함께 보낼 수 있지만, 한 토큰의 요청은 그래도 하나씩 나간다. 그
+// 토큰의 차례를 기다리는 동안 워커는 그 자리에서 기다리되 maxSlotWait 까지만 기다린다.
+const maxInFlightPerToken = 1
+
+// maxSlotWait 요청이 같은 토큰의 자리를 기다리는 최대 시간(enter). 넘으면 보내지 않고 ErrTokenBusy 를 돌려준다.
+//
+// 기다리는 동안 controller-runtime 워커는 그 자리에 묶인다. 상한이 없으면 한 토큰에 요청이 밀릴 때 워커가 모두 그
+// 토큰의 줄에 서고, 다른 토큰의 reconcile 은 그 토큰과 상관없이 빈 워커를 기다린다. 이 상한이 워커가 다른 토큰의
+// 일로 돌아가기까지 걸리는 시간이다.
+//
+// 이 패키지의 요청은 작은 GET 이라 보통 1초 안팎에 끝난다. 2초면 보통의 경합(같은 토큰의 fetch 와 프로브, 워커 몇 개)은
+// 기다려서 보내고, 그보다 긴 줄이나 오래 걸리는 앞 요청(요청 하나의 제한은 fetchTimeout 15초, probeTimeout 10초)
+// 뒤에서는 워커를 오래 잡지 않는다. 돌아간 요청은 컨트롤러가 몇 초 뒤에 다시 시도한다.
+const maxSlotWait = 2 * time.Second
+
+// ErrTokenBusy 같은 토큰의 앞 요청들이 maxSlotWait 안에 끝나지 않아 요청을 보내지 않았다.
+//
+// 이 컨트롤러 안의 차례 기다림이지 GitHub 가 알려준 것이 아니다. 그래서 일시적 실패(apierr)도 rate limit 도 아니고,
+// 토큰이나 조직에 대한 판정도 아니다. AccessChecker 는 이 결과를 캐시하지 않고(cacheTTLFor), 컨트롤러는 상태를
+// 바꾸지 않고 곧 다시 시도한다.
+var ErrTokenBusy = errors.New("request not sent: earlier requests with the same GitHub token are still in progress")
+
+// lane 토큰 하나의 동시 요청 자리. users 는 자리를 잡았거나 기다리는 요청 수다. 0 이 되면 lanes 에서 지운다.
+type lane struct {
+	slots *semaphore.Weighted
+	users int
 }
 
 // tokenState 토큰 하나에 대해 GitHub 가 알려준 것.
@@ -138,13 +235,93 @@ func NewTokenGate(now func() time.Time) *TokenGate {
 		now = time.Now
 	}
 
-	return &TokenGate{now: now, tokens: map[tokenFingerprint]*tokenState{}}
+	return &TokenGate{now: now, slotWait: maxSlotWait, tokens: map[tokenFingerprint]*tokenState{}, lanes: map[tokenFingerprint]*lane{}}
 }
 
 // unauthorizedError 401 의 분류. 실제 401 응답(responseError)과 기억한 401(admit)이 같은 값을 쓴다.
 func unauthorizedError() *AccessDeniedError {
 
 	return &AccessDeniedError{StatusCode: http.StatusUnauthorized, Message: "401 unauthorized: invalid token or scope"}
+}
+
+// enter 요청을 보낼 자리를 얻는다. 돌려준 release 는 응답 바디를 닫을 때(보내지 못했거나 응답을 넘기지 않으면
+// 그때) 부른다. 여러 번 불러도 한 번만 돌려준다.
+//
+//   - 막힌 토큰(admit 이 거절)의 요청은 자리를 기다리지도 잡지도 않고 바로 그 에러를 돌려준다.
+//   - 자리가 없으면 들어온 순서대로 기다린다. 기다리다 ctx 가 끝나면 자리를 잡지 않고 일시적 실패를 돌려준다.
+//     보내기 시작한 요청이 ctx 로 끝난 것과 같은 분류다(apierr.Transport).
+//   - slotWait 안에 자리를 얻지 못하면 자리를 잡지 않고 ErrTokenBusy 를 돌려준다(maxSlotWait).
+//   - 자리를 얻으면 다시 판단한다. 기다리는 동안 앞 요청이 rate limit 이나 401 을 받았으면 보내지 않는다. 허용한
+//     시각(admittedAt)도 이때로 적는다.
+func (g *TokenGate) enter(ctx context.Context, meta *requestMeta) (release func(), err error) {
+	if err := g.admit(meta); err != nil {
+
+		return nil, err
+	}
+
+	ln := g.joinLane(meta.fp)
+
+	waitCtx, cancel := context.WithTimeout(ctx, g.slotWait)
+	defer cancel()
+
+	if err := ln.slots.Acquire(waitCtx, 1); err != nil {
+
+		g.leaveLane(meta.fp, ln)
+		if ctx.Err() != nil {
+
+			return nil, apierr.Transport(ctx.Err())
+		}
+
+		ovmetrics.RequestsSuppressedTotal.WithLabelValues(meta.kind, "token_busy").Inc()
+		return nil, ErrTokenBusy
+	}
+
+	var once sync.Once
+	release = func() {
+		once.Do(func() {
+			ln.slots.Release(1)
+			g.leaveLane(meta.fp, ln)
+		})
+	}
+
+	if err := g.admit(meta); err != nil {
+
+		release()
+		return nil, err
+	}
+
+	return release, nil
+}
+
+// joinLane fp 의 자리(없으면 만든다)에 이 요청을 더한다.
+func (g *TokenGate) joinLane(fp tokenFingerprint) *lane {
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	ln := g.lanes[fp]
+	if ln == nil {
+
+		ln = &lane{slots: semaphore.NewWeighted(maxInFlightPerToken)}
+		g.lanes[fp] = ln
+	}
+
+	ln.users++
+
+	return ln
+}
+
+// leaveLane 이 요청을 ln 에서 뺀다. 남은 요청이 없으면 자리를 지운다.
+func (g *TokenGate) leaveLane(fp tokenFingerprint, ln *lane) {
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	ln.users--
+	if ln.users == 0 {
+
+		delete(g.lanes, fp)
+	}
 }
 
 // admit 요청을 보내도 되는지. 막혀 있으면 보내지 않고 돌려줄 에러. rate limit 의 RetryAfter 는 남은 시간이다.

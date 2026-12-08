@@ -140,7 +140,7 @@ func TestDo_PassesNonRateLimit403BodyThrough(t *testing.T) {
 		return resp, nil
 	}
 
-	hc := newAPIClient(&http.Client{Transport: stub}, DefaultBaseURL(), "ua", NewTokenGate(nil))
+	hc := newAPIClient(&http.Client{Transport: stub}, DefaultBaseURL(), "ua", NewTokenGate(nil), time.Minute)
 
 	req, err := newRequest(context.Background(), "https://api.github.com/x", "contents", "tok")
 	require.NoError(t, err)
@@ -406,7 +406,7 @@ func TestDo_CountsOneRequestPerCall_NotPerRedirectHop(t *testing.T) {
 		return jsonResp(http.StatusOK, nil), nil
 	}
 
-	hc := newAPIClient(&http.Client{Transport: stub}, DefaultBaseURL(), "ua", NewTokenGate(nil))
+	hc := newAPIClient(&http.Client{Transport: stub}, DefaultBaseURL(), "ua", NewTokenGate(nil), time.Minute)
 	ok, moved := requestsSince(kind, "200"), requestsSince(kind, "301")
 
 	req, err := newRequest(context.Background(), "https://api.github.com/old", kind, "tok")
@@ -437,7 +437,7 @@ func TestDo_CountsRateLimitedResponseOnce_NotGateRefusals(t *testing.T) {
 		return resp, nil
 	}
 
-	hc := newAPIClient(&http.Client{Transport: stub}, DefaultBaseURL(), "ua", NewTokenGate(func() time.Time { return now }))
+	hc := newAPIClient(&http.Client{Transport: stub}, DefaultBaseURL(), "ua", NewTokenGate(func() time.Time { return now }), time.Minute)
 	limited := requestsSince(kind, "403")
 
 	for range 2 {

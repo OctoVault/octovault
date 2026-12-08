@@ -708,7 +708,7 @@ kubectl apply -f config/crd/bases/      # CRDs
 | `REQUIRE_EXTERNAL_SECRET_ALLOWLIST` | Same as the `--require-external-secret-allowlist` flag: an external secret is fetched only if the `OctoRepository`'s `spec.externalSecrets` has an entry for its provider that matches the name and applies to the `OctoVault`'s namespace. Either the flag or this variable turns it on; a value that is not a boolean stops the controller at startup. The Helm chart sets it from `controller.tenancy.requireExternalSecretAllowlist`. | `false` |
 | `REQUIRE_ALLOWED_NAMESPACES` | Same as the `--require-allowed-namespaces` flag: an `OctoRepository` with an empty `allowedNamespaces` may not be used from any namespace. Either the flag or this variable turns it on; neither can turn off what the other turned on. A value that is not a boolean stops the controller at startup. The Helm chart sets it from `controller.tenancy.requireAllowedNamespaces`. | `false` |
 
-| `MAX_WORKERS`            | Concurrent reconciles per controller. A `--max-workers` flag given on the command line takes precedence. | `1` |
+| `MAX_WORKERS`            | Concurrent reconciles per controller. A `--max-workers` flag given on the command line takes precedence. GitHub requests that use the same token are still sent one at a time; a reconcile waits at most 2 seconds for that token's turn, then is retried about 5 seconds later with its status unchanged, so extra workers are not all held behind one token (see [Rate limits](#rate-limits)). | `1` |
 
 All of these are read once at startup. An empty value means "not set". A value that cannot be read (a duration
 without a unit such as `30`, `0s`, a number that is not a positive integer or is over the cap, a boolean such as
@@ -821,6 +821,14 @@ referencing the same `OctoRepository` shares that single budget. Requests that r
 
 At the defaults (`pollInterval: 5m`, `GIT_CRED_TTL: 10m`), a single `OctoVault` costs
 **at most 12 requests/hour**, and effectively far fewer once `values.yaml` stops changing.
+
+Requests that use the same token are sent one at a time, as GitHub recommends to avoid secondary rate limits.
+A request keeps its turn until its response body has been read, and its timeout (15 seconds for a fetch, 10 seconds
+for an access probe) starts only once it has its turn, so time spent waiting is never reported as a GitHub timeout.
+A request that does not get its turn within 2 seconds is not sent: the `OctoVault` or `OctoRepository` keeps its
+status and is retried about 5 seconds later, and `octovault_github_requests_suppressed_total{reason="token_busy"}`
+counts it. The bound keeps a worker from waiting behind one token's queue while reconciles for other tokens wait for a
+free worker; requests with different tokens never share a queue.
 
 **When a limit is hit**
 
@@ -1036,7 +1044,7 @@ spec:
 | `octovault_github_requests_total{kind,code}` | counter | Requests issued, by endpoint kind and status code |
 | `octovault_github_conditional_hits_total{kind}` | counter | `304` responses — these do **not** consume rate limit |
 | `octovault_github_rate_limited_total{kind}` | counter | Requests rejected by a primary or secondary rate limit |
-| `octovault_github_requests_suppressed_total{kind,reason}` | counter | Requests not sent because the token is still rate limited (`rate_limited`) or was rejected with `401` (`rejected_token`) |
+| `octovault_github_requests_suppressed_total{kind,reason}` | counter | Requests not sent because the token is still rate limited (`rate_limited`), was rejected with `401` (`rejected_token`), or had earlier requests still in progress for more than 2 seconds (`token_busy`) |
 | `octovault_github_credential_check_cache_total{result}` | counter | PAT verification cache `hit`/`miss` |
 
 `credential` is a short non-reversible fingerprint of the token, never the token itself. The three gauges are
@@ -1044,7 +1052,9 @@ reported only until the window's reset time (or for an hour when GitHub sent no 
 last value does not stay behind and keep an alert firing.
 
 A healthy deployment shows `conditional_hits_total` growing at roughly the same rate as
-`requests_total`, and `rate_limit_remaining` staying flat. Alert on
+`requests_total`, and `rate_limit_remaining` staying flat. The controller remembers the `ETag` of up to 1024 files and
+32 MiB of their content; past that, the least recently used file is fetched again without `If-None-Match` on its next
+poll. Alert on
 `octovault_github_rate_limit_remaining` dropping toward zero, or on any increase in
 `octovault_github_rate_limited_total`.
 
