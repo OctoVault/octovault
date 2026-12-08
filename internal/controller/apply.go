@@ -34,11 +34,14 @@ type appliedOutput struct {
 	rev          string
 	hash         string
 	extRefs      []octovaultv1alpha1.ExternalRefStatus
+
+	// revLookupErr 커밋 조회가 실패해 rev 를 확정하지 못했다(revisionFor).
+	revLookupErr error
 }
 
 // applyOutput values.yaml 의 값을 풀어 대상에 적용한다. 값을 풀지 못한 것(키 오류, 외부 소스 조회 실패)은
 // poll 주기에 다시 본다. 백오프로 재시도하면 외부 서비스의 throttling 을 유발한다.
-func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1alpha1.OctoVault, doc valuesDoc, kind targetKind, rev, targetNS string) (appliedOutput, error) {
+func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1alpha1.OctoVault, doc valuesDoc, kind targetKind, gitRev gitRevision, targetNS string) (appliedOutput, error) {
 
 	data := make(map[string][]byte, len(doc.Spec.Data))
 	var extRefs []octovaultv1alpha1.ExternalRefStatus
@@ -61,13 +64,14 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 	}
 
 	appliedHash := sha256OfMap(data)
+	rev := r.revisionFor(ov, gitRev, kind.name(), appliedHash)
 	targetUID, err := r.applyTarget(ctx, ov, kind, targetNS, ov.Spec.TargetName, rev, appliedHash, data, doc.Metadata.Labels, doc.Metadata.Annotations)
 	if err != nil {
 
 		return appliedOutput{}, r.applyError(ov, lowerName(kind), err)
 	}
 
-	return appliedOutput{resolvedType: kind.name(), targetUID: targetUID, rev: rev, hash: appliedHash, extRefs: extRefs}, nil
+	return appliedOutput{resolvedType: kind.name(), targetUID: targetUID, rev: rev, hash: appliedHash, extRefs: extRefs, revLookupErr: gitRev.lookupErr}, nil
 }
 
 // applyError 대상 적용 실패를 상태에 남길 실패로 바꾼다. 재시도해도 결과가 같은 실패는 poll 주기에 다시 보고,

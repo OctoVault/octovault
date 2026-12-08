@@ -127,7 +127,9 @@ func TestFetcher_Fetch_PerCallRef_AndSchema_CommitWins(t *testing.T) {
 	}
 }
 
-func TestFetcher_Fetch_FallbackToBlobSHA_WhenCommitMissing(t *testing.T) {
+// 커밋 조회가 실패하면 blob SHA 로 대신하지 않는다. 대신하면 revision 라벨이 commit SHA 와 blob SHA 사이를
+// 오가며 내용이 같아도 대상을 갱신한다. 받은 내용은 RevisionLookupError 와 함께 돌려줘 동기화는 막지 않는다.
+func TestFetcher_Fetch_CommitLookupFailure_ReturnsContentWithoutRevision(t *testing.T) {
 	ctx := context.Background()
 
 	const (
@@ -167,19 +169,43 @@ func TestFetcher_Fetch_FallbackToBlobSHA_WhenCommitMissing(t *testing.T) {
 			// 스키마는 отсутств → 404 허용
 			return jsonResp(http.StatusNotFound, nil), nil
 		case strings.HasSuffix(u.Path, "/repos/"+owner+"/"+repo+"/commits"):
-			// 커밋 조회 실패 → 빈 또는 404 → blobSHA 폴백
-			return jsonResp(http.StatusNotFound, nil), nil
+			return jsonResp(http.StatusBadGateway, nil), nil
 		default:
 			return jsonResp(http.StatusNotFound, nil), nil
 		}
 	}
 
 	values, schema, rev, err := f.Fetch(ctx, "github.com/"+owner, repo, valuesPath, "", token)
-	require.NoError(t, err)
-	require.Equal(t, []byte("foo: bar\n"), values)
-	require.Nil(t, schema)             // 스키마 404 → nil
-	require.Equal(t, blobSHA, rev)     // 폴백
-	require.NotEmpty(t, stub.requests) // 호출은 있었음
+	_, ok := AsRevisionLookupError(err)
+	require.True(t, ok, "got %v", err)
+	require.Equal(t, []byte("foo: bar\n"), values, "받은 내용은 그대로 돌려줘야 한다")
+	require.Nil(t, schema)
+	require.Empty(t, rev, "blob SHA 로 대신하면 안 된다")
+	require.NotEqual(t, blobSHA, rev)
+}
+
+// 커밋 목록이 비어 있어도 blob SHA 로 대신하지 않고, 내용은 돌려준다.
+func TestFetcher_Fetch_NoCommitForPath_ReturnsContentWithoutRevision(t *testing.T) {
+	ctx := context.Background()
+
+	stub := &stubRT{t: t}
+	stub.handler = func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "/commits") {
+
+			return jsonResp(http.StatusOK, []commitResp{}), nil
+		}
+
+		return jsonResp(http.StatusOK, contentResp{Encoding: "base64", Content: b64WithNewline("a: 1"), SHA: "blob"}), nil
+	}
+
+	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}, RevisionFromCommit: true})
+
+	values, _, rev, err := f.Fetch(ctx, "github.com/acme", "repo", "values.yaml", "", "tok")
+	_, ok := AsRevisionLookupError(err)
+	require.True(t, ok, "got %v", err)
+	require.ErrorContains(t, err, "no commit found")
+	require.Equal(t, []byte("a: 1"), values)
+	require.Empty(t, rev)
 }
 
 func TestFetcher_Fetch_404_OnValues(t *testing.T) {
@@ -274,7 +300,7 @@ func TestFetcher_Fetch_PathEscaping(t *testing.T) {
 			// path 쿼리 파라미터는 선행 슬래시 없이 raw 값이어야 함
 			uq, _ := url.QueryUnescape(r.URL.RawQuery)
 			require.Contains(t, uq, "path="+fp)
-			return jsonResp(http.StatusOK, []commitResp{}), nil // empty → blob 폴백
+			return jsonResp(http.StatusOK, []commitResp{{SHA: "c1"}}), nil
 		}
 		// schema 404
 		if strings.Contains(r.URL.Path, "/contents/validator.schema.json") {
@@ -287,7 +313,7 @@ func TestFetcher_Fetch_PathEscaping(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []byte("ok\n"), v)
 	require.Nil(t, s)
-	require.Equal(t, "blob", rev)
+	require.Equal(t, "c1", rev)
 }
 
 func TestFetcher_fetchContentBase64_UnsupportedEncoding(t *testing.T) {

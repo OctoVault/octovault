@@ -8,6 +8,7 @@ import (
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -36,7 +37,18 @@ func (r *OctoVaultReconciler) syncedStatus(ov *octovaultv1alpha1.OctoVault, out 
 	next.ExternalRefsSummary = summarizeExtRefs(out.extRefs)
 	next.Conditions = upsertReadyCondition(next.Conditions, ov.Generation, metav1.ConditionTrue, "Synced", "values applied")
 
+	if out.revLookupErr != nil {
+
+		next.Message = statusMessage(revisionUnresolvedMessage(out))
+		next.Conditions = upsertReadyCondition(next.Conditions, ov.Generation, metav1.ConditionTrue, ReasonRevisionUnresolved, next.Message)
+	}
+
 	return next
+}
+
+func revisionUnresolvedMessage(out appliedOutput) string {
+
+	return fmt.Sprintf("values applied, but the commit revision could not be resolved (%v); recorded revision %q", out.revLookupErr, out.rev)
 }
 
 // writeStatus reconcile 이 계산한 ov.Status 가 before 와 다르면 한 번 기록한다. 이번 reconcile 이 새로운 것을
@@ -71,6 +83,11 @@ func (r *OctoVaultReconciler) writeStatus(ctx context.Context, before, ov *octov
 
 		r.Recorder.Eventf(ov, corev1.EventTypeNormal, "Synced",
 			"OctoVault synced: revision=%s, type=%s, target=%s/%s", ov.Status.ObservedRevision, ov.Status.ResolvedType, targetNS, ov.Spec.TargetName)
+
+		if ready := meta.FindStatusCondition(ov.Status.Conditions, CondReady); ready != nil && ready.Reason == ReasonRevisionUnresolved {
+
+			r.Recorder.Eventf(ov, corev1.EventTypeWarning, ReasonRevisionUnresolved, "%s", ready.Message)
+		}
 	}
 
 	return nil

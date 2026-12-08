@@ -176,21 +176,61 @@ func (f *Fetcher) Fetch(ctx context.Context, org, repo, filePath, ref, token str
 	}
 
 	// 3) revision — 기본은 blob SHA. RevisionFromCommit 일 때만 커밋을 추가 조회한다.
+	//
+	// 커밋 조회가 실패해도 blob SHA 로 대신하지 않는다. revision 은 대상의 라벨이 되므로, 조회가 한 번
+	// 실패할 때마다 commit SHA 와 blob SHA 를 오가며 내용이 같아도 대상을 갱신하고 롤아웃을 일으킨다.
+	// 그렇다고 동기화까지 실패시키지도 않는다. 내용은 이미 받았고, 커밋 조회는 revision 표시를 위한 부가
+	// 정보일 뿐이다. 내용과 함께 RevisionLookupError 를 돌려주고, revision 을 어떻게 기록할지는 이전에
+	// 적용한 내용을 아는 컨트롤러가 정한다.
 	rev := blobSHA
 	if f.revisionFromCommit {
-		if sha, cErr := f.fetchLatestCommitSHA(ctx, commitRequest{
+
+		sha, cErr := f.fetchLatestCommitSHA(ctx, commitRequest{
 			owner: owner,
 			repo:  repoName,
 			path:  fp,
 			ref:   refParam,
 			token: token,
-		}); cErr == nil && sha != "" {
+		})
+		if cErr != nil {
 
-			rev = sha
+			return values, schema, "", &RevisionLookupError{Err: cErr}
 		}
+
+		rev = sha
 	}
 
 	return values, schema, rev, nil
+}
+
+// RevisionLookupError 내용은 받았지만 커밋 revision 을 알아내지 못했다(RevisionFromCommit).
+//
+// Fetch 는 이 에러를 받은 내용과 함께 돌려준다. 호출자는 내용을 그대로 동기화하고 revision 만 미확정으로
+// 다뤄야 한다. 커밋 조회 실패로 동기화를 막으면 부가 정보 하나 때문에 values.yaml 변경이 반영되지 않는다.
+type RevisionLookupError struct {
+	Err error
+}
+
+func (e *RevisionLookupError) Error() string {
+
+	return "commit revision lookup failed: " + e.Err.Error()
+}
+
+func (e *RevisionLookupError) Unwrap() error {
+
+	return e.Err
+}
+
+// AsRevisionLookupError 에러 체인에서 RevisionLookupError 를 꺼낸다.
+func AsRevisionLookupError(err error) (*RevisionLookupError, bool) {
+
+	var rle *RevisionLookupError
+	if errors.As(err, &rle) {
+
+		return rle, true
+	}
+
+	return nil, false
 }
 
 func (f *Fetcher) contentURL(owner, repo, fp, refParam string) string {
@@ -297,12 +337,12 @@ func (f *Fetcher) fetchLatestCommitSHA(ctx context.Context, cr commitRequest) (s
 		return "", err
 	}
 
-	if len(commits) > 0 && commits[0].SHA != "" {
+	if len(commits) == 0 || commits[0].SHA == "" {
 
-		return commits[0].SHA, nil
+		return "", fmt.Errorf("no commit found for path %q", cr.path)
 	}
 
-	return "", nil
+	return commits[0].SHA, nil
 }
 
 // doJSON 조건부 요청과 rate limit 관측을 담당하는 단일 진입점.

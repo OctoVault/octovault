@@ -47,7 +47,23 @@ import (
 type GitFetcher interface {
 	// Fetch fetches values.yaml from the given GitHub repository.
 	// org: github.com/<org>, repo: <repo>, ref: <ref> path: path/to/values.yaml
+	//
+	// err 가 github.RevisionLookupError 면 내용(valuesYAML, schemaJSON)은 유효하고 revision 만 알아내지 못한 것이다.
 	Fetch(ctx context.Context, org, repo, path, ref, token string) (valuesYAML []byte, schemaJSON []byte, revision string, err error)
+}
+
+// RevisionUnresolved 커밋 revision 을 알아내지 못한 채 바뀐 내용을 적용했을 때 대상 라벨과 status 에 기록하는 값.
+// 라벨 값으로 쓸 수 있는 문자열이다. 다음 주기에 커밋 조회가 성공하면 커밋 SHA 로 바뀐다.
+const RevisionUnresolved = "unresolved"
+
+// ReasonRevisionUnresolved 내용은 적용했지만 커밋 조회가 실패해 revision 을 확정하지 못했다(Ready=True).
+const ReasonRevisionUnresolved = "RevisionUnresolved"
+
+// gitRevision 조회한 values.yaml 의 revision. lookupErr 가 있으면 value 는 비어 있고, 기록할 revision 은
+// 적용할 내용을 계산한 뒤 revisionFor 로 정한다.
+type gitRevision struct {
+	value     string
+	lookupErr error
 }
 
 type Validator interface {
@@ -246,8 +262,8 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 	}
 
 	// revision 은 라벨 값으로도 쓰이므로 라벨에 허용되지 않는 ':' 를 쓰지 않는다.
-	if rev == "" {
-		rev = "sha256-" + shortSHA(valuesYAML)
+	if rev.value == "" && rev.lookupErr == nil {
+		rev.value = "sha256-" + shortSHA(valuesYAML)
 	}
 
 	if f := r.validate(valuesYAML, schemaJSON); f != nil {
@@ -370,7 +386,7 @@ func (r *OctoVaultReconciler) loadRepoAndToken(ctx context.Context, ov *octovaul
 
 // tryFetch values.yaml 을 받는다. 실패는 poll 주기에(rate limit 이면 GitHub 이 알려준 리셋 시각에) 다시 본다.
 // 에러를 돌려 백오프로 재시도하면 실패할 때마다 GitHub 을 다시 부른다.
-func (r *OctoVaultReconciler) tryFetch(ctx context.Context, ov *octovaultv1alpha1.OctoVault, orepo *octovaultv1alpha1.OctoRepository, token string) ([]byte, []byte, string, error) {
+func (r *OctoVaultReconciler) tryFetch(ctx context.Context, ov *octovaultv1alpha1.OctoVault, orepo *octovaultv1alpha1.OctoRepository, token string) ([]byte, []byte, gitRevision, error) {
 
 	org := orepo.Spec.Organization
 
@@ -379,19 +395,51 @@ func (r *OctoVaultReconciler) tryFetch(ctx context.Context, ov *octovaultv1alpha
 	// ctx context.Context, org, repo, path, ref, token string
 	valuesYAML, schemaJSON, rev, err := r.fetch(ctx, org, repo, ov.Spec.Path, ref, token)
 
+	// 내용은 받았고 커밋 revision 만 알아내지 못했다. 동기화는 그대로 진행한다. 커밋 조회가 rate limit 에
+	// 걸렸어도 마찬가지다. 다음 조회는 Fetcher 가 리셋 시각까지 막고, 그때 아래의 RateLimited 로 물러난다.
+	if lookupErr, ok := ghclient.AsRevisionLookupError(err); ok {
+
+		logf.FromContext(ctx).Info("commit revision lookup failed; syncing the fetched values without a resolved revision",
+			"repository", repo, "path", ov.Spec.Path, "error", lookupErr.Error())
+
+		return valuesYAML, schemaJSON, gitRevision{lookupErr: lookupErr}, nil
+	}
+
 	if err != nil {
 
 		// rate limit 이면 GitHub 이 알려준 리셋 시각까지 기다린다.
 		// poll 주기로 계속 찔러보면 secondary rate limit 까지 유발한다.
 		if retryAfter, limited := ghclient.RetryAfterFor(err); limited {
 
-			return nil, nil, "", reconcile.TerminalError(&syncFailure{reason: "RateLimited", msg: fmt.Sprintf("github rate limit: %v", err), retryAfter: retryAfter})
+			return nil, nil, gitRevision{}, reconcile.TerminalError(&syncFailure{reason: "RateLimited", msg: fmt.Sprintf("github rate limit: %v", err), retryAfter: retryAfter})
 		}
 
-		return nil, nil, "", permanentFailure("FetchFailed", fmt.Sprintf("failed to fetch values: %v", err))
+		return nil, nil, gitRevision{}, permanentFailure("FetchFailed", fmt.Sprintf("failed to fetch values: %v", err))
 	}
 
-	return valuesYAML, schemaJSON, rev, nil
+	return valuesYAML, schemaJSON, gitRevision{value: rev}, nil
+}
+
+// revisionFor 대상 라벨과 status 에 기록할 revision.
+//
+// 커밋 조회가 실패했으면 blob SHA 로 대신하지 않는다. 그러면 조회가 실패할 때마다 라벨이 commit SHA 와
+// blob SHA 를 오가며 내용이 같아도 대상을 다시 쓴다. 대신 적용할 내용이 지난번과 같으면(같은 ref, 종류,
+// data hash) 대상도 그대로이므로 이전 revision 을 유지하고, 내용이 바뀌었으면 어느 커밋인지 모르므로
+// RevisionUnresolved 로 표시한다. 라벨이 바뀌는 것은 내용이 실제로 바뀌었을 때와, 그 뒤 조회가 성공해
+// 커밋 SHA 를 확정할 때뿐이다.
+func (r *OctoVaultReconciler) revisionFor(ov *octovaultv1alpha1.OctoVault, rev gitRevision, resolvedType, dataHash string) string {
+	if rev.lookupErr == nil {
+
+		return rev.value
+	}
+
+	prev := ov.Status
+	if prev.ObservedRevision != "" && prev.AppliedDataHash == dataHash && prev.ResolvedType == resolvedType && prev.ObservedRef == r.effectiveRef(ov) {
+
+		return prev.ObservedRevision
+	}
+
+	return RevisionUnresolved
 }
 
 // effectiveRef 동기화에 쓴 ref. 둘 다 비어 있으면 저장소의 기본 브랜치를 뜻하는 빈 문자열이다.
