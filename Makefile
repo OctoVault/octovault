@@ -94,30 +94,29 @@ test-exist: manifests generate fmt vet setup-envtest ## Run tests.
 # CertManager is installed by default; skip with:
 # - CERT_MANAGER_INSTALL_SKIP=true
 KIND_CLUSTER ?= octovault-test-e2e
+# e2e 는 이 kubeconfig 만 쓴다. 사용자의 ~/.kube/config 와 현재 컨텍스트를 쓰면 테스트가 엉뚱한(운영) 클러스터에
+# cert-manager 를 설치하거나 지울 수 있고, kind create cluster 가 사용자의 현재 컨텍스트를 바꾼다.
+E2E_KUBECONFIG ?= $(LOCALBIN)/e2e-kubeconfig
 
 
 .PHONY: setup-test-e2e
-setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
-	@command -v $(KIND) >/dev/null 2>&1 || { \
-		echo "Kind is not installed. Please install Kind manually."; \
-		exit 1; \
-	}
-	@case "$$($(KIND) get clusters)" in \
-		*"$(KIND_CLUSTER)"*) \
-			echo "Kind cluster '$(KIND_CLUSTER)' already exists. Skipping creation." ;; \
-		*) \
-			echo "Creating Kind cluster '$(KIND_CLUSTER)'..."; \
-			$(KIND) create cluster --name $(KIND_CLUSTER) ;; \
-	esac
+setup-test-e2e: kind ## Set up a Kind cluster for e2e tests if it does not exist
+	@if $(KIND) get clusters | grep -qx '$(KIND_CLUSTER)'; then \
+		echo "Kind cluster '$(KIND_CLUSTER)' already exists. Skipping creation."; \
+	else \
+		echo "Creating Kind cluster '$(KIND_CLUSTER)'..."; \
+		$(KIND) create cluster --name $(KIND_CLUSTER) --kubeconfig $(E2E_KUBECONFIG); \
+	fi
+	@$(KIND) export kubeconfig --name $(KIND_CLUSTER) --kubeconfig $(E2E_KUBECONFIG)
 
 .PHONY: test-e2e
 test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests. Expected an isolated environment using Kind.
-	KIND_CLUSTER=$(KIND_CLUSTER) go test ./test/e2e/ -v -ginkgo.v
+	KUBECONFIG=$(E2E_KUBECONFIG) KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) go test ./test/e2e/ -v -ginkgo.v -timeout 30m
 	$(MAKE) cleanup-test-e2e
 
 .PHONY: cleanup-test-e2e
 cleanup-test-e2e: ## Tear down the Kind cluster used for e2e tests
-	@$(KIND) delete cluster --name $(KIND_CLUSTER)
+	@$(KIND) delete cluster --name $(KIND_CLUSTER) --kubeconfig $(E2E_KUBECONFIG)
 
 .PHONY: lint
 lint: golangci-lint ## Run golangci-lint linter
@@ -236,7 +235,7 @@ $(LOCALBIN):
 
 ## Tool Binaries
 KUBECTL ?= kubectl
-KIND ?= kind
+KIND ?= $(LOCALBIN)/kind
 KUSTOMIZE ?= $(LOCALBIN)/kustomize
 CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 ENVTEST ?= $(LOCALBIN)/setup-envtest
@@ -250,6 +249,14 @@ ENVTEST_VERSION ?= $(shell go list -m -f "{{ .Version }}" sigs.k8s.io/controller
 #ENVTEST_K8S_VERSION is the version of Kubernetes to use for setting up ENVTEST binaries (i.e. 1.31)
 ENVTEST_K8S_VERSION ?= $(shell go list -m -f "{{ .Version }}" k8s.io/api | awk -F'[v.]' '{printf "1.%d", $$3}')
 GOLANGCI_LINT_VERSION ?= v2.15.0
+KIND_VERSION ?= v0.33.0
+
+## GOLANGCI_LINT_SHA256_<os>_<arch> are the release checksums of golangci-lint $(GOLANGCI_LINT_VERSION)
+## (golangci-lint-<version>-checksums.txt). Update them together with GOLANGCI_LINT_VERSION.
+GOLANGCI_LINT_SHA256_darwin_amd64 ?= 767b899a28285e88ded2823d5dcc4bc5ef681173eb2d80f029a7b17ee4ece3b8
+GOLANGCI_LINT_SHA256_darwin_arm64 ?= d1e409481a8ca846c4bc97e781eb5cb1bd5c23353a0b3977a1cbda1b1b6447d5
+GOLANGCI_LINT_SHA256_linux_amd64 ?= 9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea
+GOLANGCI_LINT_SHA256_linux_arm64 ?= b4d8f17068b35ee6060cc2f69a16fb48740d706fbba81661c318649c114a6998
 GOVULNCHECK_VERSION ?= v1.10.0
 
 ## GO_MOD_VERSION is the Go language version this module targets (e.g. 1.24.0).
@@ -291,6 +298,11 @@ envtest: $(ENVTEST) ## Download setup-envtest locally if necessary.
 $(ENVTEST): $(LOCALBIN)
 	$(call go-install-tool,$(ENVTEST),sigs.k8s.io/controller-runtime/tools/setup-envtest,$(ENVTEST_VERSION))
 
+.PHONY: kind
+kind: $(KIND) ## Download kind locally if necessary.
+$(KIND): $(LOCALBIN)
+	$(call go-install-tool,$(KIND),sigs.k8s.io/kind,$(KIND_VERSION))
+
 .PHONY: golangci-lint
 golangci-lint: $(GOLANGCI_LINT) ## Download golangci-lint locally if necessary.
 $(GOLANGCI_LINT): $(LOCALBIN)
@@ -306,6 +318,9 @@ $(GOLANGCI_LINT): $(LOCALBIN)
 #     a direct git fetch does not),
 #   - it rebuilds the linter against the local toolchain, which can differ from CI.
 # The prebuilt binary is exactly what the Lint workflow uses, so results match.
+# The archive is checked against the checksum pinned here (GOLANGCI_LINT_SHA256_<os>_<arch>), not
+# against a checksum file downloaded next to it: a file from the same place proves nothing if that
+# place serves a different archive.
 #
 # $1 - target path with name of binary
 # $2 - version tag (e.g. v2.1.6)
@@ -320,7 +335,12 @@ url="https://github.com/golangci/golangci-lint/releases/download/$(2)/$${archive
 echo "Downloading $${url}" ;\
 tmp=$$(mktemp -d) ;\
 trap 'rm -rf "$$tmp"' EXIT ;\
+want="$(GOLANGCI_LINT_SHA256_$(shell go env GOOS)_$(shell go env GOARCH))" ;\
+[ -n "$${want}" ] || { echo "no pinned checksum for $${goos}/$${goarch} (GOLANGCI_LINT_SHA256_$${goos}_$${goarch})"; exit 1; } ;\
 curl -fsSL "$${url}" -o "$${tmp}/golangci-lint.tar.gz" ;\
+if command -v sha256sum >/dev/null 2>&1; then got=$$(sha256sum "$${tmp}/golangci-lint.tar.gz" | awk '{print $$1}'); \
+else got=$$(shasum -a 256 "$${tmp}/golangci-lint.tar.gz" | awk '{print $$1}'); fi ;\
+[ "$${got}" = "$${want}" ] || { echo "golangci-lint checksum mismatch: got $${got}, want $${want}"; exit 1; } ;\
 tar -xzf "$${tmp}/golangci-lint.tar.gz" -C "$${tmp}" ;\
 mv "$${tmp}/$${archive}/golangci-lint" $(1)-$(2) ;\
 chmod +x $(1)-$(2) ;\

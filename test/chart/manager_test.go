@@ -134,6 +134,8 @@ func TestDeploymentMatchesKustomize(t *testing.T) {
 	assert.Equal(t, kp.SecurityContext.RunAsNonRoot, hp.SecurityContext.RunAsNonRoot)
 	assert.Equal(t, kp.SecurityContext.SeccompProfile, hp.SecurityContext.SeccompProfile)
 
+	assert.Equal(t, kc.Resources, hc.Resources, "resources")
+
 	kf, hf := flags(kc.Args), flags(hc.Args)
 	for _, name := range []string{"--leader-elect", "--health-probe-bind-address"} {
 

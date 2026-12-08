@@ -19,7 +19,9 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"flag"
+	"net/http"
 	"os"
 	goruntime "runtime"
 	"time"
@@ -330,7 +332,10 @@ func main() {
 		setupLog.Error(err, "unable to set up health check")
 		os.Exit(1)
 	}
-	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
+	// 준비됨은 informer 캐시(기본 캐시와 대상 메타데이터 캐시)가 처음 동기화된 뒤다. Ping 만 보면 시작하자마자
+	// 준비됨이 되어, 롤링 업데이트가 아직 아무것도 보지 못한 새 Pod 로 넘어가고 옛 Pod 를 내린다. 리더가 아닌
+	// 복제본도 캐시는 채우므로 같은 기준으로 준비된다.
+	if err := mgr.AddReadyzCheck("readyz", cachesSynced(mgr.GetCache(), targetMetadata)); err != nil {
 
 		setupLog.Error(err, "unable to set up ready check")
 		os.Exit(1)
@@ -408,6 +413,20 @@ func newTargetMetadataCache(mgr ctrl.Manager) (cache.Cache, error) {
 	}
 
 	return c, nil
+}
+
+// cachesSynced caches 가 모두 처음 동기화됐으면 nil. 요청의 ctx 가 끝날 때까지(kubelet 의 probe timeout) 기다린다.
+func cachesSynced(caches ...interface{ WaitForCacheSync(context.Context) bool }) healthz.Checker {
+	return func(req *http.Request) error {
+		for _, c := range caches {
+			if !c.WaitForCacheSync(req.Context()) {
+
+				return errors.New("informer caches are not synced yet")
+			}
+		}
+
+		return nil
+	}
 }
 
 // GracefulShutdownTimeout 종료 신호를 받은 뒤 진행 중인 reconcile 을 기다리는 시간. 차트와 config/manager 의
