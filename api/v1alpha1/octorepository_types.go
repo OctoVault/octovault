@@ -157,11 +157,15 @@ type OctoRepositoryStatus struct {
 	Conditions       []metav1.Condition `json:"conditions,omitempty"`
 	SyncedSecretName string             `json:"syncedSecretName,omitempty"`
 	LastCheckedTime  *metav1.Time       `json:"lastCheckedTime,omitempty"`
+
+	// LastHandledReconcileAt 마지막으로 처리한 reconcile.octovault.it/requestedAt annotation 의 값.
+	// +optional
+	LastHandledReconcileAt string `json:"lastHandledReconcileAt,omitempty"`
 }
 
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Cluster,shortName=orepo;or
-// +kubebuilder:metadata:annotations="octovault.it/schema-revision=2"
+// +kubebuilder:metadata:annotations="octovault.it/schema-revision=3"
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Owner",type=string,JSONPath=`.spec.organization`
 // +kubebuilder:printcolumn:name="Secret",type=string,JSONPath=`.spec.credentialsRef.name`

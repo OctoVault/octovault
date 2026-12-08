@@ -24,10 +24,12 @@ var schemaFingerprints = map[string]map[int]string{
 	"octovault.it_octorepositories.yaml": {
 		1: "c4855370901cff24e743b5f9272a927ad0abf7dadb816bd1828ccaf09cc7fbcf",
 		2: "c4855370901cff24e743b5f9272a927ad0abf7dadb816bd1828ccaf09cc7fbcf",
+		3: "356f9efc9b27e743e7ad4383cfad72c72fd79a76616aacb4c6dd8f8951902ada", // status.lastHandledReconcileAt 추가
 	},
 	"octovault.it_octovaults.yaml": {
 		1: "21c67c2c6fac055396807c4ef3645bd0de844f7067e7502e8359fabcbc5b2fa3",
 		2: "2dd530cd6960cd6e84b80d1262e3465f2d98f5ac2c2fc426b3a4b454f9b42767", // status.appliedDataHash 제거
+		3: "8f0b1d4dadffdf36f7611bc8086946f67e9da75972491f76a08fbc15305487c1", // status.lastHandledReconcileAt 추가
 	},
 }
 

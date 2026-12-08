@@ -207,6 +207,12 @@ func (r *OctoVaultReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		}
 	}()
 
+	// 수동 요청으로 시작된 reconcile 이면 처리했다고 남긴다(결과와 함께 기록된다).
+	if v := reconcileRequestOf(&ov); v != "" {
+
+		ov.Status.LastHandledReconcileAt = v
+	}
+
 	if ov.Status.Phase == "" {
 
 		ov.Status.Phase = octovaultv1alpha1.OVPhasePending

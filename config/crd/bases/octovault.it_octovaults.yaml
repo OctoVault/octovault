@@ -4,7 +4,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.18.0
-    octovault.it/schema-revision: "2"
+    octovault.it/schema-revision: "3"
   name: octovaults.octovault.it
 spec:
   group: octovault.it
@@ -201,6 +201,10 @@ spec:
                 type: array
               externalRefsSummary:
                 description: 출력용 요약 문자열 (printer column)
+                type: string
+              lastHandledReconcileAt:
+                description: LastHandledReconcileAt 마지막으로 처리한 reconcile.octovault.it/requestedAt
+                  annotation 의 값.
                 type: string
               lastSyncedTime:
                 format: date-time

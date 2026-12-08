@@ -23,7 +23,7 @@ func (r *OctoVaultReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// 핫루프 방지
 	b := ctrl.NewControllerManagedBy(mgr).
 		WithOptions(r.controllerOptions()).
-		For(&octovaultv1alpha1.OctoVault{}, builder.WithPredicates(predicate.GenerationChangedPredicate{}))
+		For(&octovaultv1alpha1.OctoVault{}, builder.WithPredicates(specOrRequestChanged()))
 
 	// OctoRepository -> OctoVault Requeue ( 인덱서: octoRepositoryRef.name )
 	mapOrepoToOV := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {

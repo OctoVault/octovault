@@ -119,6 +119,10 @@ type OctoVaultStatus struct {
 	// +optional
 	LastSyncedTime *metav1.Time `json:"lastSyncedTime,omitempty"`
 
+	// LastHandledReconcileAt 마지막으로 처리한 reconcile.octovault.it/requestedAt annotation 의 값.
+	// +optional
+	LastHandledReconcileAt string `json:"lastHandledReconcileAt,omitempty"`
+
 	// +optional
 	ObservedRevision string `json:"observedRevision,omitempty"`
 
@@ -147,7 +151,7 @@ type OctoVaultStatus struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Namespaced,shortName=ov;ovl
-// +kubebuilder:metadata:annotations="octovault.it/schema-revision=2"
+// +kubebuilder:metadata:annotations="octovault.it/schema-revision=3"
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="OctoRepositoryRef",type=string,JSONPath=`.spec.octoRepositoryRef.name`
 // +kubebuilder:printcolumn:name="Repo",type=string,JSONPath=`.spec.repository`

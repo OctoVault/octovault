@@ -192,6 +192,20 @@ status:
       reason: "Synced"
       message: "values applied"
 ```
+
+#### Reconciling on demand
+
+An `OctoVault` or `OctoRepository` is reconciled again when its spec changes and every `pollInterval`. To
+reconcile one now, without changing the spec, set the `reconcile.octovault.it/requestedAt` annotation to a new
+value:
+```sh
+kubectl annotate octovault -n demo app-config reconcile.octovault.it/requestedAt="$(date +%s)" --overwrite
+kubectl annotate octorepository my-org reconcile.octovault.it/requestedAt="$(date +%s)" --overwrite
+```
+The value handled last is recorded in `status.lastHandledReconcileAt`, so a script can wait until it matches
+what it wrote. A manual reconcile re-reads Git, but external source values and repository access checks are
+still served from their caches until those expire (`AWS_SM_TTL`, `AWS_PS_TTL`,
+`NCP_SM_TTL`, `GIT_CRED_TTL`).
 ### `values.yaml` format
 
 `values.yaml` must be under 1MB: GitHub's contents API does not return larger files inline, and the resulting
@@ -347,6 +361,10 @@ Breaking changes to check before upgrading:
   kubectl get octorepositories -o jsonpath='{range .items[*]}{.spec.credentialsRef.namespace} {.spec.credentialsRef.name}{"\n"}{end}' \
     | sort -u | while read -r ns name; do kubectl label secret -n "$ns" "$name" octovault.it/repository=true --overwrite; done
   ```
+
+- **The CRDs must be upgraded first (schema revision 3).** Revision 3 adds `status.lastHandledReconcileAt`
+  (see [Reconciling on demand](#reconciling-on-demand)). The controller refuses to start until both CRDs carry
+  `octovault.it/schema-revision: "3"`; apply `charts/octovault/crds/` before the new controller.
 
 - **`status.appliedDataHash` is removed, and the CRDs must be upgraded first (schema revision 2).** It was an
   unsalted SHA-256 of the target's values, readable by anyone allowed to read the `OctoVault`, which revealed

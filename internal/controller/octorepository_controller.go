@@ -102,6 +102,12 @@ func (r *OctoRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		}
 	}()
 
+	// 수동 요청으로 시작된 reconcile 이면 처리했다고 남긴다(결과와 함께 기록된다).
+	if v := reconcileRequestOf(&orepo); v != "" {
+
+		orepo.Status.LastHandledReconcileAt = v
+	}
+
 	res, err := r.sync(ctx, &orepo)
 
 	return settle(ctx, res, err, pollInterval, func(reason, msg string) {
@@ -325,8 +331,7 @@ func (r *OctoRepositoryReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 	return ctrl.NewControllerManagedBy(mgr).
 		WithOptions(r.controllerOptions()).
-		For(&octovaultv1alpha1.OctoRepository{}, builder.WithPredicates(
-			predicate.GenerationChangedPredicate{})).
+		For(&octovaultv1alpha1.OctoRepository{}, builder.WithPredicates(specOrRequestChanged())).
 		Watches(&corev1.Secret{}, mapSecretToOrepo,
 			builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
 
