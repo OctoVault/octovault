@@ -113,7 +113,21 @@ spec:
   allowedNamespaces:                 # optional; empty = any namespace (unless --require-allowed-namespaces)
     - team-a
     - team-b
+  externalSecrets:                   # optional; see "External secret allowlist" below
+    awsSecretsManager:
+      - pattern: "team-a/*"
+        namespaces: [team-a]
+      - pattern: "shared/**"
+        namespaces: ["*"]
+    awsParameterStore:
+      - pattern: "/team-a/**"
+        namespaces: [team-a]
+    ncpSecretManager:
+      - pattern: "team-b-*"
+        namespaces: [team-b]
 ```
+`externalSecrets` limits which external secrets the `values.yaml` files read through this `OctoRepository` may reference, and from which namespaces; see [External secret allowlist](#external-secret-allowlist).
+
 `allowedNamespaces` limits which namespaces' `OctoVault`s may use this `OctoRepository`. Leaving it empty (or unset) allows every namespace, unless the controller runs with `--require-allowed-namespaces` (see [Permissions & security](#permissions--security)): then an empty list allows no namespace. Entries are exact namespace names, plus `"*"`, which allows every namespace in either mode; there are no other wildcards, prefixes or label selectors. Once the CRDs from this release are applied, the API server rejects any entry that is not a namespace name or `"*"`, such as `team-*`. With an older CRD (for example after a `helm upgrade`, which does not update `crds/`) such an entry is accepted and treated as a literal namespace name that matches nothing, so the namespaces it was meant to cover fail with `NamespaceNotAllowed`. The token can read every repository it has access to, so set this in multi-tenant clusters. An `OctoVault` in an unlisted namespace fails with reason `NamespaceNotAllowed`. Because an older
 `OctoRepository` CRD would silently drop the field (and so allow every namespace), the controller checks the
 installed CRD at startup and refuses to start until it is updated (`kubectl apply -f charts/octovault/crds/`).
@@ -384,7 +398,8 @@ Breaking changes to check before upgrading:
 - **CRDs must be updated by hand.** Helm installs CRDs from the chart's `crds/` folder only on first install
   and never upgrades them. Apply the new CRDs before upgrading the chart, otherwise newer fields and
   values (for example `pollInterval: 90s` or `allowedNamespaces`) are rejected or dropped by the old schema.
-  The controller refuses to start while the `OctoRepository` CRD lacks `allowedNamespaces`:
+  The controller refuses to start while the `OctoRepository` CRD lacks `allowedNamespaces` or `externalSecrets`
+  (either would be dropped silently, lifting its restriction):
 
   ```bash
   kubectl apply -f charts/octovault/crds/
@@ -467,6 +482,7 @@ kubectl apply -f config/crd/bases/      # CRDs
 | `NCLOUD_ACCESS_KEY_ID` / `NCLOUD_SECRET_KEY` | NCP static keys from environment variables. | *(none)* |
 | `NCLOUD_ACCESS_KEY_ID_FILE` / `NCLOUD_SECRET_KEY_FILE` | NCP static keys from files (a mounted `Secret`); re-read when the files change. Setting both these and the variables above is an error. | *(none)* |
 | `NCP_USE_SERVER_ROLE`    | Use the VPC server's Server Role when no other NCP credential source is set. | `false` |
+| `REQUIRE_EXTERNAL_SECRET_ALLOWLIST` | Same as the `--require-external-secret-allowlist` flag: an external secret is fetched only if the `OctoRepository`'s `spec.externalSecrets` has an entry for its provider that matches the name and applies to the `OctoVault`'s namespace. Either the flag or this variable turns it on; a value that is not a boolean stops the controller at startup. | `false` |
 | `REQUIRE_ALLOWED_NAMESPACES` | Same as the `--require-allowed-namespaces` flag: an `OctoRepository` with an empty `allowedNamespaces` may not be used from any namespace. Either the flag or this variable turns it on; neither can turn off what the other turned on. A value that is not a boolean stops the controller at startup. | `false` |
 
 With the chart, these come from `controller.env` (and `controller.ncp`). `controller.extraEnv` entries
@@ -551,6 +567,7 @@ If the old key is deleted before the controller picks up the new one, NCP items 
 | `NcpSecretFetchFailed` | NCP returned an error, or the name was not found. The message carries the NCP error code and a hint (permission, authentication, a secret scheduled for deletion, a possible global-key secret). |
 | `NcpSecretJSONKeyError` | `jsonKey` was not found in the value. |
 | `InvalidData` | Missing `name`, an unknown `stage`, or an NCP-only field on another type. |
+| `ExternalSecretNotAllowed` | The `OctoRepository`'s `spec.externalSecrets.ncpSecretManager` does not allow the `name` for the `OctoVault`'s namespace (see [External secret allowlist](#external-secret-allowlist)). |
 
 ---
 
@@ -603,6 +620,20 @@ reset instead of continuing to poll. Status moves to `Failed` with reason `RateL
 - **AWS SM** via IRSA/web-identity. Grant `secretsmanager:GetSecretValue` for referenced secrets, plus `kms:Decrypt` on the key if a secret uses a customer-managed KMS key.
 - **NCP Secret Manager** via static keys, NKS Pod Identity or Server Role. See [NCP Secret Manager](#ncp-secret-manager) for the permissions and key rotation.
 - **AWS PS** via IRSA/web-identity. Grant `ssm:GetParameter` for referenced parameters, plus `kms:Decrypt` on the key for `SecureString` parameters encrypted with a customer-managed KMS key and read with `withDecryption: true` (the default `aws/ssm` key needs no extra grant).
+- **External secrets are read with the controller's identity (confused deputy).** The controller fetches
+  `AwsSecretManager`, `AwsParameterStore` and `NcpSecretManager` items with its own IAM role or NCP key, not
+  with the permissions of whoever wrote the item. So anyone who can edit a `values.yaml` that an `OctoVault`
+  reads, in any repository whose `OctoRepository` is allowed into a namespace, can copy into that namespace
+  any secret the controller's identity can read, including other teams' secrets. Use both of these:
+    - **Least-privilege IAM/NCP permissions.** Grant the controller only the secrets and parameters
+      `OctoVault`s are meant to use (for AWS, scope `secretsmanager:GetSecretValue` and `ssm:GetParameter` to
+      resource ARNs or prefixes rather than `*`). This bounds what any `values.yaml` can reach.
+    - **A per-`OctoRepository` allowlist** ([External secret allowlist](#external-secret-allowlist)), which
+      narrows what the `values.yaml` files fetched with that `OctoRepository` can reach. Each entry names the
+      namespaces it applies to, so namespaces that share an `OctoRepository` can be limited to their own
+      secrets. It does not tell apart the repositories that `OctoVault`s in the same namespace fetch from:
+      anyone who can edit a `values.yaml` read by an `OctoVault` in a namespace can reach every secret allowed
+      for that namespace.
 - The Helm chart runs the controller under the "restricted" Pod Security Standard by default: non-root,
   `RuntimeDefault` seccomp, read-only root filesystem, no privilege escalation and all capabilities dropped
   (`podSecurityContext` / `securityContext` in the chart values). Override single fields there, remove
@@ -634,6 +665,73 @@ reset instead of continuing to poll. Status moves to `Failed` with reason `RateL
   exists (it adopts on its next reconcile, within a moment of the annotation being added). For `OctoVault` names longer than 63 characters the `<name>` part of
   `octovault.it/owner` (and the `octovault.it/owner-name` label) is shortened to its first 31 characters plus a
   hash.
+
+### External secret allowlist
+
+`OctoRepository.spec.externalSecrets` lists, per provider, the names that `values.yaml` items fetched with that
+`OctoRepository` may reference, and the namespaces of the `OctoVault`s that may reference them:
+
+```yaml
+spec:
+  allowedNamespaces: [team-a, team-b]
+  externalSecrets:
+    awsSecretsManager:
+      - pattern: "team-a/*"
+        namespaces: [team-a]
+      - pattern: "team-b/*"
+        namespaces: [team-b]
+      - pattern: "shared/**"
+        namespaces: ["*"]        # every namespace in allowedNamespaces
+    awsParameterStore:
+      - pattern: "/team-a/**"
+        namespaces: [team-a]
+    ncpSecretManager:
+      - pattern: "team-b-*"
+        namespaces: [team-b]
+```
+
+- An item is allowed if an entry in its provider's list applies to the `OctoVault`'s namespace (`namespaces`
+  holds that namespace or `"*"`) and its `pattern` matches the item's `name`. Above, an `OctoVault` in
+  `team-b` cannot read `team-a/db`: the `team-a/*` entry does not apply to it. A namespace that no entry
+  of a non-empty list applies to gets nothing from that provider (in the example, `team-b` can read no
+  Parameter Store parameter and `team-a` no NCP secret).
+- `namespaces` is required and must not be empty, so an entry is never opened to every namespace by
+  omission. Its items are exact namespace names or `"*"`, which means every namespace the
+  `OctoRepository`'s `allowedNamespaces` lets in; the CRD rejects anything else, such as `team-*`. Each
+  `pattern` may appear only once per list: list all its namespaces in one entry.
+- The check runs before anything is fetched: a denied item never reaches AWS or NCP. The `OctoVault` fails
+  with reason `ExternalSecretNotAllowed`; the message names the data key, the provider, the namespace and the
+  `OctoRepository` field, but not the patterns.
+- Patterns are matched against the item's `name` exactly as written (leading and trailing spaces removed),
+  case-sensitively:
+    - a pattern ending in `**` matches every name that starts with the text before it, compared literally
+      (`shared/**` matches `shared/db` and `shared/a/b`; `**` alone matches everything);
+    - any other pattern is matched segment by segment, split at `/`: the pattern and the name must have the
+      same number of segments, and each segment is a Go [`path.Match`](https://pkg.go.dev/path#Match) glob
+      (`*` any run of characters, `?` one character, `[...]` a character class). Nothing in a pattern
+      matches `/` (`team-a/*` matches `team-a/db` but not `team-a/x/y`, and `team-a[^x]db` does not match
+      `team-a/db`).
+
+  The CRD rejects `**` anywhere but the end, and glob characters before a trailing `**`. A malformed glob
+  (such as an unclosed `[`) matches nothing.
+- The value is matched as written, not resolved: an AWS item referenced by ARN needs a pattern for the ARN
+  (for example `arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:team-a/*`), and an NCP item matches
+  on whatever `name` holds, a secret name or a 64-character secret ID. Allowing an NCP secret by name does
+  not allow the same secret by ID, and globs never match an ID (an ID is hex, so a name glob could match
+  someone else's ID): list each ID exactly if items use it.
+- An `AwsParameterStore` item that reads a Secrets Manager secret through
+  `/aws/reference/secretsmanager/<secret-id>` (also written as a parameter ARN) is checked against
+  `awsSecretsManager`, with `<secret-id>` as the name, not against `awsParameterStore`.
+- Entries are per namespace, not per repository: `OctoVault`s in the same namespace get the same entries
+  whichever repository they fetch from. Use separate namespaces (or separate `OctoRepository`s) for tenants
+  that must not reach each other's secrets.
+- An absent or empty list allows every name for that provider, so existing `OctoRepository`s keep working.
+  Run the controller with `--require-external-secret-allowlist` (or `REQUIRE_EXTERNAL_SECRET_ALLOWLIST=true`)
+  to fail closed: a provider without a list then allows nothing, and an entry with `pattern: "**"` and
+  `namespaces: ["*"]` allows everything on purpose.
+  Add the lists before turning it on. With the Helm chart, pass the flag through `controller.extraArgs`.
+- Removing a pattern stops further syncs of the items it allowed, but values already written to targets stay
+  until those items are removed or the targets deleted.
 
 ---
 

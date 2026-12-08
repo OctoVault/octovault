@@ -234,7 +234,7 @@ func (f *fakeAwsSM) GetSecret(context.Context, string) ([]byte, awssm.Meta, erro
 
 func TestResolveSecretItem(t *testing.T) {
 
-	ctx := context.Background()
+	ctx := noAllowlistCtx()
 	fetchErr := errors.New("boom")
 
 	cases := []struct {

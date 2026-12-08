@@ -158,11 +158,12 @@ func resolveExternal(ctx context.Context, sources *extsrc.Registry, key string, 
 
 // externalSources 외부 소스 Registry. 처음 쓸 때 한 번 만든다. Registry 는 만든 뒤 바뀌지 않고, provider 는
 // 조회할 때마다 r 의 필드에서 읽으므로(newExternalSources) 언제 만들어도 결과가 같다.
+// 모든 소스는 OctoRepository 의 허용 목록(externalSecretAllowlist)을 먼저 거친다.
 func (r *OctoVaultReconciler) externalSources() *extsrc.Registry {
 
 	r.sourcesOnce.Do(func() {
 
-		r.sources = newExternalSources(r)
+		r.sources = newExternalSources(r, externalSecretAllowlist)
 	})
 
 	return r.sources
