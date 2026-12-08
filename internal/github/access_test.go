@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -511,47 +512,49 @@ func TestAccessChecker_TransientSummary_IsStable(t *testing.T) {
 
 // 캐시가 빈 키를 동시에 검증하면 프로브는 한 번만 나간다.
 func TestAccessChecker_ConcurrentChecks_ShareOneProbe(t *testing.T) {
-	ctx := context.Background()
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
 
-	now := time.Unix(1_700_000_000, 0)
-	release := make(chan struct{})
-	var calls atomic.Int32
+		now := time.Unix(1_700_000_000, 0)
+		release := make(chan struct{})
+		var calls atomic.Int32
 
-	c := NewAccessChecker(AccessOptions{
-		BaseURL: "https://api.github.com",
-		HTTPClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		c := NewAccessChecker(AccessOptions{
+			BaseURL: "https://api.github.com",
+			HTTPClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 
-			calls.Add(1)
-			<-release
+				calls.Add(1)
+				<-release
 
-			return jsonResp(http.StatusBadGateway, nil), nil
-		})},
-		TokenGate: NewTokenGate(func() time.Time { return now }),
+				return jsonResp(http.StatusBadGateway, nil), nil
+			})},
+			TokenGate: NewTokenGate(func() time.Time { return now }),
+		})
+
+		const callers = 8
+		errs := make(chan error, callers)
+		for range callers {
+			go func() {
+
+				errs <- checkErr(c.CheckAccess(ctx, "github.com/acme", "tok"))
+			}()
+		}
+
+		// 모든 호출자가 멈출 때까지(프로브 안에서 막혔거나 그 프로브에 합류했다) 기다린다. 시간을 재지 않으므로
+		// 늦게 시작한 호출자를 놓치지 않는다.
+		synctest.Wait()
+		require.Equal(t, int32(1), calls.Load())
+		close(release)
+
+		for range callers {
+
+			err := <-errs
+			_, ok := AsTransientAccessError(err)
+			require.True(t, ok, "got %v", err)
+		}
+
+		require.Equal(t, int32(1), calls.Load())
 	})
-
-	const callers = 8
-	errs := make(chan error, callers)
-	for range callers {
-		go func() {
-
-			errs <- checkErr(c.CheckAccess(ctx, "github.com/acme", "tok"))
-		}()
-	}
-
-	require.Eventually(t, func() bool { return calls.Load() == 1 }, time.Second, time.Millisecond)
-
-	// 나머지 호출자가 singleflight 에 합류할 시간을 준다.
-	time.Sleep(20 * time.Millisecond)
-	close(release)
-
-	for range callers {
-
-		err := <-errs
-		_, ok := AsTransientAccessError(err)
-		require.True(t, ok, "got %v", err)
-	}
-
-	require.Equal(t, int32(1), calls.Load())
 }
 
 // 개인 계정으로 기억된 owner 의 사용자 프로브가 거절되면 조직 프로브를 보내고, 사용자 프로브는 다시 보내지 않는다.

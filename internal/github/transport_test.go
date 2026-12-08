@@ -301,6 +301,7 @@ func TestDo_CountsOneRequestPerCall_NotPerRedirectHop(t *testing.T) {
 	}
 
 	hc := newAPIClient(&http.Client{Transport: stub}, "https://api.github.com", "ua", NewTokenGate(nil))
+	ok, moved := requestsSince(kind, "200"), requestsSince(kind, "301")
 
 	req, err := newRequest(context.Background(), "https://api.github.com/old", kind, "tok")
 	require.NoError(t, err)
@@ -310,8 +311,8 @@ func TestDo_CountsOneRequestPerCall_NotPerRedirectHop(t *testing.T) {
 	drainAndClose(resp)
 
 	require.Len(t, stub.requests, 2)
-	require.Equal(t, 1.0, counterValue(ovmetrics.RequestsTotal.WithLabelValues(kind, "200")))
-	require.Equal(t, 0.0, counterValue(ovmetrics.RequestsTotal.WithLabelValues(kind, "301")))
+	require.Equal(t, 1.0, ok())
+	require.Equal(t, 0.0, moved())
 }
 
 // rate limit 으로 거절된 응답도 한 번 센다. 게이트가 보내지 않고 거절한 요청은 세지 않는다.
@@ -331,6 +332,7 @@ func TestDo_CountsRateLimitedResponseOnce_NotGateRefusals(t *testing.T) {
 	}
 
 	hc := newAPIClient(&http.Client{Transport: stub}, "https://api.github.com", "ua", NewTokenGate(func() time.Time { return now }))
+	limited := requestsSince(kind, "403")
 
 	for range 2 {
 
@@ -343,7 +345,17 @@ func TestDo_CountsRateLimitedResponseOnce_NotGateRefusals(t *testing.T) {
 	}
 
 	require.Len(t, stub.requests, 1)
-	require.Equal(t, 1.0, counterValue(ovmetrics.RequestsTotal.WithLabelValues(kind, "403")))
+	require.Equal(t, 1.0, limited())
+}
+
+// requestsSince 지금부터 센 요청 수를 돌려주는 함수. 지표는 프로세스 전역이라 -count 로 반복하면 이전 실행의
+// 값이 남아 있으므로 차이로 본다.
+func requestsSince(kind, code string) func() float64 {
+
+	c := ovmetrics.RequestsTotal.WithLabelValues(kind, code)
+	start := counterValue(c)
+
+	return func() float64 { return counterValue(c) - start }
 }
 
 func counterValue(c prometheus.Counter) float64 {

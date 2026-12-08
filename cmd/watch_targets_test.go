@@ -41,6 +41,24 @@ func (m *mapFetcher) Fetch(ctx context.Context, src ghclient.ContentRef, token s
 	return m.files[src.Path()], "rev1", nil
 }
 
+// waitIdle quiet 동안 조회가 없을 때까지 기다리고, 그때의 조회 수를 돌려준다.
+func (m *mapFetcher) waitIdle(t *testing.T, quiet time.Duration) int32 {
+
+	t.Helper()
+
+	last, since := m.calls.Load(), time.Now()
+	require.Eventually(t, func() bool {
+		if n := m.calls.Load(); n != last {
+
+			last, since = n, time.Now()
+		}
+
+		return time.Since(since) >= quiet
+	}, 20*time.Second, 50*time.Millisecond, "reconciles did not settle")
+
+	return last
+}
+
 func (m *mapFetcher) set(path string, b []byte) {
 
 	m.mu.Lock()
@@ -152,13 +170,14 @@ func TestDeletedTargetsAreRestoredByWatch(t *testing.T) {
 	cmKey := client.ObjectKey{Name: "out-cm", Namespace: "default"}
 	var cm corev1.ConfigMap
 	require.Eventually(t, func() bool { return direct.Get(ctx, cmKey, &cm) == nil }, 20*time.Second, 100*time.Millisecond)
-	time.Sleep(time.Second) // 앞선 재생성으로 인한 reconcile 이 끝나기를 기다린다
-	before := fetcher.calls.Load()
+	// 앞선 재생성으로 인한 reconcile 이 끝나 조회 수가 멈출 때까지 기다린다.
+	before := fetcher.waitIdle(t, 500*time.Millisecond)
 
 	cm.Labels["injected-by-webhook"] = "yes"
 	require.NoError(t, direct.Update(ctx, &cm))
-	time.Sleep(2 * time.Second)
-	require.Equal(t, before, fetcher.calls.Load(), "a foreign label must not trigger a reconcile")
+	// 일어나지 않아야 하는 일이므로 시간 창을 두고 본다(watch 이벤트는 보통 수십 ms 안에 도착한다).
+	require.Never(t, func() bool { return fetcher.calls.Load() != before }, 2*time.Second, 50*time.Millisecond,
+		"a foreign label must not trigger a reconcile")
 
 	// 데이터를 손으로 바꾸면 바로 되돌린다.
 	require.NoError(t, direct.Get(ctx, cmKey, &cm))
