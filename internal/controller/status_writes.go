@@ -155,21 +155,43 @@ func (s silentRetry) Unwrap() error { return s.err }
 
 // unclassifiedFailure syncFailure 가 아닌 에러를 상태에 남길 실패로 바꾼다. 남기지 않으면 status 는 이전
 // 결과(예: Ready=True)를 그대로 보여 주고, 실패는 로그에만 남는다.
-//
-// 메시지는 시도마다 같아야 한다(같으면 status 를 다시 쓰지 않는다). API 서버가 돌려준 에러(APIStatus)는
-// 객체 이름과 사유만 담으므로 그대로 쓰고, 요청을 보내지 못한 에러는 접속 주소가 들어 있으므로 요약만 쓴다.
 func unclassifiedFailure(err error) *syncFailure {
 
-	msg := err.Error()
+	return &syncFailure{reason: octovaultv1alpha1.ReasonReconcileError, msg: kubeErrorSummary(err), temporary: true, err: err}
+}
+
+// kubeFailure Kubernetes API 호출의 실패를 분류한다. 대상 쓰기와 이전 대상 정리가 같은 규칙을 쓴다.
+// 같은 요청을 다시 보내도 API 서버가 같은 이유로 거부하는 에러(isPermanentAPIError)는 영구 실패다. 상태에 남기고
+// poll 주기에 다시 본다. 그 밖의 것(conflict, 403, 429, 5xx, timeout)은 일시적 실패다. Ready=Unknown 으로 남기고
+// 백오프로 다시 시도한다.
+//
+// msg 는 호출자가 kubeErrorSummary 로 만든 요약이다. err 는 로그와 errors.Is/As 를 위해 그대로 둔다.
+func kubeFailure(reason, msg string, err error) error {
+
+	f := &syncFailure{reason: reason, msg: msg, err: err}
+	if isPermanentAPIError(err) {
+
+		return reconcile.TerminalError(f)
+	}
+
+	f.temporary = true
+
+	return f
+}
+
+// kubeErrorSummary Kubernetes API 에러의 status 요약. 시도마다 같아야 한다(같으면 status 를 다시 쓰지 않는다).
+// API 서버가 돌려준 에러(APIStatus)는 객체 이름과 사유만 담으므로 그대로 쓰고, 요청을 보내지 못한 에러는 접속
+// 주소가 들어 있으므로 요약만 쓴다.
+func kubeErrorSummary(err error) string {
 
 	var status apierrors.APIStatus
 	var netErr net.Error
 	if !errors.As(err, &status) && (errors.As(err, &netErr) || errors.Is(err, context.DeadlineExceeded)) {
 
-		msg = "kubernetes API request failed: " + apierr.Transport(err).Error()
+		return "kubernetes API request failed: " + apierr.Transport(err).Error()
 	}
 
-	return &syncFailure{reason: octovaultv1alpha1.ReasonReconcileError, msg: msg, temporary: true, err: err}
+	return err.Error()
 }
 
 // settle reconcile 의 결과를 controller-runtime 에 돌려줄 결과로 바꾼다. 실패는 record 로 상태에 남긴다.

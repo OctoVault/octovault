@@ -407,7 +407,13 @@ Breaking changes to check before upgrading:
 - **Temporary failures set `Ready=Unknown`.** Network errors, timeouts, 5xx and rate limits used to set
   `Ready=False` and phase `Failed`; they now set `Ready=Unknown` and leave the phase. Alerts on
   `Ready=False` fire only for failures that need a fix. The OctoRepository no longer emits a `Synced` event
-  alongside `Accessible`; watch `Accessible` instead.
+  alongside `Accessible`; watch `Accessible` instead. A failure to clean up the previous target after a type
+  or `targetName` change follows the same rule (it used to be `Failed` until the next poll). An AWS lookup
+  that never reached AWS because the controller has no credentials or region is a configuration error and sets
+  `Ready=False` (it used to show a temporary "network error"); an NCP Pod Identity or Server Role endpoint that
+  does not answer is temporary.
+- **AWS and NCP status messages carry the service's error code, not its message.** AWS's message can name the
+  controller's IAM role and a session that changes on every credential refresh; it is in the controller log.
 
 - **Credentials Secrets must carry `octovault.it/repository: "true"`.** Earlier releases read any Secret an
   `OctoRepository` pointed at, which let anyone allowed to create an `OctoRepository` use a token Secret they

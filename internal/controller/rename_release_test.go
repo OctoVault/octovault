@@ -17,6 +17,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 const renamedTarget = "renamed-target"
@@ -148,10 +149,16 @@ func TestOctoVault_TargetRename_ReleaseFailureIsReported(t *testing.T) {
 		},
 	})
 
-	_, failed := reconcileOwnership(t, rec, cl, ov)
+	// 일시적인 실패이므로 백오프로 다시 시도한다(Reconcile 이 에러를 돌려준다). Ready=Unknown 으로 남긴다.
+	_, err := rec.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(ov)})
+	requireTemporaryCleanupFailure(t, err)
+
+	var failed octovaultv1alpha1.OctoVault
+	require.NoError(t, cl.Get(context.Background(), client.ObjectKeyFromObject(ov), &failed))
 	ready := meta.FindStatusCondition(failed.Status.Conditions, CondReady)
 	require.NotNil(t, ready)
 	assert.Equal(t, octovaultv1alpha1.ReasonStaleTargetCleanupFailed, ready.Reason)
+	assert.Equal(t, metav1.ConditionUnknown, ready.Status)
 	assert.Contains(t, ready.Message, "apiserver unavailable")
 
 	failing = false
