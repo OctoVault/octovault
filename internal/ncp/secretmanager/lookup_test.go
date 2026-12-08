@@ -1,7 +1,7 @@
 package ncpsm
 
 import (
-	"github.com/octovault/octovault/internal/extsrc/ttlcache"
+	"github.com/octovault/octovault/internal/ttlcache"
 
 	"context"
 	"errors"
@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -237,6 +238,25 @@ func TestGetSecret_ByNameListFailureIsNotRetriedImmediately(t *testing.T) {
 	require.EqualValues(t, 2, f.calls.Load())
 }
 
+// 목록 조회 실패는 처음 그 실패를 받은 호출자에게도, 캐시에서 받는 다음 호출자에게도 같은 문구다. 문구가 다르면
+// 실패가 이어지는 동안 listRetry 마다 status 가 두 문구 사이를 오가며 다시 쓰인다.
+func TestGetSecret_ByNameListFailureHasOneMessage(t *testing.T) {
+
+	now := time.Unix(1_800_000_000, 0)
+	f := &fakeNCP{}
+	f.handle = func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, 500, map[string]any{"error": map[string]any{"errorCode": "999"}})
+	}
+	p := newTestProvider(t, f, WithClock(func() time.Time { return now }))
+
+	_, _, first := p.GetSecret(context.Background(), "db-pass", "")
+	require.Error(t, first)
+	_, _, cached := p.GetSecret(context.Background(), "db-pass", "")
+	require.EqualValues(t, 1, f.calls.Load())
+	require.Equal(t, first.Error(), cached.Error())
+	require.ErrorContains(t, first, "not retried for")
+}
+
 // 같은 이름으로 지우고 다시 만들면 ID 가 바뀐다. 캐시한 ID 가 없다고 나오면 이름을 한 번 다시 찾는다.
 func TestGetSecret_ByNameFollowsRecreatedSecret(t *testing.T) {
 
@@ -437,4 +457,72 @@ func TestGetSecret_ByNameRejectedKeyIsNotHeldWhenTheNextKeyDiffers(t *testing.T)
 	_, _, err = p.GetSecret(context.Background(), "db-pass", "")
 	require.ErrorContains(t, err, "not retried for")
 	require.Equal(t, calls, f.calls.Load())
+}
+
+// lockedClock 뒤에서 목록을 다시 읽는 고루틴도 읽는 시계.
+type lockedClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *lockedClock) Now() time.Time {
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.now
+}
+
+func (c *lockedClock) Add(d time.Duration) {
+
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mu.Unlock()
+}
+
+// 이름 맵은 TTL 의 절반이 지나면 쓰는 동안 뒤에서 다시 읽는다. 조회는 그동안 기다리지 않고, 다시 읽기가 실패해도
+// 아직 맞는 맵을 TTL 까지 쓴다. TTL 이 지나면 맵을 버리고 기다려서 새로 읽는다.
+func TestGetSecret_ByNameMapIsRefreshedBeforeItExpires(t *testing.T) {
+
+	ctx := context.Background()
+	clk := &lockedClock{now: time.Unix(1_800_000_000, 0)}
+	f := &fakeNCP{chain: map[string]any{"active": "v"}, list: []map[string]any{secret(1, "db-pass")}}
+	p := newTestProvider(t, f, WithCache(ttlcache.Config{TTL: time.Minute}), WithClock(clk.Now))
+
+	_, _, err := p.GetSecret(ctx, "db-pass", "")
+	require.NoError(t, err)
+	require.Equal(t, 1, f.countPaths(listPath))
+
+	f.list = []map[string]any{secret(1, "db-pass"), secret(2, "new-pass")}
+	clk.Add(30 * time.Second)
+	_, _, err = p.GetSecret(ctx, "db-pass", "")
+	require.NoError(t, err, "served from the map while it is re-read")
+	require.Eventually(t, func() bool {
+		_, _, err := p.GetSecret(ctx, "new-pass", "")
+		return err == nil
+	}, 5*time.Second, 10*time.Millisecond, "the background re-read found the new secret before the TTL")
+	lists := f.countPaths(listPath)
+
+	f.handle = func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.RequestURI(), listPath) {
+
+			writeJSON(w, 500, map[string]any{"error": map[string]any{"errorCode": "999"}})
+			return
+		}
+
+		f.serveSecret(w, r)
+	}
+	clk.Add(30 * time.Second)
+	_, _, err = p.GetSecret(ctx, "new-pass", "")
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return f.countPaths(listPath) == lists+1 }, 5*time.Second, 10*time.Millisecond)
+	for range 3 {
+		_, _, err = p.GetSecret(ctx, "db-pass", "")
+		require.NoError(t, err, "a failed re-read keeps the map")
+	}
+	require.Equal(t, lists+1, f.countPaths(listPath), "and is not retried before listRetry")
+
+	clk.Add(30 * time.Second)
+	_, _, err = p.GetSecret(ctx, "db-pass", "")
+	require.ErrorContains(t, err, "errorCode=999", "past the TTL the map is gone and the list is read again")
 }

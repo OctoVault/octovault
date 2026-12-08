@@ -1,7 +1,7 @@
 package ncpsm
 
 import (
-	"github.com/octovault/octovault/internal/extsrc/ttlcache"
+	"github.com/octovault/octovault/internal/ttlcache"
 
 	"context"
 	"encoding/json"

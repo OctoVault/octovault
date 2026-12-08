@@ -3,7 +3,7 @@ package awssm
 import (
 	"github.com/stretchr/testify/require"
 
-	"github.com/octovault/octovault/internal/extsrc/ttlcache"
+	"github.com/octovault/octovault/internal/ttlcache"
 
 	"bytes"
 	"context"

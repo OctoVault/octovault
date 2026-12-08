@@ -9,10 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/sync/singleflight"
-
 	"github.com/octovault/octovault/internal/lru"
 	ovmetrics "github.com/octovault/octovault/internal/metrics"
+	"github.com/octovault/octovault/internal/ttlcache"
 
 	"github.com/octovault/octovault/internal/apierr"
 )
@@ -67,9 +66,12 @@ type AccessChecker struct {
 	ttl          time.Duration
 	negativeTTL  time.Duration
 	transientTTL time.Duration
-	cache        *lru.Cache[accessEntry]
-	inflight     singleflight.Group
+	cache        *ttlcache.Cache[accessResult]
 	now          func() time.Time
+
+	// userOwners owner 가 조직이 아니라 개인 계정으로 확인됐는지(키는 캐시와 같다). 검증 결과보다 오래 기억한다.
+	// 결과가 만료되거나 캐시하지 않는 결과(rate limit)로 바뀌어도, 다음 검증에서 조직 프로브를 건너뛰어 요청 1개를 아낀다.
+	userOwners *lru.Cache[bool]
 }
 
 // AccessResult 검증 성공 시 함께 알 수 있는 정보.
@@ -153,14 +155,10 @@ func transientAccess(spec probeSpec, err error) error {
 	return err
 }
 
-type accessEntry struct {
-	err       error
-	result    AccessResult
-	expiresAt time.Time
-
-	// preferUser 이 owner 가 조직이 아니라 개인 계정으로 확인된 경우 true.
-	// 다음 검증에서 조직 프로브를 건너뛰어 요청 1개를 아낀다.
-	preferUser bool
+// accessResult 캐시하는 검증 결과와, 그 결과를 낸 토큰의 지문(revalidate 가 TokenGate 에 물어볼 때 쓴다).
+type accessResult struct {
+	result AccessResult
+	fp     tokenFingerprint
 }
 
 func NewAccessChecker(opts AccessOptions) *AccessChecker {
@@ -188,15 +186,34 @@ func NewAccessChecker(opts AccessOptions) *AccessChecker {
 		transientTTL = DefaultAccessTransientTTL
 	}
 
-	return &AccessChecker{
+	a := &AccessChecker{
 		baseURL:      base,
 		api:          api,
 		ttl:          ttl,
 		negativeTTL:  negTTL,
 		transientTTL: transientTTL,
-		cache:        lru.New[accessEntry](opts.CacheEntries),
 		now:          api.gate.now,
+		userOwners:   lru.New[bool](opts.CacheEntries),
 	}
+	// 결과마다 캐시할 기간은 load 가 cacheTTLFor 로 정한다. 여기 주는 TTL 은 쓰지 않는다.
+	a.cache = ttlcache.New(ttl,
+		ttlcache.WithMaxEntries[accessResult](opts.CacheEntries),
+		ttlcache.WithClock[accessResult](api.gate.now),
+		ttlcache.WithRevalidate(a.revalidate),
+		ttlcache.WithLookupHook[accessResult](countLookup))
+
+	return a
+}
+
+// countLookup 검증 캐시의 hit/miss 를 센다. 진행 중인 검증에 합류한 호출자는 miss 다.
+func countLookup(hit bool) {
+	if hit {
+
+		ovmetrics.CredentialCheckCacheTotal.WithLabelValues("hit").Inc()
+		return
+	}
+
+	ovmetrics.CredentialCheckCacheTotal.WithLabelValues("miss").Inc()
 }
 
 // CheckAccess controller.OrgAccessChecker 를 만족한다.
@@ -218,101 +235,38 @@ func (a *AccessChecker) CheckAccess(ctx context.Context, org, token string) (Acc
 	fp := fingerprintOf(token)
 	key := fp.scopedKey(owner)
 
-	if e, ok := a.fresh(key, fp); ok {
-
-		ovmetrics.CredentialCheckCacheTotal.WithLabelValues("hit").Inc()
-
-		return e.result, cachedError(e, a.now())
-	}
-
-	ovmetrics.CredentialCheckCacheTotal.WithLabelValues("miss").Inc()
-
-	if err := ctx.Err(); err != nil {
-
-		return AccessResult{}, err
-	}
-
-	pctx := context.WithoutCancel(ctx)
-	ch := a.inflight.DoChan(key, func() (v any, err error) {
-		// singleflight 가 따로 띄운 고루틴이라 여기서 난 panic 은 reconcile 의 recover 가 잡지 못하고
-		// 프로세스를 죽인다. 해당 검증만 실패하게 한다.
-		defer func() {
-			if r := recover(); r != nil {
-
-				err = fmt.Errorf("access check panicked: %v", r)
-			}
-		}()
-
-		// 앞선 호출이 방금 채웠을 수 있다.
-		if e, ok := a.fresh(key, fp); ok {
-
-			return e, nil
-		}
-
-		return a.refresh(pctx, key, owner, token), nil
+	v, exp, err := a.cache.Fetch(ctx, key, func(ctx context.Context) (accessResult, time.Duration, error) {
+		return a.load(ctx, key, owner, token, fp)
 	})
 
-	select {
-	case <-ctx.Done():
-		return AccessResult{}, ctx.Err()
-
-	case res := <-ch:
-		if res.Err != nil {
-
-			return AccessResult{}, res.Err
-		}
-
-		e, _ := res.Val.(accessEntry)
-
-		return e.result, cachedError(e, a.now())
-	}
+	return v.result, cachedError(err, exp, a.now())
 }
 
-// fresh 아직 만료되지 않은 캐시 항목.
+// revalidate 캐시한 결과를 쓰지 않고 다시 검증할지.
 //
-// 성공 항목은 TokenGate 가 이 토큰을 막고 있으면(401 로 거절했거나 rate limit 대기 중) 쓰지 않는다. 토큰이 유효한지는
+// 성공 결과는 TokenGate 가 이 토큰을 막고 있으면(401 로 거절했거나 rate limit 대기 중) 쓰지 않는다. 토큰이 유효한지는
 // 게이트 한 곳이 정한다. 다른 클라이언트(Fetcher)가 받은 401 을 모른 채 캐시된 성공을 돌려주면, 그 토큰을 쓰는
-// OctoVault 가 모두 실패하는 동안 OctoRepository 는 TTL 내내 접근 가능하다고 보고한다. 쓰지 않은 항목은 캐시에서
-// 놓친 것처럼 다시 검증하고, 게이트가 보내지 않고 거절한 결과가 그 자리를 채운다.
-func (a *AccessChecker) fresh(key string, fp tokenFingerprint) (accessEntry, bool) {
+// OctoVault 가 모두 실패하는 동안 OctoRepository 는 TTL 내내 접근 가능하다고 보고한다. 쓰지 않은 결과는 캐시에서
+// 놓친 것처럼 다시 검증하고, 게이트가 보내지 않고 거절한 결과가 그 자리를 대신한다(캐시하지 않는 rate limit 이면
+// 그 자리를 비운다).
+func (a *AccessChecker) revalidate(v accessResult, err error) bool {
 
-	e, ok := a.cache.Get(key)
-	if !ok || !a.now().Before(e.expiresAt) {
-
-		return accessEntry{}, false
-	}
-
-	if e.err == nil && a.api.gate.blocks(fp) {
-
-		return accessEntry{}, false
-	}
-
-	return e, true
+	return err == nil && a.api.gate.blocks(v.fp)
 }
 
-// refresh 프로브하고 결과를 캐시에 넣는다. 만료된 항목도 preferUser 기억을 위해 읽는다.
-func (a *AccessChecker) refresh(ctx context.Context, key, owner, token string) accessEntry {
+// load 프로브하고 결과를 캐시할 기간(cacheTTLFor)과 함께 돌려준다. 결과와 별도로 owner 가 개인 계정인지 기억한다.
+func (a *AccessChecker) load(ctx context.Context, key, owner, token string, fp tokenFingerprint) (accessResult, time.Duration, error) {
 
-	prev, hadPrev := a.cache.Get(key)
+	preferUser, _ := a.userOwners.Get(key)
 
 	outcome, err := a.probe(ctx, probeTarget{
 		owner:      owner,
 		token:      token,
-		preferUser: hadPrev && prev.preferUser,
+		preferUser: preferUser,
 	})
+	a.userOwners.Put(key, outcome.preferUser)
 
-	// 만료 시각은 응답을 받은 뒤의 시각으로 잡는다. 프로브가 오래 걸려도 캐시 기간이 줄지 않는다.
-	// rate limit 은 TTL 0 으로 넣는다. TokenGate 가 리셋 시각까지 요청 없이 거절한다. 항목은 남겨 두어야
-	// preferUser 기억이 사라지지 않는다.
-	entry := accessEntry{
-		err:        err,
-		result:     AccessResult{LimitedToPublic: outcome.limitedToPublic},
-		expiresAt:  a.now().Add(a.cacheTTLFor(err)),
-		preferUser: outcome.preferUser,
-	}
-	a.cache.Put(key, entry)
-
-	return entry
+	return accessResult{result: AccessResult{LimitedToPublic: outcome.limitedToPublic}, fp: fp}, a.cacheTTLFor(err), err
 }
 
 type probeTarget struct {
@@ -326,19 +280,19 @@ type probeOutcome struct {
 	limitedToPublic bool
 }
 
-// cachedError 캐시된 실패를 돌려준다. 일시적 실패는 RetryAfter 를 지금 기준으로 다시 계산한다. 처음 계산한
-// 값을 그대로 돌려주면 캐시에 오래 머물수록 호출자가 만료 시각을 넘겨서까지 기다린다. rate limit 은 캐시하지
-// 않는다(TokenGate 가 남은 시간으로 다시 계산해 준다).
-func cachedError(e accessEntry, now time.Time) error {
-	if te, ok := errors.AsType[*TransientAccessError](e.err); ok {
+// cachedError 검증 실패를 돌려준다. 캐시한 일시적 실패는 RetryAfter 를 그 결과가 만료되는 시각(exp)까지 남은
+// 시간으로 다시 계산한다. 처음 계산한 값을 그대로 돌려주면 캐시에 오래 머물수록 호출자가 만료 시각을 넘겨서까지
+// 기다린다. rate limit 은 캐시하지 않는다(TokenGate 가 남은 시간으로 다시 계산해 준다).
+func cachedError(err error, exp, now time.Time) error {
+	if te, ok := errors.AsType[*TransientAccessError](err); ok && !exp.IsZero() {
 
 		fresh := *te
-		fresh.RetryAfter = max(e.expiresAt.Sub(now), time.Second)
+		fresh.RetryAfter = max(exp.Sub(now), time.Second)
 
 		return &fresh
 	}
 
-	return e.err
+	return err
 }
 
 // probe 접근 가능 여부를 실제로 확인한다.

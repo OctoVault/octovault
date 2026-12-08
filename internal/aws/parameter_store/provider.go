@@ -8,8 +8,8 @@ import (
 	"strings"
 
 	"github.com/octovault/octovault/internal/extsrc"
-	"github.com/octovault/octovault/internal/extsrc/ttlcache"
 	ovmetrics "github.com/octovault/octovault/internal/metrics"
+	"github.com/octovault/octovault/internal/ttlcache"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"

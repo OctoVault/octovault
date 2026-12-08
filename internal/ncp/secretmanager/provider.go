@@ -26,10 +26,10 @@ import (
 	"time"
 
 	"github.com/octovault/octovault/internal/extsrc"
-	"github.com/octovault/octovault/internal/extsrc/ttlcache"
 	ovmetrics "github.com/octovault/octovault/internal/metrics"
 	"github.com/octovault/octovault/internal/ncp/signer"
 	"github.com/octovault/octovault/internal/redirect"
+	"github.com/octovault/octovault/internal/ttlcache"
 
 	"github.com/octovault/octovault/internal/apierr"
 )
@@ -78,8 +78,8 @@ const (
 	// 값 하나를 읽는 시간(ttlcache.DefaultLoadTimeout)보다 길게 준다.
 	namesLoadTimeout = 3 * time.Minute
 
-	// listRetryAfter 목록 조회가 실패하면 이 시간(과 TTL 중 짧은 쪽) 동안 다시 요청하지 않고 같은 에러를
-	// 돌려준다. 실패는 캐시에 남지 않으므로, 막지 않으면 이름을 쓰는 OctoVault 마다 reconcile 할 때마다
+	// listRetryAfter 목록 조회가 실패하면 그 에러를 이 시간(과 TTL 중 짧은 쪽) 동안 이름 맵 자리에 캐시해, 그동안은
+	// 다시 요청하지 않고 같은 에러를 돌려준다. 캐시하지 않으면 이름을 쓰는 OctoVault 마다 reconcile 할 때마다
 	// 목록 전체를 다시 읽는다(권한이 없을 때도 마찬가지다).
 	listRetryAfter = 30 * time.Second
 
@@ -145,14 +145,11 @@ type Provider struct {
 	cacheOpts ttlcache.Config
 	cache     *ttlcache.Cache[secretEntry]
 
-	// names 이름 -> 목록 항목. 키는 하나(namesKey)다. 같은 이름이 여럿이면 ID 를 비워 둔다.
-	names *ttlcache.Cache[map[string]listedSecret]
-
-	// listFail 마지막 목록 조회 실패와, 그 에러를 그대로 돌려줄 기한.
-	listFailMu    sync.Mutex
-	listFailErr   error
-	listFailUntil time.Time
-	listRetry     time.Duration
+	// names 이름 -> 목록 항목. 키는 하나(namesKey)다. 같은 이름이 여럿이면 ID 를 비워 둔다. 목록 조회의 실패도
+	// listRetry 동안 이 자리에 캐시한다(loadNames).
+	names     *ttlcache.Cache[map[string]listedSecret]
+	namesTTL  time.Duration
+	listRetry time.Duration
 
 	// relist 이름 맵을 버리고 다시 읽을 수 있는 가장 이른 시각(relistAllowed).
 	relistMu    sync.Mutex
@@ -219,9 +216,15 @@ func New(endpoint string, keys KeySource, opts ...Option) (*Provider, error) {
 	ttl := cacheCfg.TTL
 	p.cache = ttlcache.NewFromConfig(cacheCfg,
 		ttlcache.WithEvictHook[secretEntry](ovmetrics.CacheEvictHook(extsrc.ProviderNcpSecretManager)))
+	// 이름 맵은 TTL 의 절반이 지나면 쓰는 동안 뒤에서 다시 읽는다. 만료될 때마다 목록 전체(최대 MaxListPages 번의
+	// 요청)를 읽는 동안 이름 조회가 모두 기다리지 않게 하고, 다시 읽기가 한 번 실패해도 아직 맞는 맵을 TTL 까지 쓴다.
+	// 만료는 그대로 TTL 이라 새로 만든 시크릿은 여전히 TTL 안에 보인다. 이름과 ID 뿐이라 낡은 맵을 잠시 더 써도 된다.
+	// 값 캐시에는 쓰지 않는다(만료된 값은 바로 지운다).
 	p.names = ttlcache.New(ttl,
 		ttlcache.WithLoadTimeout[map[string]listedSecret](namesLoadTimeout),
-		ttlcache.WithClock[map[string]listedSecret](cacheCfg.Now))
+		ttlcache.WithClock[map[string]listedSecret](cacheCfg.Now),
+		ttlcache.WithRefreshAhead[map[string]listedSecret](ttl/2))
+	p.namesTTL = ttl
 	p.listRetry = min(listRetryAfter, ttl)
 	p.relistEvery = min(relistInterval, ttl)
 
@@ -390,30 +393,31 @@ func (p *Provider) secretID(ctx context.Context, s string) (listedSecret, error)
 	return listed, nil
 }
 
-// lookupNames 이름 맵. 최근에 목록 조회가 실패했으면 다시 요청하지 않고 그 에러를 돌려준다.
+// lookupNames 이름 맵. 최근에 목록 조회가 실패했으면 다시 요청하지 않고 캐시한 그 에러를 돌려준다.
 func (p *Provider) lookupNames(ctx context.Context) (map[string]listedSecret, error) {
 
-	p.listFailMu.Lock()
-	if err := p.listFailErr; err != nil && p.now().Before(p.listFailUntil) {
-
-		p.listFailMu.Unlock()
-		return nil, err
-	}
-	p.listFailMu.Unlock()
-
-	names, err := p.names.Get(ctx, namesKey, p.listNames)
-	// 호출자의 ctx 가 끝나서 난 에러는 목록 조회의 실패가 아니므로 기억하지 않는다. 다음 요청이 다른 키를 쓰는
-	// 401 도 기억하지 않는다. 기억하면 키가 바뀐 뒤에도 listRetry 동안 이름 조회가 모두 같은 401 로 실패한다.
-	if err != nil && ctx.Err() == nil && !isKeyReplaced(err) {
-
-		p.listFailMu.Lock()
-		// 다시 시도할 시각을 문구에 넣지 않는다. 그 시각은 실패할 때마다 달라져, 같은 실패인데도 status 를 매번 다시 쓴다.
-		p.listFailErr = fmt.Errorf("%w (not retried for %s)", err, p.listRetry)
-		p.listFailUntil = p.now().Add(p.listRetry)
-		p.listFailMu.Unlock()
-	}
+	names, _, err := p.names.Fetch(ctx, namesKey, p.loadNames)
 
 	return names, err
+}
+
+// loadNames 목록을 읽어 이름 맵을 만들고, 그 결과를 캐시할 기간을 정한다. 성공은 TTL, 실패는 listRetry 동안이다.
+//
+// 다음 요청이 다른 키를 쓰는 401 은 캐시하지 않는다. 캐시하면 키가 바뀐 뒤에도 listRetry 동안 이름 조회가 모두 같은
+// 401 로 실패한다. 호출자의 ctx 가 끝난 것은 목록 조회의 실패가 아니다. 목록은 호출자의 취소와 끊은 ctx 로 읽으므로
+// (ttlcache) 그 취소가 여기 에러로 오지 않는다.
+func (p *Provider) loadNames(ctx context.Context) (map[string]listedSecret, time.Duration, error) {
+
+	names, err := p.listNames(ctx)
+	switch {
+	case err == nil:
+		return names, p.namesTTL, nil
+	case isKeyReplaced(err):
+		return nil, 0, err
+	}
+
+	// 다시 시도할 시각을 문구에 넣지 않는다. 그 시각은 실패할 때마다 달라져, 같은 실패인데도 status 를 매번 다시 쓴다.
+	return nil, p.listRetry, fmt.Errorf("%w (not retried for %s)", err, p.listRetry)
 }
 
 // isKeyReplaced NCP 가 키를 거절했고 다음 요청은 다른 키를 쓴다(getJSON 참고).

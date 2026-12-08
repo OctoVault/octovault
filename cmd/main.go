@@ -33,8 +33,8 @@ import (
 	awsps "github.com/octovault/octovault/internal/aws/parameter_store"
 	awssm "github.com/octovault/octovault/internal/aws/secret_manager"
 	"github.com/octovault/octovault/internal/config"
-	"github.com/octovault/octovault/internal/extsrc/ttlcache"
 	"github.com/octovault/octovault/internal/github"
+	"github.com/octovault/octovault/internal/ttlcache"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"

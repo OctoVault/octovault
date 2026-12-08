@@ -10,8 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/octovault/octovault/internal/config/configtest"
-	"github.com/octovault/octovault/internal/extsrc/ttlcache"
 	"github.com/octovault/octovault/internal/github"
+	"github.com/octovault/octovault/internal/ttlcache"
 )
 
 func envMap(m map[string]string) func(string) string {

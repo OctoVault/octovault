@@ -3,9 +3,9 @@ package main
 import (
 	"github.com/octovault/octovault/internal/config"
 	"github.com/octovault/octovault/internal/controller"
-	"github.com/octovault/octovault/internal/extsrc/ttlcache"
 	"github.com/octovault/octovault/internal/ncp/credentials"
 	ncpsm "github.com/octovault/octovault/internal/ncp/secretmanager"
+	"github.com/octovault/octovault/internal/ttlcache"
 )
 
 // newNcpSecretManager NCP Secret Manager provider 를 만든다. c.Enabled 가 false 면 nil, nil (NCP 로 가는 요청이

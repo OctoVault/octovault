@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/octovault/octovault/internal/extsrc/ttlcache"
 	"github.com/octovault/octovault/internal/github"
+	"github.com/octovault/octovault/internal/ttlcache"
 )
 
 // Config 컨트롤러가 환경 변수로 받는 설정. Load 가 시작할 때 한 번 모두 읽고 검사하며, 그 뒤로 환경

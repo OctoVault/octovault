@@ -770,7 +770,9 @@ request sent to another host could be replayed to NCP within 5 minutes to read t
 
 `name` takes a secret name (3-15 characters) or a secret ID (64 hex characters); they are told apart by length.
 A name is resolved with the list API, read to the end (at most 50 pages of 20), and the name → ID map is cached
-for `NCP_SM_TTL`, so a newly created secret can be found by name after up to one TTL. If two secrets share a
+for `NCP_SM_TTL`, so a newly created secret can be found by name after up to one TTL. Once half the TTL has
+passed, a lookup re-reads the map in the background and does not wait for it; if that re-read fails, the previous
+map is used until the TTL ends. If two secrets share a
 name, the item fails and asks for the ID. Names are case-sensitive. If the ID found for a name no longer
 exists (the secret was deleted and recreated under the same name), the name is looked up again once. A failed
 list call is not retried for 30 seconds (or `NCP_SM_TTL` if shorter). With more than 1,000 secrets, use IDs.

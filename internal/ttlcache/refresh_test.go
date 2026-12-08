@@ -1,0 +1,180 @@
+package ttlcache
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// clock 테스트용 시계. 뒤에서 다시 읽는 고루틴도 읽으므로 잠근다.
+type clock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *clock) Now() time.Time {
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.now
+}
+
+func (c *clock) Add(d time.Duration) {
+
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mu.Unlock()
+}
+
+// fixed 기간 ttl 로 v 를 돌려주는 LoadFunc. 부를 때마다 n 을 센다.
+func fixed(n *atomic.Int32, v string, ttl time.Duration, err error) LoadFunc[string] {
+	return func(context.Context) (string, time.Duration, error) {
+		n.Add(1)
+
+		return v, ttl, err
+	}
+}
+
+// 저장한 지 refresh-ahead 기간이 지나면 기다리지 않고 지금 값을 돌려주고, 뒤에서 다시 읽어 바꾼다.
+func TestRefreshAhead_ServesTheValueAndReloadsInBackground(t *testing.T) {
+
+	ctx := context.Background()
+	clk := &clock{now: time.Unix(1_700_000_000, 0)}
+	c := New(time.Minute, WithClock[string](clk.Now), WithRefreshAhead[string](30*time.Second))
+
+	var loads atomic.Int32
+	_, _, err := c.Fetch(ctx, "k", fixed(&loads, "v1", time.Minute, nil))
+	require.NoError(t, err)
+
+	clk.Add(30 * time.Second)
+	release := make(chan struct{})
+	slow := func(context.Context) (string, time.Duration, error) {
+		loads.Add(1)
+		<-release
+
+		return "v2", time.Minute, nil
+	}
+	v, exp, err := c.Fetch(ctx, "k", slow)
+	require.NoError(t, err)
+	assert.Equal(t, "v1", v, "the caller does not wait for the refresh")
+	assert.Equal(t, clk.Now().Add(30*time.Second), exp)
+
+	// 다시 읽는 동안의 조회는 새로 다시 읽지 않는다.
+	v, _, _ = c.Fetch(ctx, "k", slow)
+	assert.Equal(t, "v1", v)
+
+	close(release)
+	require.Eventually(t, func() bool {
+		v, _, _ := c.Fetch(ctx, "k", fixed(&loads, "unused", time.Minute, nil))
+		return v == "v2"
+	}, 5*time.Second, 10*time.Millisecond)
+	assert.EqualValues(t, 2, loads.Load(), "one background reload")
+}
+
+// 뒤에서 다시 읽기가 실패하면 있던 값을 두고, 그 실패의 기간이 지날 때까지 다시 시도하지 않는다.
+func TestRefreshAhead_FailedReloadKeepsTheValue(t *testing.T) {
+
+	ctx := context.Background()
+	clk := &clock{now: time.Unix(1_700_000_000, 0)}
+	c := New(time.Minute, WithClock[string](clk.Now), WithRefreshAhead[string](30*time.Second))
+
+	var loads atomic.Int32
+	_, _, err := c.Fetch(ctx, "k", fixed(&loads, "v1", time.Minute, nil))
+	require.NoError(t, err)
+
+	clk.Add(30 * time.Second)
+	failing := fixed(&loads, "", 10*time.Second, errors.New("list failed"))
+	v, _, err := c.Fetch(ctx, "k", failing)
+	require.NoError(t, err)
+	assert.Equal(t, "v1", v)
+	require.Eventually(t, func() bool { return loads.Load() == 2 }, 5*time.Second, 10*time.Millisecond)
+	waitIdle(t, c, "k")
+
+	clk.Add(5 * time.Second)
+	v, _, err = c.Fetch(ctx, "k", failing)
+	require.NoError(t, err)
+	assert.Equal(t, "v1", v, "the failed refresh kept the value")
+	waitIdle(t, c, "k")
+	assert.EqualValues(t, 2, loads.Load(), "not retried within the failure's TTL")
+
+	clk.Add(5 * time.Second)
+	_, _, _ = c.Fetch(ctx, "k", failing)
+	require.Eventually(t, func() bool { return loads.Load() == 3 }, 5*time.Second, 10*time.Millisecond)
+}
+
+// 다시 읽기가 계속 실패해도 TTL 이 지나면 값은 지워지고, 다음 조회는 기다려서 새로 읽는다.
+func TestRefreshAhead_TTLStillDropsTheValue(t *testing.T) {
+
+	ctx := context.Background()
+	clk := &clock{now: time.Unix(1_700_000_000, 0)}
+	c := New(time.Minute, WithClock[string](clk.Now), WithRefreshAhead[string](30*time.Second))
+
+	var loads atomic.Int32
+	_, _, err := c.Fetch(ctx, "k", fixed(&loads, "v1", time.Minute, nil))
+	require.NoError(t, err)
+
+	clk.Add(time.Minute)
+	_, _, err = c.Fetch(ctx, "k", fixed(&loads, "", 0, errors.New("list failed")))
+	require.ErrorContains(t, err, "list failed", "an expired value is not served")
+	assert.Equal(t, 0, c.Len())
+}
+
+// refresh-ahead 를 켜지 않은 캐시는 만료 전에 다시 읽지 않는다.
+func TestRefreshAhead_OffByDefault(t *testing.T) {
+
+	ctx := context.Background()
+	clk := &clock{now: time.Unix(1_700_000_000, 0)}
+	c := New(time.Minute, WithClock[string](clk.Now))
+
+	var loads atomic.Int32
+	_, _, err := c.Fetch(ctx, "k", fixed(&loads, "v1", time.Minute, nil))
+	require.NoError(t, err)
+
+	clk.Add(59 * time.Second)
+	_, _, _ = c.Fetch(ctx, "k", fixed(&loads, "v2", time.Minute, nil))
+	waitIdle(t, c, "k")
+	assert.EqualValues(t, 1, loads.Load())
+}
+
+// 앞선 다시 읽기가 이미 값을 바꿨으면, 그 전에 낡은 값을 본 조회가 시작한 다시 읽기는 읽지 않는다. 다시 읽기가
+// 끝나는 것과 조회가 낡은 값을 본 것이 엇갈리면 같은 값을 연달아 두 번 읽는다.
+func TestRefreshAhead_SkipsWhenAlreadyRefreshed(t *testing.T) {
+
+	ctx := context.Background()
+	clk := &clock{now: time.Unix(1_700_000_000, 0)}
+	c := New(time.Minute, WithClock[string](clk.Now), WithRefreshAhead[string](30*time.Second))
+
+	var loads atomic.Int32
+	_, _, err := c.Fetch(ctx, "k", fixed(&loads, "v1", time.Minute, nil))
+	require.NoError(t, err)
+
+	clk.Add(30 * time.Second)
+	_, err = c.Reload(ctx, "k", func(context.Context) (string, error) { return "v2", nil })
+	require.NoError(t, err)
+
+	// 다시 읽기 전에 v1 을 본 조회가 시작한 다시 읽기.
+	res := <-c.flight(ctx, "k", refreshDue, fixed(&loads, "v3", time.Minute, nil))
+	require.NoError(t, res.Err)
+	assert.EqualValues(t, 1, loads.Load(), "the entry is no longer due")
+	v, _, _ := c.Fetch(ctx, "k", fixed(&loads, "unused", time.Minute, nil))
+	assert.Equal(t, "v2", v)
+}
+
+// waitIdle key 를 뒤에서 다시 읽는 load 가 끝날 때까지 기다린다.
+func waitIdle(t *testing.T, c *Cache[string], key string) {
+	t.Helper()
+
+	require.Eventually(t, func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		_, busy := c.flights[reloadKey(key)]
+		return !busy
+	}, 5*time.Second, time.Millisecond)
+}
