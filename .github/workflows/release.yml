@@ -13,6 +13,7 @@ on:
 
 env:
   IMAGE_REPO: ghcr.io/octovault/octovault-operator
+  PLATFORMS: linux/amd64,linux/arm64
 
 permissions:
   contents: read
@@ -23,12 +24,22 @@ jobs:
     runs-on: ubuntu-latest
     # 차트 작업과 같은 환경. 릴리스 승인과 보호 규칙이 둘 다에 걸린다.
     environment: production
+    # id-token: write 는 keyless 서명(cosign)이 GitHub OIDC 토큰으로 Sigstore 인증서를 받는 데 쓴다. 이 job 에만 준다.
     permissions:
       contents: read
       packages: write
+      id-token: write
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # govulncheck 는 Makefile 이 정한 버전(GOVULNCHECK_VERSION)을 go run 으로 받는다.
+      - name: Setup Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
 
       # latest 는 이 릴리스가 저장소의 latest 릴리스일 때만 붙인다. GitHub 의 latest 는
       # prerelease 와 draft 를 제외하고 릴리스의 "Set as latest release" 선택을 따르므로,
@@ -102,27 +113,82 @@ jobs:
             exit 1
           fi
 
-      - name: Promote the existing image to latest
-        if: steps.existing.outputs.digest != '' && steps.latest.outputs.is_latest == 'true'
-        env:
-          DIGEST: ${{ steps.existing.outputs.digest }}
-        run: docker buildx imagetools create --tag "${IMAGE_REPO}:latest" "${IMAGE_REPO}@${DIGEST}"
-
-      - name: Build & Push (multi-arch)
+      # 새 이미지는 태그 없이 digest 로만 올린다. 아래에서 바로 이 digest 의 바이너리를 꺼내 검사하고 서명한 뒤에야 태그를
+      # 붙이므로, 검사한 바이트가 곧 서명하고 내보내는 바이트이고, 검사를 통과하지 못한 이미지는 어떤 태그로도 받을 수 없다
+      # (레지스트리에는 태그 없는 매니페스트로만 남는다). SBOM 과 provenance(mode=max: 빌드 인자, 소스 커밋, 빌더까지)를
+      # 이미지 인덱스에 attestation 으로 함께 올린다.
+      - name: Build & Push by digest (multi-arch)
+        id: build
         if: steps.existing.outputs.digest == ''
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: ./Dockerfile
-          push: true
-          platforms: linux/amd64,linux/arm64
+          platforms: ${{ env.PLATFORMS }}
           build-args: |
             TARGETOS=linux
             VERSION=${{ github.event.release.tag_name }}
-          tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=${{ env.IMAGE_REPO }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=registry,ref=${{ env.IMAGE_REPO }}:buildcache
           cache-to: type=registry,ref=${{ env.IMAGE_REPO }}:buildcache,mode=max
+          sbom: true
+          provenance: mode=max
+
+      # 방금 올린 이미지든 재사용하는 이미지든 그 digest 에서 플랫폼마다 manager 를 꺼내 govulncheck -mode=binary 로 검사한다.
+      # 재사용하는 이미지도 latest 를 붙이기 전에 다시 검사한다. prerelease 를 낸 뒤 공개된 취약점이 있을 수 있다.
+      - name: Scan the image's binaries
+        env:
+          DIGEST: ${{ steps.existing.outputs.digest || steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          for platform in ${PLATFORMS//,/ }; do
+            id="$(docker create --platform "${platform}" "${IMAGE_REPO}@${DIGEST}")"
+            docker cp "${id}:/manager" "${RUNNER_TEMP}/manager"
+            docker rm "${id}" > /dev/null
+            make vulncheck-binary BINARY="${RUNNER_TEMP}/manager"
+          done
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      # 검사한 digest 에 keyless 로 서명한다(GitHub OIDC → Sigstore, 서명은 Rekor 투명성 로그에 남는다). 태그에 서명하면
+      # 서명과 push 사이에 태그가 다른 이미지를 가리킬 수 있다. 재사용하는 이미지는 이 워크플로가 서명했는지 먼저 확인하고,
+      # 서명이 없을 때만 서명한다. 서명을 넣기 전의 워크플로로 만든 이미지(예: 그때의 prerelease)를 승격하면 서명 없는
+      # digest 에 latest 가 붙기 때문이다. 서명은 더하기만 하므로 검사를 마친 같은 digest 에 나중에 서명해도 안전하다.
+      # SBOM 과 provenance 는 빌드할 때만 붙으므로, 그런 이미지에는 없다(필요하면 새 태그로 다시 빌드한다).
+      - name: Sign the image
+        env:
+          DIGEST: ${{ steps.existing.outputs.digest || steps.build.outputs.digest }}
+          REUSED: ${{ steps.existing.outputs.digest != '' }}
+        run: |
+          set -euo pipefail
+          identity="^https://github\.com/${GITHUB_REPOSITORY}/\.github/workflows/release\.yml@refs/tags/"
+          if [ "${REUSED}" = "true" ] && cosign verify "${IMAGE_REPO}@${DIGEST}" \
+              --certificate-identity-regexp "${identity}" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null; then
+            echo "${IMAGE_REPO}@${DIGEST} is already signed by this workflow."
+            exit 0
+          fi
+          cosign sign --yes "${IMAGE_REPO}@${DIGEST}"
+
+      # 태그는 검사와 서명을 마친 digest 에만 붙인다. imagetools create 는 소스가 하나이고 annotation 이 없으면 원래 인덱스를
+      # 그대로 올리므로(buildx util/imagetools/create.go: "on single source, return original bytes") 태그가 가리키는 digest 가
+      # 서명한 digest 와 같다. 재사용하는 이미지에는 이 릴리스의 태그가 이미 있어, latest 를 붙일 때만 돈다.
+      - name: Tag the image
+        if: steps.existing.outputs.digest == '' || steps.latest.outputs.is_latest == 'true'
+        env:
+          DIGEST: ${{ steps.existing.outputs.digest || steps.build.outputs.digest }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          args=()
+          while IFS= read -r tag; do
+            if [ -n "${tag}" ]; then
+              args+=(--tag "${tag}")
+            fi
+          done <<< "${TAGS}"
+          docker buildx imagetools create "${args[@]}" "${IMAGE_REPO}@${DIGEST}"
 
   chart:
     name: Validate & Push Helm Chart
@@ -135,6 +201,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Set up Helm
         uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1

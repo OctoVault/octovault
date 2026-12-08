@@ -1,6 +1,10 @@
 # Image URL to use all building/pushing image targets
+# IMG 기본값 controller 는 kubebuilder 스캐폴드처럼 어느 레지스트리에도 올릴 수 없는 로컬 이름이다(docker push 는 Docker Hub 의
+# library/controller 로 가서 거부된다). 릴리스 저장소를 기본으로 두면 make docker-push/docker-buildx 가 검사도 서명도 거치지 않은
+# 이미지로 사용자가 받는 :latest 를 덮어쓴다. 릴리스 이미지는 release.yml 만 낸다(test/ci TestPushTargetsDoNotDefaultToTheReleaseImage).
+# 사용자가 받는 기본 이미지(config/manager/kustomization.yaml, 차트)는 릴리스 저장소다(test/chart TestImageMatchesKustomizeAndRelease).
 TAG ?= latest
-IMG ?= octovault/octovault
+IMG ?= controller
 
 # Get the currently used golang install path (in GOPATH/bin, unless GOBIN is set)
 ifeq (,$(shell go env GOBIN))
@@ -66,9 +70,11 @@ verify-generated: manifests generate helm-sync-crds fmt ## Fail if generated fil
 		exit 1; \
 	fi
 
+# -race: 컨트롤러는 여러 고루틴(워커, 캐시, 토큰 게이트)이 같은 값을 다룬다. 데이터 경쟁은 race detector 없이는
+# 드물게 틀린 값으로만 드러나므로 CI 와 로컬의 make test 모두 켠다.
 .PHONY: test
-test: manifests generate fmt vet setup-envtest ## Run tests.
-	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out
+test: manifests generate fmt vet setup-envtest kustomize ## Run tests.
+	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test -race $$(go list ./... | grep -v /e2e) -coverprofile cover.out
 
 # 테스트 파일(_test.go)이 존재하는 패키지만 선별
 TEST_PKGS := $(shell go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' ./... | grep -v -E '/e2e')
@@ -130,6 +136,13 @@ lint-fix: golangci-lint ## Run golangci-lint linter and perform fixes
 vulncheck: ## Report known vulnerabilities reachable from the code (Go modules and standard library)
 	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 
+# vulncheck 는 소스의 호출 경로로 판단한다. vulncheck-binary 는 빌드한 manager 바이너리(BINARY)에 실제로 링크된 심볼과
+# 그 바이너리를 빌드한 Go(표준 라이브러리) 버전을 본다. 이미지를 만드는 워크플로가 이미지 안의 바이너리를 검사한다.
+.PHONY: vulncheck-binary
+vulncheck-binary: ## Report known vulnerabilities in a built manager binary (BINARY=path to the binary)
+	$(if $(BINARY),,$(error set BINARY to the manager binary to scan))
+	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) -mode=binary "$(BINARY)"
+
 .PHONY: lint-config
 lint-config: golangci-lint ## Verify golangci-lint linter configuration
 	$(GOLANGCI_LINT) config verify
@@ -161,20 +174,36 @@ docker-push: ## Push docker image with the manager.
 # - have enabled BuildKit. More info: https://docs.docker.com/develop/develop-images/build_enhancements/
 # - be able to push the image to your registry (i.e. if you do not set a valid value via IMG=<myregistry/image:<tag>> then the export will fail)
 # To adequately provide solutions that are compatible with multiple platforms, you should consider using this option.
+# The Dockerfile already builds on ${BUILDPLATFORM} and cross-compiles.
+# 빌드나 push 가 실패하면 make 도 실패한다. builder 는 trap 으로 성공하든 실패하든 지우고, buildx use 대신 --builder 로
+# 골라 사용자의 현재 builder 를 바꾸지 않는다. 레시피 셸(SHELL, bash)은 INT, TERM, HUP 으로 끝날 때도 EXIT trap 을 돌린다.
+# 그래도 trap 이 돌 수 없게 끝나면(SIGKILL, 러너나 머신 종료) builder 가 남으므로, 있으면 그 builder 를 쓰고 없을 때만 만든다.
 PLATFORMS ?= linux/arm64,linux/amd64,linux/s390x,linux/ppc64le
 .PHONY: docker-buildx
 docker-buildx: ## Build and push docker image for the manager for cross-platform support
-	# The Dockerfile already builds on ${BUILDPLATFORM} and cross-compiles.
-	- $(CONTAINER_TOOL) buildx create --name octovault-builder
-	$(CONTAINER_TOOL) buildx use octovault-builder
-	- $(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) --build-arg VERSION=${TAG} --tag ${IMG}:${TAG} .
-	- $(CONTAINER_TOOL) buildx rm octovault-builder
+	$(CONTAINER_TOOL) buildx inspect octovault-builder > /dev/null 2>&1 || \
+	$(CONTAINER_TOOL) buildx create --name octovault-builder
+	trap '$(CONTAINER_TOOL) buildx rm octovault-builder' EXIT; \
+	$(CONTAINER_TOOL) buildx build --builder octovault-builder --push --platform=$(PLATFORMS) \
+		--build-arg VERSION=${TAG} --tag ${IMG}:${TAG} .
+
+# kustomize-default 는 config/ 를 임시 디렉터리 $(1) 에 복사해, 그 사본의 이미지를 ${IMG}:${TAG} 로 바꾸고
+# config/default 를 렌더링한다. 추적되는 config/manager/kustomization.yaml 은 고치지 않는다(고쳐 쓰면 배포할 때마다
+# 커밋되지 않은 변경이 남고, 그대로 커밋되면 개인 이미지가 기본값이 된다).
+define kustomize-default
+cp -R config "$(1)/config" && \
+(cd "$(1)/config/manager" && $(KUSTOMIZE) edit set image controller=${IMG}:${TAG}) && \
+$(KUSTOMIZE) build "$(1)/config/default"
+endef
+
+## INSTALLER is where build-installer writes the consolidated YAML.
+INSTALLER ?= dist/install.yaml
 
 .PHONY: build-installer
 build-installer: manifests generate kustomize ## Generate a consolidated YAML with CRDs and deployment.
-	mkdir -p dist
-	cd config/manager && $(KUSTOMIZE) edit set image controller=${IMG}:${TAG}
-	$(KUSTOMIZE) build config/default > dist/install.yaml
+	mkdir -p "$(dir $(INSTALLER))"
+	tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	$(call kustomize-default,$$tmp) > "$(INSTALLER)"
 
 ##@ Deployment
 
@@ -192,8 +221,8 @@ uninstall: manifests kustomize ## Uninstall CRDs from the K8s cluster specified 
 
 .PHONY: deploy
 deploy: manifests kustomize ## Deploy controller to the K8s cluster specified in ~/.kube/config.
-	cd config/manager && $(KUSTOMIZE) edit set image controller=${IMG}:${TAG}
-	$(KUSTOMIZE) build config/default | $(KUBECTL) apply -f -
+	tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	$(call kustomize-default,$$tmp) | $(KUBECTL) apply -f -
 
 .PHONY: undeploy
 undeploy: kustomize ## Undeploy controller from the K8s cluster specified in ~/.kube/config. Call with ignore-not-found=true to ignore resource not found errors during deletion.

@@ -14,6 +14,8 @@ jobs:
     steps:
       - name: Clone the code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       # go.mod 의 toolchain 줄을 쓴다. 로컬, CI, 이미지가 같은 Go 로 빌드하고 검사한다.
       - name: Setup Go

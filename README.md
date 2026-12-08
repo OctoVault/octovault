@@ -366,6 +366,36 @@ controller:
     AWS_PS_TTL: "3m"     # AWS Parameter Store cache TTL. Default 1m
     AWS_CACHE_MAX_ENTRIES: "1024"  # entries per AWS cache. Default 1024
 ```
+### Verifying the release image
+
+The release workflow (`.github/workflows/release.yml`) scans the manager binary in the image, signs the image
+by digest with keyless [cosign](https://docs.sigstore.dev/cosign/verifying/verify/) (the signature is recorded in
+the Rekor transparency log) and attaches an SBOM and SLSA provenance. Verify the digest you deploy:
+
+```
+image=ghcr.io/octovault/octovault-operator
+digest="$(docker buildx imagetools inspect "$image:v1.2.3" --format '{{.Manifest.Digest}}')"
+cosign verify "$image@$digest" \
+  --certificate-identity-regexp '^https://github\.com/OctoVault/octovault/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+The identity accepts only signatures made by `release.yml` in this repository running for a release tag; an image
+signed by a fork, another workflow or a branch build fails. The SBOM (SPDX) and the provenance (build arguments,
+source commit, builder) are per platform:
+
+```
+docker buildx imagetools inspect "$image@$digest" --format '{{ json (index .SBOM "linux/amd64").SPDX }}'
+docker buildx imagetools inspect "$image@$digest" --format '{{ json (index .Provenance "linux/amd64").SLSA }}'
+```
+
+An image built for a tag before the workflow signed images (for example an earlier prerelease) is signed when it
+is promoted to a release, so `cosign verify` works for it too, but it has no SBOM or provenance; rebuild under a
+new tag if you need them.
+
+Images pushed with `make docker-push` or `make docker-buildx` are not scanned, signed or attested; only the
+release workflow publishes to `ghcr.io/octovault/octovault-operator`.
+
 ### Upgrading
 
 Breaking changes to check before upgrading:
@@ -453,6 +483,10 @@ Breaking changes to check before upgrading:
   account shared through a resource policy. Name patterns now match only names (which AWS resolves in the
   controller's own account); add an `arn:` entry for items written as ARNs, including Parameter Store
   `/aws/reference/secretsmanager/...` references written as parameter ARNs. `**` alone still allows everything.
+- **`**` alone now also allows NCP secret IDs.** An `ncpSecretManager` entry with `pattern: "**"` used to allow
+  every secret by name but deny items that reference a secret by its 64-character ID. It now allows those too, as it
+  already allowed AWS ARNs. This widens what such an entry grants: if an `OctoRepository` relies on `**` while
+  expecting IDs to need an exact entry, replace `**` with explicit patterns and IDs before upgrading.
 - **Logs are JSON by default.** The controller ran zap in development mode (console text, debug level,
   stack traces on warnings). It now logs JSON at info level; set `controller.logging.format: console` or
   `level: debug` (chart), or pass `--zap-encoder`/`--zap-log-level`, to change it.
@@ -659,7 +693,7 @@ kubectl apply -f config/crd/bases/      # CRDs
 |------------------------------|---------------------------------------------------------------|--------------------------|
 | `GIT_CRED_TTL`           | How long a PAT access check is trusted, and the `OctoRepository` recheck period. At most one GitHub probe per period. A successful check is not trusted while the token is rate limited or after any request with it got `401`. | `10m`                    |
 | `GIT_API_URL`            | GitHub API base (`https://api.github.com` or a GHES `https` URL such as `https://ghe.example.com/api/v3`) | `https://api.github.com` |
-| `GIT_REF`                | **Global** default git ref if `OctoVault.spec.gitRef` is empty | *(none)*                 |
+| `GIT_REF`                | **Global** default git ref if `OctoVault.spec.gitRef` is empty. Unset or empty: each repository's default branch. | Controller: *(none)*; Helm chart: `main` (set `""` for the default branch) |
 | `GIT_REVISION_FROM_COMMIT` | Record `observedRevision` as the latest commit SHA. Costs **one extra request per poll**; when `false`, the blob SHA from the `contents` response is used instead. If the commit lookup fails, the fetched values are still synced and the blob SHA is never used in its place: when the applied data is unchanged the previous revision is kept (the target is not rewritten), otherwise the revision is recorded as `unresolved` until a later lookup succeeds. Either way `Ready` stays `True` with reason `RevisionUnresolved`. | `false`                  |
 | `AWS_REGION`             | Region override for AWS SM (empty → SDK default/IRSA)         | *(auto)*                 |
 | `AWS_SM_TTL`             | AWS SM cache TTL (Go duration)                                | `1m`                     |
@@ -1049,7 +1083,8 @@ Make targets:
     make build-installer
 
 The Go toolchain is pinned by the `toolchain` line in `go.mod`; with the default `GOTOOLCHAIN=auto` any
-Go 1.21+ fetches it, and CI and the image build use the same version.
+Go 1.21+ fetches it, and CI and the image build use the same version. The Dockerfile's `golang` tag must match it
+(`TestDockerfileGoMatchesToolchain`). To move to a new Go, change the `toolchain` line and the Dockerfile's `golang` tag and digest in the same PR.
 
 Tests cover controllers (`OctoVault`, `OctoRepository`), the GitHub fetcher (content + commit APIs, path/encoding, ref pinning), and the AWS SM provider (jsonKey extraction, caching, error mapping).
 

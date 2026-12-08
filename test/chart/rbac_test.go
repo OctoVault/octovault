@@ -101,6 +101,22 @@ func TestChartRBACMatchesConfig(t *testing.T) {
 		"charts/octovault/templates/leader-election-role.yaml must match config/rbac/leader_election_role.yaml")
 }
 
+// 리더 선출 Role 은 client-go 의 LeaseLock(controller-runtime 의 기본 lock)이 쓰는 동사만 준다. LeaseLock 은 Lease 를
+// Get, Create, Update 로만 다루고(watch, list, patch, delete 없음, ReleaseOnCancel 도 Update), 리더 이벤트는
+// core/v1 이벤트로 남긴다(record.EventRecorder: create, patch). 남는 동사는 이 네임스페이스의 다른 Lease 를 지우거나
+// 고칠 수 있게 한다.
+func TestLeaderElectionRoleGrantsWhatLeaseLockUses(t *testing.T) {
+
+	want := grants([]rbacv1.PolicyRule{
+		{
+			APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"},
+			Verbs: []string{"get", "create", "update"},
+		},
+		{APIGroups: []string{""}, Resources: []string{"events"}, Verbs: []string{"create", "patch"}},
+	})
+	assert.Equal(t, want, grants(readRules(t, "rbac/leader_election_role.yaml")))
+}
+
 // config/rbac 의 사용자용 역할(admin/editor/viewer)이 이 프로젝트의 리소스를 실제 API 그룹으로 가리키는지.
 // 처음 스캐폴드의 octovault.octovault.it 가 남아 있어, 바인딩해도 아무 권한이 생기지 않은 적이 있다.
 func TestConfigRolesUseTheAPIGroup(t *testing.T) {
