@@ -740,21 +740,9 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 
 		uid, err := r.applyConfigMap(ctx, ov, targetNS, ov.Spec.TargetName, rev, appliedHash, data, doc.Metadata.Labels, doc.Metadata.Annotations)
 		if err != nil {
-			// 소유하지 않은 리소스는 재시도해도 결과가 같다. 사용자가 이름을 바꾸거나
-			// 기존 리소스를 정리할 때까지 poll 주기로 물러난다.
-			if errors.Is(err, errTargetNotOwned) {
 
-				r.updateStatusIfChanged(ctx, ov, targetNotOwned(ov.Status, err))
-				return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
-			}
-
-			if apierrors.IsConflict(err) && r.tolerateTargetConflict(ov) {
-
-				return appliedOutput{}, ctrl.Result{RequeueAfter: StatusRetryInterval}, nil
-			}
-
-			r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "ApplyFailed", fmt.Sprintf("failed to apply configmap: %v", err)))
-			return appliedOutput{}, ctrl.Result{}, err
+			res, err := r.handleApplyError(ctx, ov, "configmap", err, poll)
+			return appliedOutput{}, res, err
 		}
 
 		targetUID = uid
@@ -785,29 +773,63 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 		appliedHash = sha256OfBytesMap(secretData)
 		uid, err := r.applySecret(ctx, ov, targetNS, ov.Spec.TargetName, rev, appliedHash, secretData, doc.Metadata.Labels, doc.Metadata.Annotations)
 		if err != nil {
-			// 소유하지 않은 리소스는 재시도해도 결과가 같다. 사용자가 이름을 바꾸거나
-			// 기존 리소스를 정리할 때까지 poll 주기로 물러난다.
-			if errors.Is(err, errTargetNotOwned) {
 
-				r.updateStatusIfChanged(ctx, ov, targetNotOwned(ov.Status, err))
-				return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
-			}
-
-			if apierrors.IsConflict(err) && r.tolerateTargetConflict(ov) {
-
-				return appliedOutput{}, ctrl.Result{RequeueAfter: StatusRetryInterval}, nil
-			}
-
-			r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "ApplyFailed",
-				fmt.Sprintf("failed to apply secret: %v", err)))
-
-			return appliedOutput{}, ctrl.Result{}, err
+			res, err := r.handleApplyError(ctx, ov, "secret", err, poll)
+			return appliedOutput{}, res, err
 		}
 
 		targetUID = uid
 	}
 
 	return appliedOutput{resolvedType: resolvedType, targetUID: targetUID, rev: rev, hash: appliedHash, extRefs: extRefs}, ctrl.Result{}, nil
+}
+
+// handleApplyError 대상 적용 실패를 상태에 남기고 다음 시도 시점을 정한다.
+// 재시도해도 결과가 같은 실패는 err 없이 poll 주기로 물러난다. err 를 반환하면 RequeueAfter 가 무시되고
+// 5ms 부터 시작하는 백오프로 재시도하면서, 매번 GitHub 과 외부 소스를 다시 조회한다.
+func (r *OctoVaultReconciler) handleApplyError(ctx context.Context, ov *octovaultv1alpha1.OctoVault, kind string, err error, poll time.Duration) (ctrl.Result, error) {
+	if apierrors.IsConflict(err) {
+		if r.tolerateTargetConflict(ov) {
+
+			return ctrl.Result{RequeueAfter: StatusRetryInterval}, nil
+		}
+	} else {
+
+		// tolerateTargetConflict 는 "연속" conflict 를 센다. conflict 가 아닌 결과는 성공이든 실패든 연속을 끊는다.
+		r.targetConflicts.Delete(string(ov.UID))
+	}
+
+	// 소유하지 않은 리소스는 재시도해도 결과가 같다. 사용자가 이름을 바꾸거나
+	// 기존 리소스를 정리할 때까지 poll 주기로 물러난다.
+	if errors.Is(err, errTargetNotOwned) {
+
+		r.updateStatusIfChanged(ctx, ov, targetNotOwned(ov.Status, err))
+		return ctrl.Result{RequeueAfter: poll}, nil
+	}
+
+	r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "ApplyFailed", fmt.Sprintf("failed to apply %s: %v", kind, err)))
+	if isPermanentAPIError(err) {
+
+		// err 를 반환하지 않으므로 reconcile 도 controller-runtime 도 로그를 남기지 않는다. 여기서 남긴다.
+		logf.FromContext(ctx).Error(err, "failed to apply target; retrying after the poll interval", "kind", kind, "pollInterval", poll)
+		return ctrl.Result{RequeueAfter: poll}, nil
+	}
+
+	return ctrl.Result{}, err
+}
+
+// isPermanentAPIError 같은 요청을 다시 보내도 API 서버가 같은 이유로 거부하는 에러인지. 거부 이유가
+// 요청한 객체 자체에 있어(Invalid, BadRequest, 크기 초과) values.yaml 을 고쳐야만 풀리는 경우다.
+//
+// Forbidden 은 넣지 않는다. 403 은 객체가 아니라 클러스터 상태에 달려 있다: RBAC 거부뿐 아니라
+// ResourceQuota 초과/상태 미확정, 네임스페이스가 아직 요청을 받을 준비가 안 된 경우도 403 이고, 이들은
+// 이벤트 없이 저절로 풀린다. RBAC 을 고쳐도 이 OctoVault 에 이벤트가 오지 않는다. poll 주기로 물러나면
+// 원인이 사라진 뒤에도 최대 한 주기 동안 대상이 없거나 낡은 채로 남으므로, 일시적 에러처럼 백오프로 다시 시도한다.
+func isPermanentAPIError(err error) bool {
+
+	return apierrors.IsInvalid(err) ||
+		apierrors.IsBadRequest(err) ||
+		apierrors.IsRequestEntityTooLargeError(err)
 }
 
 // targetNotOwned TargetNotOwned 실패 상태. 대상이 더는 이 OctoVault 의 것이 아니므로(예: 다른 OctoVault 가
