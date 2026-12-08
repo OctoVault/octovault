@@ -14,6 +14,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	ctrl "sigs.k8s.io/controller-runtime"
+
+	"github.com/octovault/octovault/internal/apierr"
 )
 
 // ErrorRetryBaseInterval reconcile 이 에러를 돌려줬을 때 처음 다시 시도하기까지의 시간.
@@ -98,13 +100,22 @@ type syncFailure struct {
 	err error
 }
 
+// Error 로그용 문자열. status 에는 msg 만 쓴다. 외부 API 실패의 원본(접속 주소, RequestID 등)은 status 문구에서
+// 빠지므로(apierr) 여기서 덧붙여 로그로 원인을 찾을 수 있게 한다.
 func (f *syncFailure) Error() string {
+
+	s := f.reason + ": " + f.msg
 	if f.err != nil {
 
-		return fmt.Sprintf("%s: %s: %v", f.reason, f.msg, f.err)
+		s += ": " + f.err.Error()
 	}
 
-	return f.reason + ": " + f.msg
+	if detail := apierr.Detail(f.err); detail != "" {
+
+		s += " (cause: " + detail + ")"
+	}
+
+	return s
 }
 
 func (f *syncFailure) Unwrap() error { return f.err }

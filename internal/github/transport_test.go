@@ -17,6 +17,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	ovmetrics "github.com/octovault/octovault/internal/metrics"
+
+	"github.com/octovault/octovault/internal/apierr"
 )
 
 // Fetcher 와 AccessChecker 가 RateLimitGate 를 공유하면, 한쪽이 받은 rate limit 을 다른 쪽도 지켜
@@ -149,15 +151,17 @@ func TestResponseError_Classifies(t *testing.T) {
 		body     any
 		denied   bool
 		notFound bool
-		contains string
+		// temporary 다시 시도하면 결과가 달라질 수 있는 실패(apierr.IsTemporary).
+		temporary bool
+		contains  string
 	}{
 		{status: http.StatusUnauthorized, denied: true, contains: "401 unauthorized"},
 		{status: http.StatusForbidden, denied: true, contains: "403 forbidden"},
 		{status: http.StatusNotFound, denied: true, notFound: true, contains: "404 not found"},
 		{status: http.StatusBadRequest, denied: true, contains: "400 unexpected"},
 		{status: http.StatusUnprocessableEntity, denied: true, contains: "422 unexpected"},
-		{status: http.StatusRequestTimeout, contains: "408 unexpected"},
-		{status: http.StatusBadGateway, contains: "502 unexpected"},
+		{status: http.StatusRequestTimeout, temporary: true, contains: "408 Request Timeout"},
+		{status: http.StatusBadGateway, temporary: true, contains: "502 Bad Gateway"},
 	} {
 		t.Run(strconv.Itoa(tc.status)+"/"+tc.contains, func(t *testing.T) {
 
@@ -165,6 +169,7 @@ func TestResponseError_Classifies(t *testing.T) {
 			require.ErrorContains(t, err, tc.contains)
 			require.Equal(t, tc.denied, IsAccessDenied(err))
 			require.Equal(t, tc.notFound, errors.Is(err, errNotFound))
+			require.Equal(t, tc.temporary, apierr.IsTemporary(err))
 		})
 	}
 }

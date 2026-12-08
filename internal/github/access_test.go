@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/octovault/octovault/internal/apierr"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -490,7 +492,8 @@ func TestAccessChecker_TransientSummary_IsStable(t *testing.T) {
 		err := c.Check(ctx, "github.com/acme", "tok")
 		te, ok := AsTransientAccessError(err)
 		require.True(t, ok, "got %v", err)
-		require.Contains(t, err.Error(), "140.82.", "원본 에러는 로그용으로 남아야 한다")
+		require.Contains(t, apierr.Detail(err), "140.82.", "원본 에러는 로그용으로 남아야 한다")
+		require.NotContains(t, err.Error(), "140.82.", "status 로 가는 문구에는 주소가 없다")
 		summaries = append(summaries, te.Summary())
 
 		now = now.Add(DefaultAccessTransientTTL)

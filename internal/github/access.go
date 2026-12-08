@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -14,6 +13,8 @@ import (
 
 	"github.com/octovault/octovault/internal/lru"
 	ovmetrics "github.com/octovault/octovault/internal/metrics"
+
+	"github.com/octovault/octovault/internal/apierr"
 )
 
 const (
@@ -126,7 +127,7 @@ type TransientAccessError struct {
 	// 재시도할 때마다 status 를 다시 쓰고 이벤트를 새로 남긴다.
 	Cause string
 
-	// Err 원본 에러. 로그용이며 HTTP 상태 코드로 실패한 경우 nil 이다.
+	// Err 원본 에러(apierr.Error). 원본 전송 에러는 apierr.Detail 로 꺼내 로그에 남긴다.
 	Err error
 
 	// RetryAfter 다음 검증까지 기다릴 시간. 캐시에서 꺼낼 때 남은 시간으로 다시 계산한다.
@@ -139,13 +140,10 @@ func (e *TransientAccessError) Summary() string {
 	return fmt.Sprintf("cannot verify %s %q: %s", e.Subject, e.Owner, e.Cause)
 }
 
+// Error 요약과 같다. 원본 에러는 Unwrap 과 apierr.Detail 로 꺼낸다.
 func (e *TransientAccessError) Error() string {
-	if e.Err == nil {
 
-		return e.Summary()
-	}
-
-	return e.Summary() + ": " + e.Err.Error()
+	return e.Summary()
 }
 
 func (e *TransientAccessError) Unwrap() error {
@@ -165,24 +163,14 @@ func AsTransientAccessError(err error) (*TransientAccessError, bool) {
 	return nil, false
 }
 
-// statusCause 상태 코드로 실패한 경우의 Cause. resp.Status 는 서버가 보낸 사유 문구를 그대로 담으므로 쓰지 않는다.
-func statusCause(code int) string {
+// transientAccess 일시적 실패(apierr.IsTemporary)를 이 owner 의 검증 실패로 감싼다. 그 밖의 에러는 그대로 돌려준다.
+func transientAccess(spec probeSpec, err error) error {
+	if ae, ok := apierr.As(err); ok && ae.Temporary {
 
-	return fmt.Sprintf("%d %s", code, http.StatusText(code))
-}
-
-// transportFailure 요청을 보내지 못했거나 응답을 받지 못한 에러를 일시적 실패로 분류한다.
-func transportFailure(spec probeSpec, err error) error {
-
-	cause := "network error"
-
-	var netErr net.Error
-	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
-
-		cause = "timeout"
+		return &TransientAccessError{Subject: spec.subject, Owner: spec.owner, Cause: ae.Msg, Err: err}
 	}
 
-	return &TransientAccessError{Subject: spec.subject, Owner: spec.owner, Cause: cause, Err: err}
+	return err
 }
 
 type accessEntry struct {
@@ -504,13 +492,8 @@ func (a *AccessChecker) probeList(ctx context.Context, spec probeSpec) (bool, er
 
 	resp, err := do(a.httpClient, req)
 	if err != nil {
-		// RateLimitGate 가 보내기 전에, 또는 403/429 를 받고 거절한 것이다. 전송 실패가 아니다.
-		if _, limited := AsRateLimitError(err); limited {
 
-			return false, err
-		}
-
-		return false, transportFailure(spec, err)
+		return false, transientAccess(spec, err)
 	}
 	defer drainAndClose(resp)
 
@@ -520,18 +503,12 @@ func (a *AccessChecker) probeList(ctx context.Context, spec probeSpec) (bool, er
 	}
 
 	err = responseError(resp)
+	if errors.Is(err, errNotFound) {
 
-	var transient *transientStatusError
-	switch {
-	case errors.Is(err, errNotFound):
 		return false, fmt.Errorf("%w: no access to the %s %q or it does not exist", err, spec.subject, spec.owner)
-
-	case errors.As(err, &transient):
-		return false, &TransientAccessError{Subject: spec.subject, Owner: spec.owner, Cause: statusCause(transient.StatusCode)}
-
-	default:
-		return false, err
 	}
+
+	return false, transientAccess(spec, err)
 }
 
 // limitedToPublic 클래식 PAT/OAuth 토큰은 X-OAuth-Scopes 로 스코프를 알려준다.

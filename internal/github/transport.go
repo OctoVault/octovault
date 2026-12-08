@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/octovault/octovault/internal/apierr"
 )
 
 // Fetcher 와 AccessChecker 는 같은 http.RoundTripper 체인으로 GitHub 를 부른다.
@@ -74,7 +76,8 @@ func newAPIClient(hc *http.Client, baseURL, userAgent string, gate *RateLimitGat
 }
 
 // do 요청을 보낸다. gateTransport 가 rate limit 으로 거절했으면 http.Client 가 씌운 *url.Error 를 벗겨
-// RateLimitError 를 그대로 돌려준다. status 메시지에 URL 이 섞이지 않게 하기 위해서다.
+// RateLimitError 를 그대로 돌려준다. 그 밖에 응답을 받지 못한 실패는 일시적 실패(apierr.Transport)로 돌려준다.
+// 어느 쪽이든 status 메시지에 URL 과 주소가 섞이지 않는다.
 //
 // 요청 수 메트릭은 여기서 논리적인 요청 하나당 한 번, 최종 응답의 상태 코드로 센다. RoundTripper 는
 // 리다이렉트마다 다시 불리므로 transport 안에서 세면 따라간 3xx 까지 요청으로 센다. 예외는 rate limit 으로
@@ -89,7 +92,8 @@ func do(hc *http.Client, req *http.Request) (*http.Response, error) {
 			return nil, rle
 		}
 
-		return nil, err
+		// *url.Error 는 URL 과 접속한 주소를 담아 시도마다 문구가 다르다. 요약만 status 로 가게 한다.
+		return nil, apierr.Transport(err)
 	}
 
 	observeRequest(req, resp.StatusCode)
@@ -324,20 +328,10 @@ func isTooLarge(resp *http.Response) bool {
 	return bytes.Contains(peek, []byte("too_large"))
 }
 
-// transientStatusError 서버 쪽의 일시적 실패(408, 5xx). 다시 보내면 결과가 달라질 수 있다.
-type transientStatusError struct {
-	StatusCode int
-}
-
-func (e *transientStatusError) Error() string {
-
-	return fmt.Sprintf("%d unexpected", e.StatusCode)
-}
-
 // responseError 성공이 아닌 응답을 분류한다. Fetcher 와 AccessChecker 가 공유하는 단일 분류기다.
 //
 // rate limit 인 403/429 는 gateTransport 가 이미 RateLimitError 로 바꿨으므로 여기 오는 403 은 권한 문제다.
-// 408 과 5xx 는 일시적 실패(transientStatusError)다. 그 밖의 코드(401, 403, 404, 400, 410, 422, 451, 따라가지
+// 408 과 5xx 는 일시적 실패(apierr.Error, Temporary)다. 그 밖의 코드(401, 403, 404, 400, 410, 422, 451, 따라가지
 // 않은 3xx 등)는 같은 요청을 다시 보내도 결과가 같으므로 확정적인 거절(AccessDeniedError)이고, 404 는
 // errors.Is(err, errNotFound) 로도 알 수 있다.
 func responseError(resp *http.Response) error {
@@ -353,7 +347,7 @@ func responseError(resp *http.Response) error {
 		return &AccessDeniedError{StatusCode: code, Message: errNotFound.Error()}
 
 	case code == http.StatusRequestTimeout || code >= http.StatusInternalServerError:
-		return &transientStatusError{StatusCode: code}
+		return apierr.Temporary(apierr.StatusMessage(code), nil)
 
 	default:
 		return &AccessDeniedError{StatusCode: code, Message: fmt.Sprintf("%d unexpected: GitHub rejected the request", code)}
