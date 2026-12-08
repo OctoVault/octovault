@@ -164,7 +164,7 @@ func TestSettle(t *testing.T) {
 		_, err := settle(context.Background(), ctrl.Result{}, errConflict, poll, func(f *syncFailure) { got = f })
 		require.ErrorIs(t, err, errConflict)
 		require.NotNil(t, got, "a failure only in the logs leaves the previous Ready=True in place")
-		assert.Equal(t, ReasonReconcileError, got.reason)
+		assert.Equal(t, octovaultv1alpha1.ReasonReconcileError, got.reason)
 		assert.True(t, got.temporary)
 		assert.Equal(t, errConflict.Error(), got.msg)
 	})

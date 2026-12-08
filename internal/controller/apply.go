@@ -91,10 +91,10 @@ func (r *OctoVaultReconciler) applyError(ov *octovaultv1alpha1.OctoVault, kind s
 	if errors.Is(err, errTargetNotOwned) {
 
 		ov.Status.TargetUID = ""
-		return permanentFailure("TargetNotOwned", err.Error())
+		return permanentFailure(octovaultv1alpha1.ReasonTargetNotOwned, err.Error())
 	}
 
-	f := &syncFailure{reason: "ApplyFailed", msg: fmt.Sprintf("failed to apply %s: %v", kind, err)}
+	f := &syncFailure{reason: octovaultv1alpha1.ReasonApplyFailed, msg: fmt.Sprintf("failed to apply %s: %v", kind, err)}
 	if isPermanentAPIError(err) {
 
 		return reconcile.TerminalError(f)
@@ -149,7 +149,7 @@ func staleTargetExpected(ov *octovaultv1alpha1.OctoVault, kind targetKind) bool 
 	}
 
 	for _, c := range ov.Status.Conditions {
-		if c.Type == CondReady && c.Reason == ReasonStaleTargetCleanupFailed {
+		if c.Type == CondReady && c.Reason == octovaultv1alpha1.ReasonStaleTargetCleanupFailed {
 
 			return true
 		}

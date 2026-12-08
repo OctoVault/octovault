@@ -13,9 +13,6 @@ import (
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 )
 
-// ReasonCredentialsNotFound OctoRepository 의 자격증명 Secret 이 없거나, 쓰도록 허락하는 라벨이 없다.
-const ReasonCredentialsNotFound = "CredentialsNotFound"
-
 // repositoryToken OctoRepository 의 자격증명 Secret 에서 GitHub 토큰을 읽는다. 두 컨트롤러가 이것 하나를 써서
 // 같은 실패에 같은 reason 과 메시지를 남긴다. 실패는 모두 poll 주기에 다시 본다(값이 바뀌면 watch 가 깨운다).
 //
@@ -40,7 +37,7 @@ func repositoryToken(ctx context.Context, reader client.Reader, orepo *octovault
 
 	if apierrors.IsNotFound(err) || sec.Labels[LabelRepo] != LabelRepoTrue {
 
-		return "", permanentFailure(ReasonCredentialsNotFound, fmt.Sprintf(
+		return "", permanentFailure(octovaultv1alpha1.ReasonCredentialsNotFound, fmt.Sprintf(
 			"%s not found; it must exist and carry the label %s=%s", where, LabelRepo, LabelRepoTrue))
 	}
 

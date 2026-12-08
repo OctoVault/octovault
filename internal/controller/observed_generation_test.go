@@ -253,9 +253,9 @@ func TestOctoRepository_ObservedGeneration_TransientAndGenerationOnly(t *testing
 	ready := getReady(got.Status.Conditions)
 	require.NotNil(t, ready)
 	assert.Equal(t, metav1.ConditionUnknown, ready.Status, "the failure is visible in the status, not only in the logs")
-	assert.Equal(t, ReasonReconcileError, ready.Reason)
+	assert.Equal(t, octovaultv1alpha1.ReasonReconcileError, ready.Reason)
 	assert.Equal(t, gen-1, ready.ObservedGeneration)
-	assert.Equal(t, 1, countEvents(drainEvents(r.Recorder), "Warning "+ReasonReconcileError))
+	assert.Equal(t, 1, countEvents(drainEvents(r.Recorder), "Warning "+octovaultv1alpha1.ReasonReconcileError))
 
 	failSecret = false
 	_, err = r.Reconcile(ctx, req)

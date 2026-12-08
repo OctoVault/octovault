@@ -12,13 +12,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// ReasonStaleTargetCleanupFailed 타입 전환 후 이전 종류의 대상을 지우지 못했다. 다음 poll 에서 다시 시도한다.
-const ReasonStaleTargetCleanupFailed = "StaleTargetCleanupFailed"
-
-// ReasonNamespaceNotAllowed OctoVault 의 네임스페이스가 OctoRepository 의 allowedNamespaces 에 없다(또는
-// 컨트롤러가 목록을 요구하는데 비어 있다). 자격증명 Secret 은 읽지 않는다.
-const ReasonNamespaceNotAllowed = "NamespaceNotAllowed"
-
 // syncedStatus 적용 결과를 반영한 Synced 상태. 기록은 호출자가 한다.
 func (r *OctoVaultReconciler) syncedStatus(ov *octovaultv1alpha1.OctoVault, out appliedOutput) octovaultv1alpha1.OctoVaultStatus {
 
@@ -32,12 +25,12 @@ func (r *OctoVaultReconciler) syncedStatus(ov *octovaultv1alpha1.OctoVault, out 
 	next.TargetUID = string(out.targetUID)
 	next.ExternalRefs = out.extRefs
 	next.ExternalRefsSummary = summarizeExtRefs(out.extRefs)
-	next.Conditions = upsertReadyCondition(next.Conditions, ov.Generation, metav1.ConditionTrue, "Synced", "values applied")
+	next.Conditions = upsertReadyCondition(next.Conditions, ov.Generation, metav1.ConditionTrue, octovaultv1alpha1.ReasonSynced, "values applied")
 
 	if out.revLookupErr != nil {
 
 		next.Message = statusMessage(revisionUnresolvedMessage(out))
-		next.Conditions = upsertReadyCondition(next.Conditions, ov.Generation, metav1.ConditionTrue, ReasonRevisionUnresolved, next.Message)
+		next.Conditions = upsertReadyCondition(next.Conditions, ov.Generation, metav1.ConditionTrue, octovaultv1alpha1.ReasonRevisionUnresolved, next.Message)
 	}
 
 	// LastSyncedTime 지금의 동기화 결과를 처음 기록한 시각. 결과(리비전, 대상, 외부 참조, Ready)가 바뀔 때만
@@ -99,12 +92,12 @@ func (r *OctoVaultReconciler) writeStatus(ctx context.Context, before, ov *octov
 		targetNS = ov.Namespace
 	}
 
-	r.Recorder.Eventf(ov, corev1.EventTypeNormal, "Synced",
+	r.Recorder.Eventf(ov, corev1.EventTypeNormal, octovaultv1alpha1.ReasonSynced,
 		"OctoVault synced: revision=%s, type=%s, target=%s/%s", ov.Status.ObservedRevision, ov.Status.ResolvedType, targetNS, ov.Spec.TargetName)
 
-	if ready.Reason == ReasonRevisionUnresolved {
+	if ready.Reason == octovaultv1alpha1.ReasonRevisionUnresolved {
 
-		r.Recorder.Eventf(ov, corev1.EventTypeWarning, ReasonRevisionUnresolved, "%s", eventMessage(ready.Message))
+		r.Recorder.Eventf(ov, corev1.EventTypeWarning, octovaultv1alpha1.ReasonRevisionUnresolved, "%s", eventMessage(ready.Message))
 	}
 
 	return nil

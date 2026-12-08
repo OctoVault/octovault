@@ -151,7 +151,7 @@ func TestOctoVault_TargetRename_ReleaseFailureIsReported(t *testing.T) {
 	_, failed := reconcileOwnership(t, rec, cl, ov)
 	ready := meta.FindStatusCondition(failed.Status.Conditions, CondReady)
 	require.NotNil(t, ready)
-	assert.Equal(t, ReasonStaleTargetCleanupFailed, ready.Reason)
+	assert.Equal(t, octovaultv1alpha1.ReasonStaleTargetCleanupFailed, ready.Reason)
 	assert.Contains(t, ready.Message, "apiserver unavailable")
 
 	failing = false

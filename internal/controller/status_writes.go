@@ -20,6 +20,8 @@ import (
 
 	"github.com/octovault/octovault/internal/apierr"
 	"k8s.io/apimachinery/pkg/util/wait"
+
+	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 )
 
 // ErrorRetryBaseInterval reconcile 이 에러를 돌려줬을 때 처음 다시 시도하기까지의 시간.
@@ -145,9 +147,6 @@ func permanentFailure(reason, msg string) error {
 	return reconcile.TerminalError(&syncFailure{reason: reason, msg: msg})
 }
 
-// ReasonReconcileError 어느 실패로도 분류되지 않은 에러(대부분 Kubernetes API 호출 실패). 일시적 실패로 남긴다.
-const ReasonReconcileError = "ReconcileError"
-
 // silentRetry 상태를 바꾸지 않고 다시 시도할 에러(tolerateTargetConflict). settle 이 기록하지 않는다.
 type silentRetry struct{ err error }
 
@@ -170,7 +169,7 @@ func unclassifiedFailure(err error) *syncFailure {
 		msg = "kubernetes API request failed: " + apierr.Transport(err).Error()
 	}
 
-	return &syncFailure{reason: ReasonReconcileError, msg: msg, temporary: true, err: err}
+	return &syncFailure{reason: octovaultv1alpha1.ReasonReconcileError, msg: msg, temporary: true, err: err}
 }
 
 // settle reconcile 의 결과를 controller-runtime 에 돌려줄 결과로 바꾼다. 실패는 record 로 상태에 남긴다.

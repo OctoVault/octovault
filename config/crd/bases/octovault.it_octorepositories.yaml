@@ -300,6 +300,12 @@ spec:
                 format: int64
                 type: integer
               phase:
+                description: OctoRepositoryPhase OctoRepository 검증의 요약. 자세한 상태는 Ready
+                  condition 에 있다.
+                enum:
+                - Pending
+                - Synced
+                - Failed
                 type: string
               syncedSecretName:
                 type: string

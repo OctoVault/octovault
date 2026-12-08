@@ -48,7 +48,7 @@ func TestRepositoryToken_RequiresOptInLabel(t *testing.T) {
 			assert.Empty(t, token)
 			var f *syncFailure
 			require.ErrorAs(t, err, &f)
-			assert.Equal(t, ReasonCredentialsNotFound, f.reason)
+			assert.Equal(t, octovaultv1alpha1.ReasonCredentialsNotFound, f.reason)
 			assert.Contains(t, f.msg, "team-a/pat")
 			assert.Contains(t, f.msg, LabelRepo+"="+LabelRepoTrue, "the message says how to fix it")
 		})

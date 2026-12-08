@@ -153,7 +153,7 @@ func validateOrganization(o *octovaultv1alpha1.OctoRepository) error {
 	if _, err := ghclient.ParseOwner(o.Spec.Organization); err != nil {
 
 		o.Status.SyncedSecretName = ""
-		return permanentFailure("InvalidOrganization", err.Error())
+		return permanentFailure(octovaultv1alpha1.ReasonInvalidOrganization, err.Error())
 	}
 
 	return nil
@@ -171,7 +171,7 @@ func (r *OctoRepositoryReconciler) checkAccess(ctx context.Context, o *octovault
 
 	if r.Checker == nil {
 
-		return ghclient.AccessResult{}, permanentFailure("CheckerNotConfigured", "controller was started without an org access checker")
+		return ghclient.AccessResult{}, permanentFailure(octovaultv1alpha1.ReasonCheckerNotConfigured, "controller was started without an org access checker")
 	}
 
 	access, err := r.Checker.CheckAccess(ctx, o.Spec.Organization, pwd)
@@ -184,12 +184,12 @@ func (r *OctoRepositoryReconciler) checkAccess(ctx context.Context, o *octovault
 	// GitHub 이 알려준 리셋 시각까지 기다린다.
 	if retryAfter, limited := ghclient.RetryAfterFor(err); limited {
 
-		return access, reconcile.TerminalError(&syncFailure{reason: "RateLimited", msg: err.Error(), retryAfter: retryAfter, temporary: true})
+		return access, reconcile.TerminalError(&syncFailure{reason: octovaultv1alpha1.ReasonRateLimited, msg: err.Error(), retryAfter: retryAfter, temporary: true})
 	}
 
 	if ghclient.IsAccessDenied(err) {
 
-		return access, permanentFailure("AccessDenied", err.Error())
+		return access, permanentFailure(octovaultv1alpha1.ReasonAccessDenied, err.Error())
 	}
 
 	// 네트워크 오류, 타임아웃, 5xx 처럼 토큰과 무관한 일시적 실패. 접근 거부로 보고하지 않고, Checker 가
@@ -202,7 +202,7 @@ func (r *OctoRepositoryReconciler) checkAccess(ctx context.Context, o *octovault
 	if te, ok := ghclient.AsTransientAccessError(err); ok {
 
 		return access, reconcile.TerminalError(&syncFailure{
-			reason:     "AccessCheckFailed",
+			reason:     octovaultv1alpha1.ReasonAccessCheckFailed,
 			msg:        te.Summary(),
 			retryAfter: min(pollInterval, te.RetryAfter),
 			err:        err,
@@ -211,7 +211,7 @@ func (r *OctoRepositoryReconciler) checkAccess(ctx context.Context, o *octovault
 	}
 
 	// 분류되지 않은 실패(검증 요청을 만들지 못함). 다시 물어도 결과가 같다.
-	return access, permanentFailure("AccessCheckFailed", err.Error())
+	return access, permanentFailure(octovaultv1alpha1.ReasonAccessCheckFailed, err.Error())
 }
 
 // syncedAccess 검증에 성공했을 때 상태에 반영할 내용.
@@ -233,11 +233,11 @@ func (r *OctoRepositoryReconciler) setSynced(o *octovaultv1alpha1.OctoRepository
 
 	// 프로브는 토큰이 유효하고 owner 가 보인다는 것까지만 확인한다. 개별 저장소 접근은
 	// 각 OctoVault 의 fetch 에서 드러나므로, 메시지가 그 이상을 약속하지 않게 한다.
-	reason := ReasonAccessible
+	reason := octovaultv1alpha1.ReasonAccessible
 	o.Status.Message = fmt.Sprintf("organization %q is accessible (token is valid; repository access is checked by each OctoVault)", org)
 	if access.result.LimitedToPublic {
 
-		reason = ReasonAccessibleLimitedToPublic
+		reason = octovaultv1alpha1.ReasonAccessibleLimitedToPublic
 		o.Status.Message = fmt.Sprintf("organization %q is accessible, but the token lacks the \"repo\" scope: only public repositories can be read", org)
 	}
 
@@ -260,11 +260,6 @@ func (r *OctoRepositoryReconciler) setFailed(o *octovaultv1alpha1.OctoRepository
 
 	o.Status.Conditions = upsertReadyCondition(o.Status.Conditions, o.Status.ObservedGeneration, f.readyStatus(), f.reason, msg)
 }
-
-const (
-	ReasonAccessible                = "Accessible"
-	ReasonAccessibleLimitedToPublic = "AccessibleLimitedToPublic"
-)
 
 // writeStatus reconcile 이 계산한 상태가 before 와 다르면 한 번 기록하고, 검증 결과가 바뀌었으면 이벤트를 남긴다.
 // 기록하지 못한 상태를 이벤트로 알리면 상태와 이벤트가 서로 다른 말을 하게 되므로, 기록에 실패하면
@@ -292,10 +287,10 @@ func (r *OctoRepositoryReconciler) writeStatus(ctx context.Context, before, o *o
 
 	// 결과마다 이벤트 하나. 실패(Ready=False/Unknown)와 public 저장소만 읽을 수 있는 토큰은 Warning 이다.
 	switch {
-	case ready.Status != metav1.ConditionTrue, ready.Reason == ReasonAccessibleLimitedToPublic:
+	case ready.Status != metav1.ConditionTrue, ready.Reason == octovaultv1alpha1.ReasonAccessibleLimitedToPublic:
 		r.Recorder.Eventf(o, corev1.EventTypeWarning, ready.Reason, "%s", eventMessage(ready.Message))
 	default:
-		r.Recorder.Eventf(o, corev1.EventTypeNormal, ReasonAccessible, "organization %s is accessible; secret=%s", ownerOf(o), o.Status.SyncedSecretName)
+		r.Recorder.Eventf(o, corev1.EventTypeNormal, octovaultv1alpha1.ReasonAccessible, "organization %s is accessible; secret=%s", ownerOf(o), o.Status.SyncedSecretName)
 	}
 
 	return nil

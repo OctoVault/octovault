@@ -58,16 +58,6 @@ type GitFetcher interface {
 // 라벨 값으로 쓸 수 있는 문자열이다. 다음 주기에 커밋 조회가 성공하면 커밋 SHA 로 바뀐다.
 const RevisionUnresolved = "unresolved"
 
-// ReasonInvalidRepositoryReference OctoRepository 의 organization 이나 OctoVault 의 repository, path 가
-// 형식에 맞지 않는다("." 나 ".." 경로 세그먼트 포함).
-const ReasonInvalidRepositoryReference = "InvalidRepositoryReference"
-
-// ReasonRepositoryOwnerMismatch repository 에 적은 owner 가 OctoRepository 의 organization 과 다르다.
-const ReasonRepositoryOwnerMismatch = "RepositoryOwnerMismatch"
-
-// ReasonRevisionUnresolved 내용은 적용했지만 커밋 조회가 실패해 revision 을 확정하지 못했다(Ready=True).
-const ReasonRevisionUnresolved = "RevisionUnresolved"
-
 // gitRevision 조회한 values.yaml 의 revision. lookupErr 가 있으면 value 는 비어 있고, 기록할 revision 은
 // 적용할 내용을 계산한 뒤 revisionFor 로 정한다.
 type gitRevision struct {
@@ -292,7 +282,7 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 
 	if targetNS != ov.Namespace {
 
-		return ctrl.Result{}, permanentFailure("InvalidTargetNamespace",
+		return ctrl.Result{}, permanentFailure(octovaultv1alpha1.ReasonInvalidTargetNamespace,
 			fmt.Sprintf("targetNamespace %q must match OctoVault namespace %q: cross-namespace targets are not supported", targetNS, ov.Namespace))
 	}
 
@@ -327,7 +317,7 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 	ov.Status = r.syncedStatus(ov, applied)
 	if len(staleErrs) > 0 {
 
-		return ctrl.Result{}, permanentFailure(ReasonStaleTargetCleanupFailed,
+		return ctrl.Result{}, permanentFailure(octovaultv1alpha1.ReasonStaleTargetCleanupFailed,
 			fmt.Sprintf("applied %s but failed to clean up previous targets: %v", kind.name(), errors.Join(staleErrs...)))
 	}
 
@@ -349,7 +339,7 @@ func (r *OctoVaultReconciler) loadRepoAccess(ctx context.Context, ov *octovaultv
 	if err := r.Get(ctx, types.NamespacedName{Name: ov.Spec.OctoRepositoryRef.Name}, &orepo); err != nil {
 		if apierrors.IsNotFound(err) {
 
-			return repoAccess{}, permanentFailure("OctoRepositoryNotFound", fmt.Sprintf("no OctoRepository %q", ov.Spec.OctoRepositoryRef.Name))
+			return repoAccess{}, permanentFailure(octovaultv1alpha1.ReasonOctoRepositoryNotFound, fmt.Sprintf("no OctoRepository %q", ov.Spec.OctoRepositoryRef.Name))
 		}
 
 		return repoAccess{}, fmt.Errorf("failed to get OctoRepository %q: %w", ov.Spec.OctoRepositoryRef.Name, err)
@@ -359,7 +349,7 @@ func (r *OctoVaultReconciler) loadRepoAccess(ctx context.Context, ov *octovaultv
 	// 다른 팀의 토큰으로 private repo 를 읽는 경로가 된다.
 	if !namespaceAllowed(orepo.Spec.AllowedNamespaces, ov.Namespace, r.RequireAllowedNamespaces) {
 
-		return repoAccess{}, permanentFailure(ReasonNamespaceNotAllowed, namespaceNotAllowedMessage(&orepo, ov.Namespace))
+		return repoAccess{}, permanentFailure(octovaultv1alpha1.ReasonNamespaceNotAllowed, namespaceNotAllowedMessage(&orepo, ov.Namespace))
 	}
 
 	// 사용자가 적은 저장소와 실제로 읽는 저장소가 같아야 한다. "owner/repo" 의 owner 가 조직과 다르거나 경로에
@@ -390,11 +380,11 @@ func contentRefFailure(orepo *octovaultv1alpha1.OctoRepository, err error) error
 	var mismatch *ghclient.OwnerMismatchError
 	if errors.As(err, &mismatch) {
 
-		return permanentFailure(ReasonRepositoryOwnerMismatch,
+		return permanentFailure(octovaultv1alpha1.ReasonRepositoryOwnerMismatch,
 			fmt.Sprintf("repository owner %q does not match OctoRepository organization %q", mismatch.RepositoryOwner, orepo.Spec.Organization))
 	}
 
-	return permanentFailure(ReasonInvalidRepositoryReference, fmt.Sprintf("OctoRepository %q: %v", orepo.Name, err))
+	return permanentFailure(octovaultv1alpha1.ReasonInvalidRepositoryReference, fmt.Sprintf("OctoRepository %q: %v", orepo.Name, err))
 }
 
 // tryFetch values.yaml 을 받는다. 실패는 poll 주기에(rate limit 이면 GitHub 이 알려준 리셋 시각에) 다시 본다.
@@ -419,12 +409,12 @@ func (r *OctoVaultReconciler) tryFetch(ctx context.Context, access repoAccess) (
 		// poll 주기로 계속 찔러보면 secondary rate limit 까지 유발한다.
 		if retryAfter, limited := ghclient.RetryAfterFor(err); limited {
 
-			return nil, nil, gitRevision{}, reconcile.TerminalError(&syncFailure{reason: "RateLimited", msg: fmt.Sprintf("github rate limit: %v", err), retryAfter: retryAfter, temporary: true})
+			return nil, nil, gitRevision{}, reconcile.TerminalError(&syncFailure{reason: octovaultv1alpha1.ReasonRateLimited, msg: fmt.Sprintf("github rate limit: %v", err), retryAfter: retryAfter, temporary: true})
 		}
 
 		// 네트워크 오류, 타임아웃, 5xx 는 Ready=Unknown 으로 남긴다. 어느 쪽이든 poll 주기에 다시 본다.
 		return nil, nil, gitRevision{}, reconcile.TerminalError(&syncFailure{
-			reason:    "FetchFailed",
+			reason:    octovaultv1alpha1.ReasonFetchFailed,
 			msg:       fmt.Sprintf("failed to fetch values: %v", err),
 			err:       err,
 			temporary: apierr.IsTemporary(err),

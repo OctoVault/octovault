@@ -84,7 +84,7 @@ var _ = Describe("OctoRepository allowedNamespaces", func() {
 		GinkgoHelper()
 		Expect(ov.Status.Phase).To(Equal(octovaultv1alpha1.OVPhaseFailed))
 		Expect(ov.Status.Conditions).NotTo(BeEmpty())
-		Expect(ov.Status.Conditions[0].Reason).To(Equal(ReasonNamespaceNotAllowed))
+		Expect(ov.Status.Conditions[0].Reason).To(Equal(octovaultv1alpha1.ReasonNamespaceNotAllowed))
 
 		var cm corev1.ConfigMap
 		err := k8sClient.Get(ctx, client.ObjectKey{Namespace: ov.Namespace, Name: "target"}, &cm)

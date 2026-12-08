@@ -8,6 +8,8 @@ import (
 	"unicode"
 
 	corev1 "k8s.io/api/core/v1"
+
+	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 )
 
 // 자격증명 Secret 에서 GitHub 토큰을 읽는 규칙. OctoRepository 와 OctoVault 가 같은 규칙을 써야
@@ -77,13 +79,13 @@ func tokenFromSecret(s *corev1.Secret) (string, error) {
 func tokenFailureReason(err error) string {
 	switch {
 	case errors.Is(err, errMissingPassword):
-		return "SecretMissingPassword"
+		return octovaultv1alpha1.ReasonSecretMissingPassword
 	case errors.Is(err, errLegacyPasswordEncoding):
-		return "SecretLegacyAnnotation"
+		return octovaultv1alpha1.ReasonSecretLegacyAnnotation
 	case errors.Is(err, errInvalidToken):
-		return "SecretInvalidPassword"
+		return octovaultv1alpha1.ReasonSecretInvalidPassword
 	default:
-		return "SecretInvalidPasswordEncoding"
+		return octovaultv1alpha1.ReasonSecretInvalidPasswordEncoding
 	}
 }
 

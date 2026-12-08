@@ -11,10 +11,6 @@ import (
 	ncpsm "github.com/octovault/octovault/internal/ncp/secretmanager"
 )
 
-// ReasonExternalSecretNotAllowed values.yaml 항목이 참조한 외부 시크릿이 OctoRepository 의
-// spec.externalSecrets 허용 목록에 없다(또는 컨트롤러가 목록을 요구하는데 비어 있다). provider 는 부르지 않는다.
-const ReasonExternalSecretNotAllowed = "ExternalSecretNotAllowed"
-
 // externalSecretPolicy OctoVault 하나를 동기화하는 동안 외부 시크릿 조회에 적용할 OctoRepository 의 정책.
 //
 // Registry 는 컨트롤러에 하나라서 OctoVault 마다 다른 정책은 context 로 넘긴다(withExternalSecretPolicy).
@@ -60,7 +56,7 @@ func externalSecretAllowlist(spec extsrc.Spec, next extsrc.Source) extsrc.Source
 		p, ok := ctx.Value(externalSecretPolicyKey{}).(externalSecretPolicy)
 		if !ok {
 
-			return extsrc.Value{}, &extsrc.DeniedError{Reason: ReasonExternalSecretNotAllowed,
+			return extsrc.Value{}, &extsrc.DeniedError{Reason: octovaultv1alpha1.ReasonExternalSecretNotAllowed,
 				Message: fmt.Sprintf("data item %q: no OctoRepository policy to check the %s reference against", ref.Key, spec.Provider)}
 		}
 		if err := p.check(spec.Provider, ref); err != nil {
@@ -87,7 +83,7 @@ func (p externalSecretPolicy) check(provider string, ref extsrc.Ref) error {
 	if !known {
 
 		// 허용 목록 필드가 없는 provider 는 허용 여부를 판단할 수 없으므로 막는다.
-		return &extsrc.DeniedError{Reason: ReasonExternalSecretNotAllowed,
+		return &extsrc.DeniedError{Reason: octovaultv1alpha1.ReasonExternalSecretNotAllowed,
 			Message: fmt.Sprintf("data item %q: OctoRepository %q has no allowlist for %s", ref.Key, p.repo, provider)}
 	}
 
@@ -97,7 +93,7 @@ func (p externalSecretPolicy) check(provider string, ref extsrc.Ref) error {
 			return nil
 		}
 
-		return &extsrc.DeniedError{Reason: ReasonExternalSecretNotAllowed,
+		return &extsrc.DeniedError{Reason: octovaultv1alpha1.ReasonExternalSecretNotAllowed,
 			Message: fmt.Sprintf("data item %q: OctoRepository %q has no spec.externalSecrets.%s allowlist and the controller "+
 				"requires one (--require-external-secret-allowlist)", ref.Key, p.repo, field)}
 	}
@@ -118,12 +114,12 @@ func (p externalSecretPolicy) check(provider string, ref extsrc.Ref) error {
 
 	if !applies {
 
-		return &extsrc.DeniedError{Reason: ReasonExternalSecretNotAllowed,
+		return &extsrc.DeniedError{Reason: octovaultv1alpha1.ReasonExternalSecretNotAllowed,
 			Message: fmt.Sprintf("data item %q: OctoRepository %q has no spec.externalSecrets.%s entry for namespace %q",
 				ref.Key, p.repo, field, p.namespace)}
 	}
 
-	return &extsrc.DeniedError{Reason: ReasonExternalSecretNotAllowed,
+	return &extsrc.DeniedError{Reason: octovaultv1alpha1.ReasonExternalSecretNotAllowed,
 		Message: fmt.Sprintf("data item %q: the %s reference is not allowed for namespace %q by OctoRepository %q (spec.externalSecrets.%s)",
 			ref.Key, provider, p.namespace, p.repo, field)}
 }

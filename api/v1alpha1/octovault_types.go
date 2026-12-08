@@ -23,10 +23,17 @@ import (
 // EDIT THIS FILE!  THIS IS SCAFFOLDING FOR YOU TO OWN!
 // NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
 
+// OctoVaultPhase OctoVault 동기화의 요약. 자세한 상태는 Ready condition 에 있다.
+// +kubebuilder:validation:Enum=Pending;Synced;Failed
+type OctoVaultPhase string
+
 const (
-	OVPhasePending string = "Pending"
-	OVPhaseSynced  string = "Synced"
-	OVPhaseFailed  string = "Failed"
+	// OVPhasePending 아직 동기화 결과가 없다.
+	OVPhasePending OctoVaultPhase = "Pending"
+	// OVPhaseSynced 마지막 결과가 성공이다. 이후의 일시적 실패(Ready=Unknown)에도 유지된다.
+	OVPhaseSynced OctoVaultPhase = "Synced"
+	// OVPhaseFailed 고쳐야 하는 실패(Ready=False).
+	OVPhaseFailed OctoVaultPhase = "Failed"
 )
 
 type OutputType string
@@ -108,7 +115,7 @@ type OctoVaultStatus struct {
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
 	// +optional
-	Phase string `json:"phase,omitempty"`
+	Phase OctoVaultPhase `json:"phase,omitempty"`
 
 	// +optional
 	Message string `json:"message,omitempty"`

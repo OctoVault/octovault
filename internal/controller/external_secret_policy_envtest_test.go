@@ -140,7 +140,7 @@ var _ = Describe("OctoRepository externalSecrets allowlist", func() {
 		gotB := reconcileIn(nsB)
 		Expect(gotB.Status.Phase).To(Equal(octovaultv1alpha1.OVPhaseFailed))
 		Expect(gotB.Status.Conditions).NotTo(BeEmpty())
-		Expect(gotB.Status.Conditions[0].Reason).To(Equal(ReasonExternalSecretNotAllowed))
+		Expect(gotB.Status.Conditions[0].Reason).To(Equal(octovaultv1alpha1.ReasonExternalSecretNotAllowed))
 		Expect(gotB.Status.Message).To(ContainSubstring(nsB))
 		Expect(gotB.Status.Message).NotTo(ContainSubstring("team-a/"))
 		Expect(sm.calls).To(BeEmpty())

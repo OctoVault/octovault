@@ -133,7 +133,7 @@ func TestOctoVault_CommitLookupFailure_UnchangedContent_KeepsRevision(t *testing
 	ready := getReady(got.Status.Conditions)
 	require.NotNil(t, ready)
 	assert.Equal(t, metav1.ConditionTrue, ready.Status)
-	assert.Equal(t, ReasonRevisionUnresolved, ready.Reason)
+	assert.Equal(t, octovaultv1alpha1.ReasonRevisionUnresolved, ready.Reason)
 	assert.Contains(t, ready.Message, "commit revision lookup failed")
 }
 
@@ -161,7 +161,7 @@ func TestOctoVault_CommitLookupFailure_ChangedContent_SyncsWithUnresolvedRevisio
 	var got octovaultv1alpha1.OctoVault
 	require.NoError(t, cl.Get(ctx, req.NamespacedName, &got))
 	assert.Equal(t, RevisionUnresolved, got.Status.ObservedRevision)
-	assert.Equal(t, ReasonRevisionUnresolved, getReady(got.Status.Conditions).Reason)
+	assert.Equal(t, octovaultv1alpha1.ReasonRevisionUnresolved, getReady(got.Status.Conditions).Reason)
 
 	// 조회가 계속 실패하는 동안에는 같은 표시를 유지하고 대상을 다시 쓰지 않는다.
 	before := cm.ResourceVersion

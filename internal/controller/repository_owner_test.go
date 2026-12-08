@@ -85,9 +85,9 @@ func TestOctoVault_InvalidReference_StopsBeforeCredentialsAndFetch(t *testing.T)
 		mutate func(*octovaultv1alpha1.OctoVault)
 		reason string
 	}{
-		{"owner mismatch", func(ov *octovaultv1alpha1.OctoVault) { ov.Spec.Repository = "other-org/test-repo" }, ReasonRepositoryOwnerMismatch},
-		{"path traversal", func(ov *octovaultv1alpha1.OctoVault) { ov.Spec.Path = "../../../other-org/secret/contents/values.yaml" }, ReasonInvalidRepositoryReference},
-		{"repository dot segment", func(ov *octovaultv1alpha1.OctoVault) { ov.Spec.Repository = "test-org/.." }, ReasonInvalidRepositoryReference},
+		{"owner mismatch", func(ov *octovaultv1alpha1.OctoVault) { ov.Spec.Repository = "other-org/test-repo" }, octovaultv1alpha1.ReasonRepositoryOwnerMismatch},
+		{"path traversal", func(ov *octovaultv1alpha1.OctoVault) { ov.Spec.Path = "../../../other-org/secret/contents/values.yaml" }, octovaultv1alpha1.ReasonInvalidRepositoryReference},
+		{"repository dot segment", func(ov *octovaultv1alpha1.OctoVault) { ov.Spec.Repository = "test-org/.." }, octovaultv1alpha1.ReasonInvalidRepositoryReference},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 

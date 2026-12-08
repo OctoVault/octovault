@@ -9,6 +9,8 @@ import (
 
 	"go.yaml.in/yaml/v3"
 	"k8s.io/apimachinery/pkg/util/validation"
+
+	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 )
 
 // values.yaml 모델
@@ -61,7 +63,7 @@ func (r *OctoVaultReconciler) validate(valuesYAML, schemaJSON []byte) *syncFailu
 
 	if err := r.Validator.Validate(valuesYAML, schemaJSON); err != nil {
 
-		return &syncFailure{reason: "ValidateFailed", msg: fmt.Sprintf("failed to validate values: %v", err)}
+		return &syncFailure{reason: octovaultv1alpha1.ReasonValidateFailed, msg: fmt.Sprintf("failed to validate values: %v", err)}
 	}
 
 	return nil
@@ -74,13 +76,13 @@ func parseValues(valuesYAML []byte) (valuesDoc, targetKind, *syncFailure) {
 	doc, err := decodeValues(valuesYAML)
 	if err != nil {
 
-		return doc, nil, &syncFailure{reason: "ParseFailed", msg: fmt.Sprintf("yaml parse failed: %v", err)}
+		return doc, nil, &syncFailure{reason: octovaultv1alpha1.ReasonParseFailed, msg: fmt.Sprintf("yaml parse failed: %v", err)}
 	}
 
 	kind := targetKindOf(strings.TrimSpace(doc.Metadata.Type))
 	if kind == nil {
 
-		return doc, nil, &syncFailure{reason: "InvalidType", msg: "metadata.type must be 'ConfigMap' or 'Secret'"}
+		return doc, nil, &syncFailure{reason: octovaultv1alpha1.ReasonInvalidType, msg: "metadata.type must be 'ConfigMap' or 'Secret'"}
 	}
 
 	if f := validateDataKeys(doc.Spec.Data); f != nil {
@@ -107,15 +109,15 @@ func validateDataKeys(items []valuesItem) *syncFailure {
 		k := strings.TrimSpace(it.Key)
 		if k == "" {
 
-			return &syncFailure{reason: "InvalidData", msg: fmt.Sprintf("data[%d].key must be non-empty", i)}
+			return &syncFailure{reason: octovaultv1alpha1.ReasonInvalidData, msg: fmt.Sprintf("data[%d].key must be non-empty", i)}
 		}
 		if errs := validation.IsConfigMapKey(k); len(errs) > 0 {
 
-			return &syncFailure{reason: "InvalidData", msg: fmt.Sprintf("data[%d].key %q is not a valid key: %s", i, k, strings.Join(errs, "; "))}
+			return &syncFailure{reason: octovaultv1alpha1.ReasonInvalidData, msg: fmt.Sprintf("data[%d].key %q is not a valid key: %s", i, k, strings.Join(errs, "; "))}
 		}
 		if j, dup := firstIdx[k]; dup {
 
-			return &syncFailure{reason: "InvalidData", msg: fmt.Sprintf("duplicate data.key %q: data[%d].key %q and data[%d].key %q", k, j, items[j].Key, i, it.Key)}
+			return &syncFailure{reason: octovaultv1alpha1.ReasonInvalidData, msg: fmt.Sprintf("duplicate data.key %q: data[%d].key %q and data[%d].key %q", k, j, items[j].Key, i, it.Key)}
 		}
 		firstIdx[k] = i
 	}

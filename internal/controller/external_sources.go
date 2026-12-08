@@ -23,7 +23,7 @@ type itemFailure struct {
 }
 
 func invalidData(format string, args ...any) *itemFailure {
-	return &itemFailure{reason: "InvalidData", message: fmt.Sprintf(format, args...)}
+	return &itemFailure{reason: octovaultv1alpha1.ReasonInvalidData, message: fmt.Sprintf(format, args...)}
 }
 
 // ncpOnlyField it 에 NcpSecretManager 전용 필드가 있으면 그 이름. 공백뿐인 값은 쓰지 않은 것으로 본다
@@ -54,7 +54,7 @@ func isTextType(typ string) bool {
 func resolveConfigMapItem(key string, it valuesItem) (string, *itemFailure) {
 	if !isTextType(it.Type) {
 
-		return "", &itemFailure{reason: "UnsupportedDataType",
+		return "", &itemFailure{reason: octovaultv1alpha1.ReasonUnsupportedDataType,
 			message: fmt.Sprintf("data.type %q for key %q is only supported when metadata.type is Secret", it.Type, key)}
 	}
 	if f := ncpOnlyField(it); f != "" {
@@ -97,7 +97,7 @@ func resolveExternal(ctx context.Context, sources *extsrc.Registry, key string, 
 	spec, src, ok := sources.Lookup(it.Type)
 	if !ok {
 
-		return nil, nil, &itemFailure{reason: "UnsupportedDataType", message: fmt.Sprintf("unsupported data.type %q for key %q", it.Type, key)}
+		return nil, nil, &itemFailure{reason: octovaultv1alpha1.ReasonUnsupportedDataType, message: fmt.Sprintf("unsupported data.type %q for key %q", it.Type, key)}
 	}
 	if f := ncpOnlyField(it); f != "" && !spec.StageSupported {
 
@@ -179,7 +179,7 @@ var (
 	awsSecretsManagerSpec = extsrc.Spec{
 		Provider: extsrc.ProviderAwsSecretsManager,
 		Types:    []string{"AwsSecretManager"},
-		Reasons:  extsrc.Reasons{NotConfigured: "AwsNotConfigured", FetchFailed: "AwsSecretFetchFailed", JSONKeyFailed: "AWSSecretJSONKeyError"},
+		Reasons:  extsrc.Reasons{NotConfigured: octovaultv1alpha1.ReasonAwsNotConfigured, FetchFailed: octovaultv1alpha1.ReasonAwsSecretFetchFailed, JSONKeyFailed: octovaultv1alpha1.ReasonAWSSecretJSONKeyError},
 		NotConfiguredMessage: func(string) string {
 			return "AwsSecretManager type requires controller to be configured with AWS provider"
 		},
@@ -193,7 +193,7 @@ var (
 	awsParameterStoreSpec = extsrc.Spec{
 		Provider: extsrc.ProviderAwsParameterStore,
 		Types:    []string{"AwsParameterStore", "ParameterStore", "SSM"},
-		Reasons:  extsrc.Reasons{NotConfigured: "ExternalSourceUnavailable", FetchFailed: "ExternalSourceFetchFailed", JSONKeyFailed: "ExternalJSONExtractFailed"},
+		Reasons:  extsrc.Reasons{NotConfigured: octovaultv1alpha1.ReasonExternalSourceUnavailable, FetchFailed: octovaultv1alpha1.ReasonExternalSourceFetchFailed, JSONKeyFailed: octovaultv1alpha1.ReasonExternalJSONExtractFailed},
 		NotConfiguredMessage: func(key string) string {
 			return fmt.Sprintf("AwsParameterStore provider unavailable for %q", key)
 		},
@@ -211,7 +211,7 @@ var (
 		StageSupported: true,
 		NormalizeStage: ncpsm.NormalizeStage,
 		Extract:        ncpsm.ExtractJSONKey,
-		Reasons:        extsrc.Reasons{NotConfigured: "NcpNotConfigured", FetchFailed: "NcpSecretFetchFailed", JSONKeyFailed: "NcpSecretJSONKeyError"},
+		Reasons:        extsrc.Reasons{NotConfigured: octovaultv1alpha1.ReasonNcpNotConfigured, FetchFailed: octovaultv1alpha1.ReasonNcpSecretFetchFailed, JSONKeyFailed: octovaultv1alpha1.ReasonNcpSecretJSONKeyError},
 		NotConfiguredMessage: func(string) string {
 			return "NcpSecretManager type requires the controller to be configured with NCP Secret Manager (NCP_SM_ENABLED=true and credentials)"
 		},

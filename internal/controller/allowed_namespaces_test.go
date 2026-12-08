@@ -194,7 +194,7 @@ func TestOctoVault_RequireAllowedNamespaces_EmptyIsRejected(t *testing.T) {
 
 	assert.Equal(t, octovaultv1alpha1.OVPhaseFailed, updated.Status.Phase)
 	require.NotEmpty(t, updated.Status.Conditions)
-	assert.Equal(t, ReasonNamespaceNotAllowed, updated.Status.Conditions[0].Reason)
+	assert.Equal(t, octovaultv1alpha1.ReasonNamespaceNotAllowed, updated.Status.Conditions[0].Reason)
 	assert.Contains(t, updated.Status.Conditions[0].Message, "has no allowedNamespaces and the controller requires them")
 	assert.Contains(t, updated.Status.Conditions[0].Message, `"team-a"`)
 

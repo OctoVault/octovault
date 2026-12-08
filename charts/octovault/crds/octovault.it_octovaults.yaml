@@ -228,6 +228,12 @@ spec:
               observedRevision:
                 type: string
               phase:
+                description: OctoVaultPhase OctoVault 동기화의 요약. 자세한 상태는 Ready condition
+                  에 있다.
+                enum:
+                - Pending
+                - Synced
+                - Failed
                 type: string
               resolvedType:
                 type: string

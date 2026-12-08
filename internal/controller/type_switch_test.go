@@ -119,7 +119,7 @@ func TestOctoVault_TypeSwitch_CleanupFailure_KeepsNewTargetOnDelete(t *testing.T
 
 	var updated octovaultv1alpha1.OctoVault
 	require.NoError(t, cl.Get(ctx, key, &updated))
-	assert.Equal(t, ReasonStaleTargetCleanupFailed, updated.Status.Conditions[0].Reason)
+	assert.Equal(t, octovaultv1alpha1.ReasonStaleTargetCleanupFailed, updated.Status.Conditions[0].Reason)
 	assert.Equal(t, "Secret", updated.Status.ResolvedType, "status must record the kind that was actually applied")
 
 	require.NoError(t, cl.Delete(ctx, &updated))
@@ -192,7 +192,7 @@ func TestOctoVault_TypeSwitch_CleanupRetrySurvivesOtherFailures(t *testing.T) {
 	reconcileOnce()
 
 	fetcher.files[path] = sampleSecretYAML
-	require.Equal(t, ReasonStaleTargetCleanupFailed, reconcileOnce().Status.Conditions[0].Reason)
+	require.Equal(t, octovaultv1alpha1.ReasonStaleTargetCleanupFailed, reconcileOnce().Status.Conditions[0].Reason)
 
 	fetcher.files[path] = invalidTypeYAML
 	require.Equal(t, "InvalidType", reconcileOnce().Status.Conditions[0].Reason, "another failure overwrites the reason")
@@ -258,7 +258,7 @@ func TestStaleTargetExpected(t *testing.T) {
 	ov.Status.ResolvedType = string(octovaultv1alpha1.OutputConfigMap)
 	assert.True(t, staleTargetExpected(ov, configMapKind{}))
 
-	ov.Status.Conditions = []metav1.Condition{{Type: CondReady, Reason: ReasonStaleTargetCleanupFailed}}
+	ov.Status.Conditions = []metav1.Condition{{Type: CondReady, Reason: octovaultv1alpha1.ReasonStaleTargetCleanupFailed}}
 	assert.True(t, staleTargetExpected(ov, secretKind{}))
 }
 

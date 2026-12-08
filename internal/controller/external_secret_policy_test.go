@@ -151,7 +151,7 @@ func TestExternalSecretAllowlist(t *testing.T) {
 		}
 
 		require.NotNil(t, f, tc.name)
-		assert.Equal(t, ReasonExternalSecretNotAllowed, f.reason, tc.name)
+		assert.Equal(t, octovaultv1alpha1.ReasonExternalSecretNotAllowed, f.reason, tc.name)
 		assert.Contains(t, f.message, tc.msg, tc.name)
 		assert.NotContains(t, f.message, tc.secret, "%s: the message must not echo the reference", tc.name)
 		assert.Empty(t, sm.calls, "%s: a denied item must not reach the provider", tc.name)
@@ -174,7 +174,7 @@ func TestExternalSecretAllowlist_NcpMatchesWrittenNameOrID(t *testing.T) {
 
 	_, _, f = rec.resolveSecretItem(ctx, "K", valuesItem{Type: "NcpSecretManager", Name: ncpTestSecretID})
 	require.NotNil(t, f)
-	assert.Equal(t, ReasonExternalSecretNotAllowed, f.reason)
+	assert.Equal(t, octovaultv1alpha1.ReasonExternalSecretNotAllowed, f.reason)
 	assert.Equal(t, [][2]string{{"team-a-db", "active"}}, ncp.calls)
 }
 
@@ -186,7 +186,7 @@ func TestExternalSecretAllowlist_NoPolicyDenies(t *testing.T) {
 
 	_, _, f := rec.resolveSecretItem(context.Background(), "K", valuesItem{Type: "AwsSecretManager", Name: "x"})
 	require.NotNil(t, f)
-	assert.Equal(t, ReasonExternalSecretNotAllowed, f.reason)
+	assert.Equal(t, octovaultv1alpha1.ReasonExternalSecretNotAllowed, f.reason)
 	assert.Empty(t, sm.calls)
 }
 
@@ -260,7 +260,7 @@ spec:
 		}
 
 		assert.Equal(t, octovaultv1alpha1.OVPhaseFailed, got.Status.Phase, tc.name)
-		assert.Equal(t, ReasonExternalSecretNotAllowed, ready.Reason, tc.name)
+		assert.Equal(t, octovaultv1alpha1.ReasonExternalSecretNotAllowed, ready.Reason, tc.name)
 		assert.NotContains(t, got.Status.Message, "team-b/db", tc.name)
 	}
 }
@@ -297,7 +297,7 @@ func TestExternalSecretAllowlist_ParameterStoreSecretsManagerReference(t *testin
 		}
 
 		require.NotNil(t, f, tc.name)
-		assert.Equal(t, ReasonExternalSecretNotAllowed, f.reason, tc.name)
+		assert.Equal(t, octovaultv1alpha1.ReasonExternalSecretNotAllowed, f.reason, tc.name)
 		assert.Contains(t, f.message, "spec.externalSecrets.awsSecretsManager", tc.name)
 		assert.Empty(t, ps.last.name, "%s: a denied item must not reach the provider", tc.name)
 	}
@@ -314,7 +314,7 @@ func TestExternalSecretAllowlist_NcpIDNeedsExactEntry(t *testing.T) {
 
 		_, _, f := rec.resolveSecretItem(allowlistCtx(&octovaultv1alpha1.ExternalSecretsAllowlist{NcpSecretManager: rulesFor(anyNamespace, pattern)}, true), "K", item)
 		require.NotNil(t, f, pattern)
-		assert.Equal(t, ReasonExternalSecretNotAllowed, f.reason, pattern)
+		assert.Equal(t, octovaultv1alpha1.ReasonExternalSecretNotAllowed, f.reason, pattern)
 	}
 	assert.Empty(t, ncp.calls)
 
@@ -386,7 +386,7 @@ func TestExternalSecretAllowlist_Namespaces(t *testing.T) {
 		}
 
 		require.NotNil(t, f, tc.name)
-		assert.Equal(t, ReasonExternalSecretNotAllowed, f.reason, tc.name)
+		assert.Equal(t, octovaultv1alpha1.ReasonExternalSecretNotAllowed, f.reason, tc.name)
 		assert.Contains(t, f.message, tc.msg, tc.name)
 		assert.NotContains(t, f.message, "team-a/", "%s: the message must not echo the reference or the patterns", tc.name)
 		assert.Empty(t, sm.calls, "%s: a denied item must not reach the provider", tc.name)

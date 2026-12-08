@@ -815,6 +815,9 @@ spec:
     Kubernetes API error). The phase and `observedGeneration` stay as they were, since the target still holds
     the last synced values, and the controller retries on its own. Errors the controller does not classify are
     reported this way with reason `ReconcileError` instead of only in the logs.
+
+  Every `Ready` reason is an exported constant in [`api/v1alpha1/reasons.go`](api/v1alpha1/reasons.go), and
+  `status.phase` is limited to `Pending`, `Synced` and `Failed`.
 - Kubernetes Events when the result changes: `Synced` (OctoVault) or `Accessible` (OctoRepository), and a
   Warning with the `Ready` reason when a reconcile fails. A failure that repeats unchanged is not reported again.
 - Prometheus metrics endpoint (HTTP/HTTPS) with optional authz. With `controller.metrics.secure: true` (the

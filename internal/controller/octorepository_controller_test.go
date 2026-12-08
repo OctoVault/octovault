@@ -199,7 +199,7 @@ func TestOctoRepository_SecretNotFound(t *testing.T) {
 	ready := getReady(got.Status.Conditions)
 	require.NotNil(t, ready)
 	require.Equal(t, metav1.ConditionFalse, ready.Status)
-	require.Equal(t, ReasonCredentialsNotFound, ready.Reason)
+	require.Equal(t, octovaultv1alpha1.ReasonCredentialsNotFound, ready.Reason)
 }
 
 func TestOctoRepository_SecretMissingPassword(t *testing.T) {
