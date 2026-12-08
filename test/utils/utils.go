@@ -165,14 +165,40 @@ func IsCertManagerCRDsInstalled() bool {
 	return false
 }
 
+// RequireKindContext kubectl 의 현재 컨텍스트가 KIND_CLUSTER 의 kind 컨텍스트(kind-<이름>)인지 확인한다.
+// e2e 는 cert-manager 를 설치하고 지우며 컨트롤러를 배포하므로, 다른 클러스터를 가리키면 시작하지 않는다.
+func RequireKindContext() error {
+	cluster := "kind"
+	if v, ok := os.LookupEnv("KIND_CLUSTER"); ok {
+		cluster = v
+	}
+	out, err := Run(exec.Command("kubectl", "config", "current-context"))
+	if err != nil {
+		return err
+	}
+	want := "kind-" + cluster
+	if got := strings.TrimSpace(out); got != want {
+		return fmt.Errorf("kubectl targets context %q, want %q: run the e2e tests with make test-e2e, "+
+			"which points KUBECONFIG at the kind cluster", got, want)
+	}
+
+	return nil
+}
+
 // LoadImageToKindClusterWithName loads a local docker image to the kind cluster
 func LoadImageToKindClusterWithName(name string) error {
 	cluster := "kind"
 	if v, ok := os.LookupEnv("KIND_CLUSTER"); ok {
 		cluster = v
 	}
+	// make test-e2e 는 ./bin 에 고정 버전으로 설치한 kind 를 KIND 로 넘긴다. PATH 의 kind 는 버전이 다를 수 있고
+	// CI 에는 없다.
+	kind := "kind"
+	if v, ok := os.LookupEnv("KIND"); ok && v != "" {
+		kind = v
+	}
 	kindOptions := []string{"load", "docker-image", name, "--name", cluster}
-	cmd := exec.Command("kind", kindOptions...)
+	cmd := exec.Command(kind, kindOptions...)
 	_, err := Run(cmd)
 	return err
 }

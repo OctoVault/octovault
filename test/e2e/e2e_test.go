@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -66,7 +67,7 @@ var _ = Describe("Manager", Ordered, func() {
 		Expect(err).NotTo(HaveOccurred(), "Failed to install CRDs")
 
 		By("deploying the controller-manager")
-		cmd = exec.Command("make", "deploy", fmt.Sprintf("IMG=%s", projectImage))
+		cmd = exec.Command("make", append([]string{"deploy"}, imageArgs()...)...)
 		_, err = utils.Run(cmd)
 		Expect(err).NotTo(HaveOccurred(), "Failed to deploy the controller-manager")
 	})
@@ -203,7 +204,7 @@ var _ = Describe("Manager", Ordered, func() {
 				cmd := exec.Command("kubectl", "logs", controllerPodName, "-n", namespace)
 				output, err := utils.Run(cmd)
 				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(output).To(ContainSubstring("controller-runtime.metrics\tServing metrics server"),
+				g.Expect(hasLogEntry(output, "controller-runtime.metrics", "Serving metrics server")).To(BeTrue(),
 					"Metrics server not yet started")
 			}
 			Eventually(verifyMetricsServerStarted).Should(Succeed())
@@ -327,4 +328,20 @@ type tokenRequest struct {
 	Status struct {
 		Token string `json:"token"`
 	} `json:"status"`
+}
+
+// hasLogEntry 컨트롤러 로그(zap JSON, 한 줄에 하나)에 logger 와 msg 가 일치하는 항목이 있는지 본다. 로그 형식
+// 문자열을 그대로 찾으면 인코더(json/console)나 필드 순서가 바뀔 때 테스트가 이유 없이 깨진다.
+func hasLogEntry(logs, logger, msg string) bool {
+	for _, line := range strings.Split(logs, "\n") {
+		var e struct {
+			Logger string `json:"logger"`
+			Msg    string `json:"msg"`
+		}
+		if json.Unmarshal([]byte(line), &e) == nil && e.Logger == logger && e.Msg == msg {
+			return true
+		}
+	}
+
+	return false
 }

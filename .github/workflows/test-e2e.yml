@@ -1,9 +1,12 @@
 name: E2E Tests
 
+# Kind 클러스터에 이미지를 올려 실제로 배포해 본다. 도구(kind, kustomize, controller-gen)는 Makefile 이 ./bin 에
+# 고정된 버전으로 준비한다. 워크플로에서 따로 설치하면 버전이 Makefile 과 어긋난다.
 on:
   push:
     branches:
-      - currently-not-in-used
+      - main
+  pull_request:
 
 permissions:
   contents: read
@@ -21,15 +24,6 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Install the latest version of kind
-        run: |
-          curl -Lo ./kind https://kind.sigs.k8s.io/dl/latest/kind-linux-amd64
-          chmod +x ./kind
-          sudo mv ./kind /usr/local/bin/kind
-
-      - name: Verify kind installation
-        run: kind version
-
       - name: Cache Go build
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -40,20 +34,5 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-go-
 
-      - name: Install tools (controller-gen, kustomize)
-        run: |
-          go install sigs.k8s.io/controller-tools/cmd/controller-gen@v0.18.0
-          go install sigs.k8s.io/kustomize/kustomize/v5@v5.4.3
-          echo "$HOME/go/bin" >> $GITHUB_PATH
-
-      - name: Setup envtest
-        run: |
-          go install sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.21
-          echo "$HOME/go/bin" >> $GITHUB_PATH
-          K8S_VERSION="1.33.0"
-          echo "KUBEBUILDER_ASSETS=$(setup-envtest use ${K8S_VERSION} -p path)" >> $GITHUB_ENV
-
       - name: Running Test e2e
-        run: |
-          make controller-gen
-          make test-e2e
+        run: make test-e2e
