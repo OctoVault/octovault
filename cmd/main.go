@@ -34,6 +34,7 @@ import (
 	awsps "github.com/octovault/octovault/internal/aws/parameter_store"
 	awssm "github.com/octovault/octovault/internal/aws/secret_manager"
 	"github.com/octovault/octovault/internal/config"
+	"github.com/octovault/octovault/internal/extsrc"
 	"github.com/octovault/octovault/internal/github"
 
 	corev1 "k8s.io/api/core/v1"
@@ -306,8 +307,7 @@ func run(ctx context.Context, restCfg *rest.Config, opts ctrl.Options, cfg confi
 	//
 	// 서로 다른 AWS 참조(Parameter Store 는 복호화 여부별로 따로) 수가 AWS_CACHE_MAX_ENTRIES 보다 많으면 캐시가
 	// 계속 밀려나 적중률이 떨어진다. octovault_external_cache_evictions_total 이 늘면 올린다.
-	var awsSMProv controller.AwsSecretsProvider
-	var awsPSProv controller.AwsParamProvider
+	var awsSMProv, awsPSProv extsrc.Source
 	if awsCfg, err := loadAWSConfig(ctx, cfg.AWS.Region); err != nil {
 
 		// AWS 설정을 읽지 못해도 시작은 계속하지만, 종료 신호로 멈춘 것이면 시작을 멈춘다(fail 과 같다).

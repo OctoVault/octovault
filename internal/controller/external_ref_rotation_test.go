@@ -8,21 +8,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
-	awsps "github.com/octovault/octovault/internal/aws/parameter_store"
+	"github.com/octovault/octovault/internal/extsrc"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 // 외부 시크릿이 같은 값으로 새 버전이 되면 데이터 해시는 그대로지만 status.externalRefs 는 갱신돼야 한다.
-
-type versionedParamProvider struct {
-	version int64
-}
-
-func (p *versionedParamProvider) GetParameter(ctx context.Context, name string, withDecryption bool) ([]byte, awsps.Meta, error) {
-	return []byte("same-value"), awsps.Meta{Version: p.version}, nil
-}
 
 var singleParameterYAML = []byte(`
 metadata:
@@ -40,8 +32,10 @@ func TestOctoVault_ExternalRefVersionChange_IsRecorded(t *testing.T) {
 	const path = "values/rotation.yaml"
 
 	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: singleParameterYAML}, rev: "rev1"})
-	ps := &versionedParamProvider{version: 1}
-	rec.AwsPS = ps
+	version := "1"
+	rec.AwsPS = &fakeSource{fetch: func(extsrc.Ref) (extsrc.Value, error) {
+		return extsrc.Value{Data: []byte("same-value"), VersionID: version}, nil
+	}}
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
 
 	get := func() octovaultv1alpha1.OctoVault {
@@ -58,7 +52,7 @@ func TestOctoVault_ExternalRefVersionChange_IsRecorded(t *testing.T) {
 	require.Equal(t, "1", first.Status.ExternalRefs[0].VersionID)
 	firstHash := targetSecretDataHash(t, cl, ov)
 
-	ps.version = 2
+	version = "2"
 	_, err = rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 	require.NoError(t, err)
 	second := get()

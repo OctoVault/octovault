@@ -5,14 +5,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 )
 
-// 지표 라벨 이름. 같은 이름을 쓰는 지표끼리 PromQL 로 이어 볼 수 있게 한 곳에서 정한다.
-const (
-	labelResource   = "resource"
-	labelCredential = "credential"
-	labelKind       = "kind"
-	labelCode       = "code"
-)
-
 // 토큰별 GitHub REST API 사용량. 컨트롤러가 rate limit 에 얼마나 근접했는지 미리 알 수 있도록 응답 헤더의 값을
 // 내보낸다. 값은 github.TokenGate 가 수집할 때 만든다(prometheus.Collector). 그래서 리셋 시각이 지난 값과 더는
 // 쓰지 않는 토큰의 값은 사라진다. GaugeVec 으로 두면 교체된 토큰의 마지막 값이 영원히 남는다.
@@ -68,20 +60,20 @@ var (
 	AWSCacheEvictionsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "octovault_aws_cache_evictions_total",
 		Help: "Entries evicted from an AWS lookup cache because it was full (deprecated: use octovault_external_cache_evictions_total).",
-	}, []string{"provider"})
+	}, []string{labelProvider})
 
 	// RequestsSuppressedTotal 토큰이 rate limit 이나 401 로 기억돼 있어 보내지 않은 요청 수. reason 은
 	// rate_limited 또는 rejected_token 이다. 요청을 보내지 않으므로 RequestsTotal 에는 없다.
 	RequestsSuppressedTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "octovault_github_requests_suppressed_total",
 		Help: "GitHub requests not sent because the credential is rate limited or was rejected with 401, by endpoint kind and reason.",
-	}, []string{labelKind, "reason"})
+	}, []string{labelKind, labelReason})
 
 	// CredentialCheckCacheTotal OctoRepository 자격증명 검증 캐시의 hit/miss
 	CredentialCheckCacheTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "octovault_github_credential_check_cache_total",
 		Help: "OctoRepository credential verification cache lookups.",
-	}, []string{"result"})
+	}, []string{labelResult})
 )
 
 func init() {

@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 	"github.com/octovault/octovault/internal/extsrc"
 	"github.com/octovault/octovault/internal/extsrc/jsonkey"
+	ovmetrics "github.com/octovault/octovault/internal/metrics"
 	ncpsm "github.com/octovault/octovault/internal/ncp/secretmanager"
 )
 
@@ -178,23 +178,26 @@ func resolveExternal(ctx context.Context, sources *extsrc.Registry, key string, 
 		}
 	}
 
+	// 스테이지는 정렬해 둔다. provider(AWS)가 순서를 보장하지 않아, 그대로 쓰면 같은 상태인데도 status 를 다시 쓴다.
 	return val, &octovaultv1alpha1.ExternalRefStatus{
 		Provider:      spec.Provider,
 		Name:          name,
 		VersionID:     v.VersionID,
-		VersionStages: v.VersionStages,
+		VersionStages: sortedCopy(v.VersionStages),
 		Key:           key,
 	}, nil
 }
 
 // externalSources 외부 소스 Registry. 처음 쓸 때 한 번 만든다. Registry 는 만든 뒤 바뀌지 않고, provider 는
 // 조회할 때마다 r 의 필드에서 읽으므로(newExternalSources) 언제 만들어도 결과가 같다.
-// 모든 소스는 OctoRepository 의 허용 목록(externalSecretAllowlist)을 먼저 거친다.
+// 모든 소스는 OctoRepository 의 허용 목록(externalSecretAllowlist)을 먼저 거친다. 거부를 세는 middleware
+// (ovmetrics.CountDeniedLookups)는 그보다 바깥에 두어 거부된 조회를 보게 한다. provider 에 간 요청은 provider 의
+// 캐시가 센다(ovmetrics.ExternalLoadHook).
 func (r *OctoVaultReconciler) externalSources() *extsrc.Registry {
 
 	r.sourcesOnce.Do(func() {
 
-		r.sources = newExternalSources(r, externalSecretAllowlist)
+		r.sources = newExternalSources(r, ovmetrics.CountDeniedLookups, externalSecretAllowlist)
 	})
 
 	return r.sources
@@ -251,78 +254,14 @@ var (
 
 // newExternalSources 지원하는 모든 외부 소스를 등록한다. middleware 는 mw 로 만들 때 정한다.
 //
-// provider 는 등록 때 읽지 않고 조회할 때마다 r 의 필드에서 읽는다. nil 이면 "설정되지 않음"이다(인터페이스에
-// nil 포인터를 감싸 넣지 않도록 provider 가 있을 때만 Source 를 만든다).
+// provider 는 등록 때 읽지 않고 조회할 때마다 r 의 필드에서 읽는다. nil 이면 "설정되지 않음"이다. 필드에는 만든
+// provider 만 넣는다(Deps 참고). nil 포인터를 넣은 인터페이스는 nil 이 아니다.
 func newExternalSources(r *OctoVaultReconciler, mw ...extsrc.Middleware) *extsrc.Registry {
 
 	reg := extsrc.NewRegistry(mw...)
-	reg.Register(awsSecretsManagerSpec, func() extsrc.Source {
-		if r.AwsSM == nil {
-
-			return nil
-		}
-
-		return awsSecretsManagerSource(r.AwsSM)
-	})
-	reg.Register(awsParameterStoreSpec, func() extsrc.Source {
-		if r.AwsPS == nil {
-
-			return nil
-		}
-
-		return awsParameterStoreSource(r.AwsPS)
-	})
-	reg.Register(ncpSecretManagerSpec, func() extsrc.Source {
-		if r.NcpSM == nil {
-
-			return nil
-		}
-
-		return ncpSecretManagerSource(r.NcpSM)
-	})
+	reg.Register(awsSecretsManagerSpec, func() extsrc.Source { return r.AwsSM })
+	reg.Register(awsParameterStoreSpec, func() extsrc.Source { return r.AwsPS })
+	reg.Register(ncpSecretManagerSpec, func() extsrc.Source { return r.NcpSM })
 
 	return reg
-}
-
-func awsSecretsManagerSource(p AwsSecretsProvider) extsrc.Source {
-	return extsrc.SourceFunc(func(ctx context.Context, ref extsrc.Ref) (extsrc.Value, error) {
-
-		val, meta, err := p.GetSecret(ctx, ref.Name)
-		if err != nil {
-
-			return extsrc.Value{}, err
-		}
-
-		// 순서가 바뀌어도 같은 상태로 보도록 정렬한다(AWS 가 순서를 보장하지 않는다).
-		return extsrc.Value{Data: val, VersionID: meta.VersionID, VersionStages: sortedCopy(meta.VersionStages)}, nil
-	})
-}
-
-func awsParameterStoreSource(p AwsParamProvider) extsrc.Source {
-	return extsrc.SourceFunc(func(ctx context.Context, ref extsrc.Ref) (extsrc.Value, error) {
-
-		val, meta, err := p.GetParameter(ctx, ref.Name, ref.WithDecryption)
-		if err != nil {
-
-			return extsrc.Value{}, err
-		}
-
-		return extsrc.Value{Data: val, VersionID: strconv.FormatInt(meta.Version, 10)}, nil
-	})
-}
-
-// ncpSecretManagerSource name 은 시크릿 이름(3~15자) 또는 ID(64자 hex)다. stage 는 정규화된 값(비우면 active).
-// VersionID 는 시크릿이 마지막으로 바뀐 시각이다(ncpsm.Meta.VersionID). NCP 에는 값 버전 ID 가 없다.
-func ncpSecretManagerSource(p NcpSecretsProvider) extsrc.Source {
-	return extsrc.SourceFunc(func(ctx context.Context, ref extsrc.Ref) (extsrc.Value, error) {
-
-		// ref.Stage 는 파이프라인이 ncpsm.NormalizeStage 로 검사하고 정규화한 값이다.
-		val, meta, err := p.GetSecret(ctx, ref.Name, ref.Stage)
-		if err != nil {
-
-			return extsrc.Value{}, err
-		}
-
-		return extsrc.Value{Data: val, VersionID: meta.VersionID, VersionStages: []string{meta.Stage}}, nil
-	})
 }

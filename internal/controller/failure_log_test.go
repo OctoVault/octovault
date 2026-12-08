@@ -54,7 +54,7 @@ func TestSyncFailure_ErrorNamesTheCauseOnce(t *testing.T) {
 
 	t.Run("external source", func(t *testing.T) {
 		cause := apierr.Temporary("ThrottlingException", errors.New("operation error: RequestID: req-123"))
-		rec := &OctoVaultReconciler{AwsSM: &fakeAwsSM{err: cause}}
+		rec := &OctoVaultReconciler{AwsSM: errSource(cause)}
 		doc := valuesDoc{}
 		doc.Spec.Data = []valuesItem{{Key: "K", Type: "AwsSecretManager", Name: "n"}}
 		_, err := rec.applyOutput(noAllowlistCtx(), &octovaultv1alpha1.OctoVault{}, doc, secretKind{}, gitRevision{}, "ns")

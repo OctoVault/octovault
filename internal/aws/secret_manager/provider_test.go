@@ -24,6 +24,7 @@ import (
 
 	"github.com/octovault/octovault/internal/apierr"
 	"github.com/octovault/octovault/internal/aws/awserr"
+	"github.com/octovault/octovault/internal/aws/awssource"
 	"github.com/octovault/octovault/internal/aws/awstest"
 	"github.com/octovault/octovault/internal/extsrc"
 	ovmetrics "github.com/octovault/octovault/internal/metrics"
@@ -110,7 +111,7 @@ func httpResponse(status int, headers map[string]string, body any) *http.Respons
 }
 
 // 테스트용 Provider 생성 (실제 AWS 통신 없음). 운영과 같은 New 로 만든다.
-func newTestProvider(t *testing.T, fh *fakeHTTPClient, cache ttlcache.Config) *Provider {
+func newTestProvider(t *testing.T, fh *fakeHTTPClient, cache ttlcache.Config) *awssource.Source {
 	t.Helper()
 
 	cfg := aws.Config{
@@ -128,7 +129,7 @@ func newTestProvider(t *testing.T, fh *fakeHTTPClient, cache ttlcache.Config) *P
 
 // ---- 테스트들 ----
 
-func TestGetSecret_String_CacheAndMeta(t *testing.T) {
+func TestFetch_String_CacheAndMeta(t *testing.T) {
 	fh := &fakeHTTPClient{
 		handlers: map[string]func(string) *http.Response{
 			"my/secret": func(_ string) *http.Response {
@@ -145,24 +146,24 @@ func TestGetSecret_String_CacheAndMeta(t *testing.T) {
 	p := newTestProvider(t, fh, ttlcache.Config{TTL: time.Minute})
 
 	// 첫 호출: 네트워크(가짜) 사용
-	val, meta, err := p.GetSecret(context.Background(), "my/secret")
+	v, err := p.Fetch(context.Background(), extsrc.Ref{Name: "my/secret"})
 	if err != nil {
-		t.Fatalf("GetSecret failed: %v", err)
+		t.Fatalf("Fetch failed: %v", err)
 	}
-	if got, want := string(val), `{"hello":"world","foo":{"bar":"hierarchy"}}`; got != want {
+	if got, want := string(v.Data), `{"hello":"world","foo":{"bar":"hierarchy"}}`; got != want {
 		t.Fatalf("value mismatch: got %s want %s", got, want)
 	}
-	if meta.VersionID != "v-123" {
-		t.Fatalf("VersionID got %s", meta.VersionID)
+	if v.VersionID != "v-123" {
+		t.Fatalf("VersionID got %s", v.VersionID)
 	}
-	if len(meta.VersionStages) != 1 || meta.VersionStages[0] != "AWSCURRENT" {
-		t.Fatalf("VersionStages got %v", meta.VersionStages)
+	if len(v.VersionStages) != 1 || v.VersionStages[0] != "AWSCURRENT" {
+		t.Fatalf("VersionStages got %v", v.VersionStages)
 	}
 
 	// 두 번째 호출: 캐시 적중 → HTTP 호출은 1회여야 함
-	_, _, err = p.GetSecret(context.Background(), "my/secret")
+	_, err = p.Fetch(context.Background(), extsrc.Ref{Name: "my/secret"})
 	if err != nil {
-		t.Fatalf("GetSecret(2) failed: %v", err)
+		t.Fatalf("Fetch(2) failed: %v", err)
 	}
 	if calls := atomic.LoadInt32(&fh.calls); calls != 1 {
 		t.Fatalf("expected 1 http call, got %d", calls)
@@ -170,7 +171,7 @@ func TestGetSecret_String_CacheAndMeta(t *testing.T) {
 }
 
 // 캐시가 가진 VersionStages 를 호출자가 고쳐도 다음 호출자에게 보이지 않는다.
-func TestGetSecret_ReturnsCopies(t *testing.T) {
+func TestFetch_ReturnsCopies(t *testing.T) {
 	fh := &fakeHTTPClient{
 		handlers: map[string]func(string) *http.Response{
 			"s": func(_ string) *http.Response {
@@ -182,19 +183,19 @@ func TestGetSecret_ReturnsCopies(t *testing.T) {
 	}
 	p := newTestProvider(t, fh, ttlcache.Config{TTL: time.Minute})
 
-	val, meta, err := p.GetSecret(context.Background(), "s")
+	v, err := p.Fetch(context.Background(), extsrc.Ref{Name: "s"})
 	require.NoError(t, err)
-	val[0] = 'X'
-	meta.VersionStages[0] = "CHANGED"
+	v.Data[0] = 'X'
+	v.VersionStages[0] = "CHANGED"
 
-	val, meta, err = p.GetSecret(context.Background(), "s")
+	v, err = p.Fetch(context.Background(), extsrc.Ref{Name: "s"})
 	require.NoError(t, err)
-	require.Equal(t, "v", string(val))
-	require.Equal(t, []string{"AWSCURRENT"}, meta.VersionStages)
+	require.Equal(t, "v", string(v.Data))
+	require.Equal(t, []string{"AWSCURRENT"}, v.VersionStages)
 	require.EqualValues(t, 1, atomic.LoadInt32(&fh.calls))
 }
 
-func TestGetSecret_Binary(t *testing.T) {
+func TestFetch_Binary(t *testing.T) {
 	// SecretBinary는 JSON 내 base64로 전달되며 SDK가 []byte로 디코딩해준다.
 	raw := []byte{0x00, 0x01, 0xFE, 0xFF, 'X', 'Y'}
 	fh := &fakeHTTPClient{
@@ -211,19 +212,19 @@ func TestGetSecret_Binary(t *testing.T) {
 	}
 	p := newTestProvider(t, fh, ttlcache.Config{TTL: time.Minute})
 
-	val, meta, err := p.GetSecret(context.Background(), "bin/secret")
+	v, err := p.Fetch(context.Background(), extsrc.Ref{Name: "bin/secret"})
 	if err != nil {
-		t.Fatalf("GetSecret failed: %v", err)
+		t.Fatalf("Fetch failed: %v", err)
 	}
-	if !bytes.Equal(val, raw) {
-		t.Fatalf("binary mismatch: got %v want %v", val, raw)
+	if !bytes.Equal(v.Data, raw) {
+		t.Fatalf("binary mismatch: got %v want %v", v.Data, raw)
 	}
-	if meta.VersionID != "v-bin" {
-		t.Fatalf("meta.VersionID got %s", meta.VersionID)
+	if v.VersionID != "v-bin" {
+		t.Fatalf("v.VersionID got %s", v.VersionID)
 	}
 }
 
-func TestGetSecret_NotFound(t *testing.T) {
+func TestFetch_NotFound(t *testing.T) {
 	fh := &fakeHTTPClient{
 		defaultHandler: func(secretID string) *http.Response {
 			return httpResponse(400, map[string]string{
@@ -238,7 +239,7 @@ func TestGetSecret_NotFound(t *testing.T) {
 	}
 	p := newTestProvider(t, fh, ttlcache.Config{TTL: time.Minute})
 
-	_, _, err := p.GetSecret(context.Background(), "no/such/secret")
+	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: "no/such/secret"})
 	if err == nil || !contains(err.Error(), "not found") {
 		t.Fatalf("expected not found error, got %v", err)
 	}
@@ -250,7 +251,7 @@ func TestGetSecret_NotFound(t *testing.T) {
 	require.False(t, apierr.IsTemporary(err))
 }
 
-func TestGetSecret_GenericServerError(t *testing.T) {
+func TestFetch_GenericServerError(t *testing.T) {
 	fh := &fakeHTTPClient{
 		handlers: map[string]func(string) *http.Response{
 			"oops": func(_ string) *http.Response {
@@ -262,7 +263,7 @@ func TestGetSecret_GenericServerError(t *testing.T) {
 	}
 	p := newTestProvider(t, fh, ttlcache.Config{TTL: time.Minute})
 
-	_, _, err := p.GetSecret(context.Background(), "oops")
+	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: "oops"})
 	if err == nil || !contains(err.Error(), "get secret value") {
 		t.Fatalf("expected wrapped generic error, got %v", err)
 	}
@@ -285,12 +286,12 @@ func TestCacheExpiry(t *testing.T) {
 	p := newTestProvider(t, fh, ttlcache.Config{TTL: time.Minute, Now: func() time.Time { return time.Unix(0, clock.Load()) }})
 
 	// 1회 호출 → 네트워크
-	if _, _, err := p.GetSecret(context.Background(), "ttl/secret"); err != nil {
-		t.Fatalf("GetSecret failed: %v", err)
+	if _, err := p.Fetch(context.Background(), extsrc.Ref{Name: "ttl/secret"}); err != nil {
+		t.Fatalf("Fetch failed: %v", err)
 	}
 	// 캐시 적중
-	if _, _, err := p.GetSecret(context.Background(), "ttl/secret"); err != nil {
-		t.Fatalf("GetSecret(2) failed: %v", err)
+	if _, err := p.Fetch(context.Background(), extsrc.Ref{Name: "ttl/secret"}); err != nil {
+		t.Fatalf("Fetch(2) failed: %v", err)
 	}
 	if calls := atomic.LoadInt32(&fh.calls); calls != 1 {
 		t.Fatalf("expected 1 http call before expiry, got %d", calls)
@@ -298,8 +299,8 @@ func TestCacheExpiry(t *testing.T) {
 
 	// TTL 지나면 다시 호출
 	clock.Add(int64(time.Minute))
-	if _, _, err := p.GetSecret(context.Background(), "ttl/secret"); err != nil {
-		t.Fatalf("GetSecret after expiry failed: %v", err)
+	if _, err := p.Fetch(context.Background(), extsrc.Ref{Name: "ttl/secret"}); err != nil {
+		t.Fatalf("Fetch after expiry failed: %v", err)
 	}
 	if calls := atomic.LoadInt32(&fh.calls); calls != 2 {
 		t.Fatalf("expected 2 http calls after expiry, got %d", calls)
@@ -335,19 +336,34 @@ func TestCacheSizeIsConfigurableAndEvictionsAreCounted(t *testing.T) {
 	beforeExternal := value(external)
 
 	for _, name := range []string{"a", "b", "c", "d"} {
-		if _, _, err := p.GetSecret(context.Background(), name); err != nil {
+		if _, err := p.Fetch(context.Background(), extsrc.Ref{Name: name}); err != nil {
 
-			t.Fatalf("GetSecret(%s) failed: %v", name, err)
+			t.Fatalf("Fetch(%s) failed: %v", name, err)
 		}
 	}
 
-	if got := p.cache.Len(); got != 2 {
+	// 마지막 두 항목만 남는다: 다시 읽어도 요청이 없고, 밀려난 항목은 다시 요청한다.
+	for _, name := range []string{"c", "d"} {
+		if _, err := p.Fetch(context.Background(), extsrc.Ref{Name: name}); err != nil {
 
-		t.Fatalf("cache len got %d want 2", got)
+			t.Fatalf("Fetch(%s) failed: %v", name, err)
+		}
 	}
-	if got := value(external) - beforeExternal; got != 2 {
+	if calls := atomic.LoadInt32(&fh.calls); calls != 4 {
 
-		t.Fatalf("external evictions +%v, want +2", got)
+		t.Fatalf("expected the last two entries to stay cached, got %d http calls", calls)
+	}
+	if _, err := p.Fetch(context.Background(), extsrc.Ref{Name: "a"}); err != nil {
+
+		t.Fatalf("Fetch(a) failed: %v", err)
+	}
+	if calls := atomic.LoadInt32(&fh.calls); calls != 5 {
+
+		t.Fatalf("expected the evicted entry to be fetched again, got %d http calls", calls)
+	}
+	if got := value(external) - beforeExternal; got != 3 {
+
+		t.Fatalf("external evictions +%v, want +3", got)
 	}
 }
 
@@ -356,7 +372,7 @@ func TestCacheSizeIsConfigurableAndEvictionsAreCounted(t *testing.T) {
 func contains(s, sub string) bool { return bytes.Contains([]byte(s), []byte(sub)) }
 
 // 돌려준 값을 호출자가 고쳐도 캐시한 값은 그대로여야 한다.
-func TestGetSecret_ReturnedValueIsACopy(t *testing.T) {
+func TestFetch_ReturnedValueIsACopy(t *testing.T) {
 
 	fh := &fakeHTTPClient{
 		defaultHandler: func(secretID string) *http.Response {
@@ -365,31 +381,31 @@ func TestGetSecret_ReturnedValueIsACopy(t *testing.T) {
 	}
 	p := newTestProvider(t, fh, ttlcache.Config{TTL: time.Minute})
 
-	v1, _, err := p.GetSecret(context.Background(), "s")
+	v1, err := p.Fetch(context.Background(), extsrc.Ref{Name: "s"})
 	if err != nil {
 
-		t.Fatalf("GetSecret failed: %v", err)
+		t.Fatalf("Fetch failed: %v", err)
 	}
-	v1[0] = 'X'
+	v1.Data[0] = 'X'
 
-	v2, _, err := p.GetSecret(context.Background(), "s")
+	v2, err := p.Fetch(context.Background(), extsrc.Ref{Name: "s"})
 	if err != nil {
 
-		t.Fatalf("GetSecret(2) failed: %v", err)
+		t.Fatalf("Fetch(2) failed: %v", err)
 	}
-	if string(v2) != "v" {
+	if string(v2.Data) != "v" {
 
-		t.Fatalf("cached value changed through a returned slice: %q", v2)
+		t.Fatalf("cached value changed through a returned slice: %q", v2.Data)
 	}
 }
 
 // IRSA 도 Pod Identity 도 없고 노드의 IMDS 에도 닿지 않으면 요청을 보내지 못한 영구 실패다. SDK 가 감싼 IMDS 의
 // 접속 거부를 네트워크 오류(일시적)로 보면 설정을 고칠 때까지 Ready=Unknown 이 이어진다.
-func TestGetSecret_NoCredentialsIsNotSent(t *testing.T) {
+func TestFetch_NoCredentialsIsNotSent(t *testing.T) {
 
 	p := New(awstest.LoadDefaultConfig(t, config.WithRegion("us-east-1")), ttlcache.Config{TTL: time.Minute})
 
-	_, _, err := p.GetSecret(context.Background(), "s")
+	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: "s"})
 	require.ErrorContains(t, err, awserr.ErrNotSent)
 	require.False(t, apierr.IsTemporary(err))
 	require.Contains(t, apierr.Detail(err), "EC2 IMDS", "the cause stays available for logs")

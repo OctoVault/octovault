@@ -219,16 +219,16 @@ func newTestProvider(t *testing.T, f *fakeNCP, opts ...Option) *Provider {
 	return p
 }
 
-func TestGetSecret_ActiveValueAndCache(t *testing.T) {
+func TestFetch_ActiveValueAndCache(t *testing.T) {
 
 	f := &fakeNCP{chain: map[string]any{"active": testSecretValue}}
 	p := newTestProvider(t, f)
 
-	v, meta, err := p.GetSecret(context.Background(), testSecretID, "")
+	v, err := p.Fetch(context.Background(), extsrc.Ref{Name: testSecretID})
 	require.NoError(t, err)
-	require.Equal(t, testSecretValue, string(v))
-	require.Equal(t, "ACTIVE", meta.Stage)
-	require.Equal(t, "2025-07-22T04:37:01.411Z", meta.VersionID)
+	require.Equal(t, testSecretValue, string(v.Data))
+	require.Equal(t, []string{"ACTIVE"}, v.VersionStages)
+	require.Equal(t, "2025-07-22T04:37:01.411Z", v.VersionID)
 
 	// 상세를 먼저, 값을 나중에 읽는다(fetch 의 주석 참고).
 	require.Equal(t, []string{
@@ -237,14 +237,31 @@ func TestGetSecret_ActiveValueAndCache(t *testing.T) {
 	}, f.paths)
 
 	// 같은 시크릿은 스테이지가 달라도 캐시된 체인을 쓴다.
-	_, _, err = p.GetSecret(context.Background(), testSecretID, "ACTIVE")
+	_, err = p.Fetch(context.Background(), extsrc.Ref{Name: testSecretID, Stage: "ACTIVE"})
 	require.NoError(t, err)
 	require.EqualValues(t, 2, f.calls.Load())
 }
 
+// 캐시에서 꺼낸 체인을 고쳐도 캐시한 체인은 그대로다. 체인은 맵이라 복사하지 않고 넘기면 캐시와 그 결과를 함께
+// 받은 다른 호출자에게 보인다(ttlcache.WithClone).
+func TestFetch_CachedChainIsCopiedOnRead(t *testing.T) {
+
+	f := &fakeNCP{chain: map[string]any{"active": testSecretValue}}
+	p := newTestProvider(t, f)
+
+	entry, _, err := p.load(context.Background(), testSecretID)
+	require.NoError(t, err)
+	entry.chain[StageActive] = "changed"
+
+	v, err := p.Fetch(context.Background(), extsrc.Ref{Name: testSecretID})
+	require.NoError(t, err)
+	require.Equal(t, testSecretValue, string(v.Data))
+	require.EqualValues(t, 2, f.calls.Load(), "served from the cache")
+}
+
 // NCP 는 값 버전 ID 가 없으므로 상세의 updateDate 를 버전으로 쓴다. 한 번도 바뀌지 않아 updateDate 가
 // 없으면 registerDate, 둘 다 없으면 교체를 알아챌 수 없으므로 에러다.
-func TestGetSecret_VersionFromDetail(t *testing.T) {
+func TestFetch_VersionFromDetail(t *testing.T) {
 
 	cases := []struct {
 		name    string
@@ -260,7 +277,7 @@ func TestGetSecret_VersionFromDetail(t *testing.T) {
 		f := &fakeNCP{chain: map[string]any{"active": "v"}, detail: tc.detail}
 		p := newTestProvider(t, f)
 
-		_, meta, err := p.GetSecret(context.Background(), testSecretID, "")
+		meta, err := p.Fetch(context.Background(), extsrc.Ref{Name: testSecretID})
 		if tc.wantErr != "" {
 
 			require.ErrorContains(t, err, tc.wantErr, tc.name)
@@ -272,7 +289,7 @@ func TestGetSecret_VersionFromDetail(t *testing.T) {
 }
 
 // 상세는 받았지만 값 요청이 실패해도 같은 방식으로 분류하고, 인증 실패면 키를 버린다.
-func TestGetSecret_ValuesErrorAfterDetail(t *testing.T) {
+func TestFetch_ValuesErrorAfterDetail(t *testing.T) {
 
 	f := &fakeNCP{}
 	f.onValues(func(w http.ResponseWriter, _ *http.Request) {
@@ -287,7 +304,7 @@ func TestGetSecret_ValuesErrorAfterDetail(t *testing.T) {
 	p, err := New(srv.URL+"/secretmanager", staticKeys{key: key, invalidated: &got}, WithHTTPClient(srv.Client()))
 	require.NoError(t, err)
 
-	_, _, err = p.GetSecret(context.Background(), testSecretID, "")
+	_, err = p.Fetch(context.Background(), extsrc.Ref{Name: testSecretID})
 	var apiErr *APIError
 	require.True(t, errors.As(err, &apiErr))
 	require.True(t, apiErr.AuthenticationFailed())
@@ -295,49 +312,49 @@ func TestGetSecret_ValuesErrorAfterDetail(t *testing.T) {
 	require.EqualValues(t, 2, f.calls.Load())
 }
 
-func TestGetSecret_Stages(t *testing.T) {
+func TestFetch_Stages(t *testing.T) {
 
 	f := &fakeNCP{chain: map[string]any{"active": "new", "previous": "old", "pending": nil}}
 	p := newTestProvider(t, f)
 
-	v, meta, err := p.GetSecret(context.Background(), testSecretID, "previous")
+	v, err := p.Fetch(context.Background(), extsrc.Ref{Name: testSecretID, Stage: "previous"})
 	require.NoError(t, err)
-	require.Equal(t, "old", string(v))
-	require.Equal(t, "PREVIOUS", meta.Stage)
+	require.Equal(t, "old", string(v.Data))
+	require.Equal(t, []string{"PREVIOUS"}, v.VersionStages)
 
 	// 스테이지가 없거나 null 이면 빈 값을 쓰지 않고 에러를 낸다.
-	_, _, err = p.GetSecret(context.Background(), testSecretID, "pending")
+	_, err = p.Fetch(context.Background(), extsrc.Ref{Name: testSecretID, Stage: "pending"})
 	require.ErrorContains(t, err, "has no pending stage value")
 
-	_, _, err = p.GetSecret(context.Background(), testSecretID, "latest")
+	_, err = p.Fetch(context.Background(), extsrc.Ref{Name: testSecretID, Stage: "latest"})
 	require.ErrorContains(t, err, "unsupported stage")
 }
 
 // 빈 문자열도 값이 없는 것으로 본다. NCP 값은 1~100 쌍의 JSON key-value 라서 빈 문자열은 정상 값이 아니고,
 // 받아들이면 빈 Secret 을 조용히 만든다.
-func TestGetSecret_EmptyStringIsNotAValue(t *testing.T) {
+func TestFetch_EmptyStringIsNotAValue(t *testing.T) {
 
 	f := &fakeNCP{chain: map[string]any{"active": ""}}
 	p := newTestProvider(t, f)
 
-	_, _, err := p.GetSecret(context.Background(), testSecretID, "")
+	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: testSecretID})
 	require.ErrorContains(t, err, "has no active stage value")
 }
 
 // 경로에 넣는 값이므로 영문자와 숫자가 아니면 요청을 보내지 않는다.
-func TestGetSecret_RejectsUnsafeIDsWithoutCalling(t *testing.T) {
+func TestFetch_RejectsUnsafeIDsWithoutCalling(t *testing.T) {
 
 	f := &fakeNCP{chain: map[string]any{"active": "v"}}
 	p := newTestProvider(t, f)
 
 	for _, id := range []string{"", "ab", "1abc", "prod-db-password", "../x", "a/b", "a?b", "a%2Fb", "abc/def/ghij/klmn", strings.Repeat("a", 129)} {
-		_, _, err := p.GetSecret(context.Background(), id, "")
+		_, err := p.Fetch(context.Background(), extsrc.Ref{Name: id})
 		require.ErrorContains(t, err, "neither a secret name nor a secret id", id)
 	}
 	require.Zero(t, f.calls.Load())
 }
 
-func TestGetSecret_ErrorClassification(t *testing.T) {
+func TestFetch_ErrorClassification(t *testing.T) {
 
 	cases := []struct {
 		name      string
@@ -365,7 +382,7 @@ func TestGetSecret_ErrorClassification(t *testing.T) {
 		}}
 		p := newTestProvider(t, f)
 
-		_, _, err := p.GetSecret(context.Background(), testSecretID, "")
+		_, err := p.Fetch(context.Background(), extsrc.Ref{Name: testSecretID})
 		var apiErr *APIError
 		require.True(t, errors.As(err, &apiErr), tc.name)
 		require.Equal(t, tc.status, apiErr.HTTPStatus, tc.name)
@@ -379,7 +396,7 @@ func TestGetSecret_ErrorClassification(t *testing.T) {
 }
 
 // 응답 본문에는 평문 시크릿이 있으므로 어떤 에러에도 들어가면 안 된다.
-func TestGetSecret_ErrorsNeverContainResponseBody(t *testing.T) {
+func TestFetch_ErrorsNeverContainResponseBody(t *testing.T) {
 
 	bodies := []struct {
 		name   string
@@ -404,23 +421,23 @@ func TestGetSecret_ErrorsNeverContainResponseBody(t *testing.T) {
 			}
 			p := newTestProvider(t, f)
 
-			_, _, err := p.GetSecret(context.Background(), testSecretID, "")
+			_, err := p.Fetch(context.Background(), extsrc.Ref{Name: testSecretID})
 			require.Error(t, err, tc.name)
 			require.NotContains(t, err.Error(), "SECRET-PLAINTEXT", tc.name)
 		}
 	}
 }
 
-func TestGetSecret_RejectsOversizedResponse(t *testing.T) {
+func TestFetch_RejectsOversizedResponse(t *testing.T) {
 
 	f := &fakeNCP{chain: map[string]any{"active": strings.Repeat("x", MaxResponseBytes)}}
 	p := newTestProvider(t, f)
 
-	_, _, err := p.GetSecret(context.Background(), testSecretID, "")
+	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: testSecretID})
 	require.ErrorContains(t, err, "exceeds")
 }
 
-func TestGetSecret_KeySourceError(t *testing.T) {
+func TestFetch_KeySourceError(t *testing.T) {
 
 	f := &fakeNCP{chain: map[string]any{"active": "v"}}
 	srv := httptest.NewTLSServer(f)
@@ -429,13 +446,13 @@ func TestGetSecret_KeySourceError(t *testing.T) {
 	p, err := New(srv.URL, staticKeys{err: errors.New("no key")}, WithHTTPClient(srv.Client()))
 	require.NoError(t, err)
 
-	_, _, err = p.GetSecret(context.Background(), testSecretID, "")
+	_, err = p.Fetch(context.Background(), extsrc.Ref{Name: testSecretID})
 	require.ErrorContains(t, err, "no key")
 	require.Zero(t, f.calls.Load())
 }
 
 // 실패는 캐시하지 않는다. 다음 poll 에서 다시 시도해야 한다.
-func TestGetSecret_FailuresAreNotCached(t *testing.T) {
+func TestFetch_FailuresAreNotCached(t *testing.T) {
 
 	var fail atomic.Bool
 	fail.Store(true)
@@ -451,13 +468,13 @@ func TestGetSecret_FailuresAreNotCached(t *testing.T) {
 	}
 	p := newTestProvider(t, f)
 
-	_, _, err := p.GetSecret(context.Background(), testSecretID, "")
+	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: testSecretID})
 	require.Error(t, err)
 
 	fail.Store(false)
-	v, _, err := p.GetSecret(context.Background(), testSecretID, "")
+	v, err := p.Fetch(context.Background(), extsrc.Ref{Name: testSecretID})
 	require.NoError(t, err)
-	require.Equal(t, "v", string(v))
+	require.Equal(t, "v", string(v.Data))
 }
 
 func TestCacheEvictionsAreCounted(t *testing.T) {
@@ -476,7 +493,7 @@ func TestCacheEvictionsAreCounted(t *testing.T) {
 	before := value()
 
 	for _, id := range []string{testSecretID[:20] + "a1", testSecretID[:20] + "b2", testSecretID[:20] + "c3", testSecretID[:20] + "d4"} {
-		_, _, err := p.GetSecret(context.Background(), id, "")
+		_, err := p.Fetch(context.Background(), extsrc.Ref{Name: id})
 		require.NoError(t, err)
 	}
 
@@ -525,7 +542,7 @@ func TestFetch_InvalidatesKeyOnlyOnAuthenticationFailure(t *testing.T) {
 		p, err := New(srv.URL, staticKeys{key: key, invalidated: &got}, WithHTTPClient(srv.Client()))
 		require.NoError(t, err)
 
-		_, _, err = p.GetSecret(context.Background(), testSecretID, "")
+		_, err = p.Fetch(context.Background(), extsrc.Ref{Name: testSecretID})
 		require.Error(t, err, tc.name)
 		if tc.want {
 
@@ -556,7 +573,7 @@ func TestFetch_DoesNotFollowRedirects(t *testing.T) {
 	}}
 	p := newTestProvider(t, f)
 
-	_, _, err := p.GetSecret(context.Background(), testSecretID, "")
+	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: testSecretID})
 	var apiErr *APIError
 	require.True(t, errors.As(err, &apiErr))
 	require.Equal(t, http.StatusFound, apiErr.HTTPStatus)
@@ -572,7 +589,7 @@ func TestFetch_LargeErrorBodyIsStillAPIError(t *testing.T) {
 	}}
 	p := newTestProvider(t, f)
 
-	_, _, err := p.GetSecret(context.Background(), testSecretID, "")
+	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: testSecretID})
 	var apiErr *APIError
 	require.True(t, errors.As(err, &apiErr))
 	require.True(t, apierr.IsTemporary(err))
@@ -581,7 +598,7 @@ func TestFetch_LargeErrorBodyIsStillAPIError(t *testing.T) {
 // 키를 버리면 다음 요청이 다른 키를 쓰는 401(교체된 임시 키, 바뀐 키 파일)은 일시적이다. 영구 실패로 보면
 // 다음 poll 까지 Ready=False 로 남는다. 다른 키도 거절되면 키를 바꿔서 풀리는 실패가 아니므로 영구 실패다.
 // 요청 안에서 다시 시도하지 않는다.
-func TestGetSecret_RejectedKeyIsTemporaryOnlyWhenTheNextKeyDiffers(t *testing.T) {
+func TestFetch_RejectedKeyIsTemporaryOnlyWhenTheNextKeyDiffers(t *testing.T) {
 
 	good := signer.Key{AccessKey: testAK, SecretKey: testSK}
 	old := signer.Key{AccessKey: "OLD", SecretKey: "OLD"}
@@ -594,21 +611,21 @@ func TestGetSecret_RejectedKeyIsTemporaryOnlyWhenTheNextKeyDiffers(t *testing.T)
 	p, err := New(srv.URL+"/secretmanager", &rotatingKeys{keys: []signer.Key{old, good}}, WithHTTPClient(srv.Client()))
 	require.NoError(t, err)
 
-	_, _, err = p.GetSecret(context.Background(), testSecretID, "")
+	_, err = p.Fetch(context.Background(), extsrc.Ref{Name: testSecretID})
 	require.ErrorContains(t, err, "authentication failed")
 	require.True(t, apierr.IsTemporary(err))
 	require.EqualValues(t, 1, f.calls.Load(), "no hidden retry inside the request")
 
-	v, _, err := p.GetSecret(context.Background(), testSecretID, "")
+	v, err := p.Fetch(context.Background(), extsrc.Ref{Name: testSecretID})
 	require.NoError(t, err)
-	require.Equal(t, "v", string(v))
+	require.Equal(t, "v", string(v.Data))
 
 	p, err = New(srv.URL+"/secretmanager", &rotatingKeys{keys: []signer.Key{old, wrong}}, WithHTTPClient(srv.Client()))
 	require.NoError(t, err)
 
-	_, _, err = p.GetSecret(context.Background(), testSecretID, "")
+	_, err = p.Fetch(context.Background(), extsrc.Ref{Name: testSecretID})
 	require.True(t, apierr.IsTemporary(err))
-	_, _, err = p.GetSecret(context.Background(), testSecretID, "")
+	_, err = p.Fetch(context.Background(), extsrc.Ref{Name: testSecretID})
 	require.ErrorContains(t, err, "authentication failed")
 	require.False(t, apierr.IsTemporary(err), "the next key was rejected too")
 }
@@ -637,7 +654,7 @@ func TestFetch_EscapesThePathOnce(t *testing.T) {
 	}, f.paths)
 }
 
-// 값 캐시와 이름 맵도 서명, 목록 실패 기억(listFailUntil), 다시 읽기 간격(relistAfter)과 같은 시계로 만료를
+// 값 캐시와 이름 맵도 서명, 목록 실패를 캐시해 두는 시간, 다시 읽기 간격(relistAfter)과 같은 시계로 만료를
 // 판단한다. 시계가 갈라지면 테스트가 캐시 만료와 backoff 를 함께 옮길 수 없다.
 func TestCachesUseTheProviderClock(t *testing.T) {
 
@@ -645,16 +662,37 @@ func TestCachesUseTheProviderClock(t *testing.T) {
 	f := &fakeNCP{chain: map[string]any{"active": "v"}, list: []map[string]any{{"secretId": testSecretID, "secretName": "db-pass", "secretStatus": statusEnabled}}}
 	p := newTestProvider(t, f, WithCache(ttlcache.Config{TTL: time.Minute}), WithClock(func() time.Time { return now }))
 
-	_, _, err := p.GetSecret(context.Background(), "db-pass", "")
+	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: "db-pass"})
 	require.NoError(t, err)
 	require.EqualValues(t, 3, f.calls.Load(), "list, detail, values")
 
-	_, _, err = p.GetSecret(context.Background(), "db-pass", "")
+	_, err = p.Fetch(context.Background(), extsrc.Ref{Name: "db-pass"})
 	require.NoError(t, err)
 	require.EqualValues(t, 3, f.calls.Load(), "cached")
 
 	now = now.Add(time.Minute)
-	_, _, err = p.GetSecret(context.Background(), "db-pass", "")
+	_, err = p.Fetch(context.Background(), extsrc.Ref{Name: "db-pass"})
 	require.NoError(t, err)
 	require.EqualValues(t, 6, f.calls.Load(), "both caches expired on the provider's clock")
+}
+
+// WithCache 의 Config.Now 와 WithClock 을 함께 주면 WithClock 이 모든 곳의 시계다. 캐시만 다른 시계를 쓰면 캐시 만료와
+// 서명, backoff 가 서로 다른 시간을 본다.
+func TestWithClockWinsOverCacheNow(t *testing.T) {
+
+	start := time.Unix(1_800_000_000, 0)
+	now := start
+	f := &fakeNCP{chain: map[string]any{"active": "v"},
+		list: []map[string]any{{"secretId": testSecretID, "secretName": "db-pass", "secretStatus": statusEnabled}}}
+	p := newTestProvider(t, f, WithCache(ttlcache.Config{TTL: time.Minute, Now: func() time.Time { return start }}),
+		WithClock(func() time.Time { return now }))
+
+	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: "db-pass"})
+	require.NoError(t, err)
+	require.EqualValues(t, 3, f.calls.Load(), "list, detail, values")
+
+	now = now.Add(time.Minute)
+	_, err = p.Fetch(context.Background(), extsrc.Ref{Name: "db-pass"})
+	require.NoError(t, err)
+	require.EqualValues(t, 6, f.calls.Load(), "the caches expired on the WithClock clock, not on Config.Now")
 }

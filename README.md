@@ -1048,12 +1048,21 @@ A healthy deployment shows `conditional_hits_total` growing at roughly the same 
 `octovault_github_rate_limit_remaining` dropping toward zero, or on any increase in
 `octovault_github_rate_limited_total`.
 
-### External source cache metrics
+### External source metrics
 
 | Metric | Type | Meaning |
 |---|---|---|
+| `octovault_external_requests_total{provider,operation,result}` | counter | Requests that reached AWS or NCP, by `operation` (`get`: read one secret's value; `list`: read the NCP secret list to find a secret by name) and `result`: `ok`, `temporary` (network, timeout, `5xx`, throttling; retried with backoff) or `permanent` (not found, access denied, bad configuration; retried each poll) |
+| `octovault_external_request_duration_seconds{provider,operation}` | histogram | Duration of those requests |
+| `octovault_external_lookups_denied_total{provider}` | counter | Lookups an OctoRepository allowlist refused. No request is sent, so they are not in the two request metrics above |
 | `octovault_external_cache_evictions_total{provider}` | counter | Entries evicted from an external source lookup cache because it was full. `provider` is `AwsSecretsManager`, `AwsParameterStore` or `NcpSecretManager` |
 | `octovault_aws_cache_evictions_total{provider}` | counter | **Deprecated.** Same values for the AWS providers, kept for existing dashboards and alerts. Use `octovault_external_cache_evictions_total` |
+
+A request is one provider operation the lookup cache runs, which may take several HTTP calls: AWS SDK
+retries, the detail and value calls of an NCP `get`, every page of an NCP `list`. Lookups answered from
+the cache are not requests and are not counted, so the error ratio and latency describe the provider
+itself. An NCP lookup by name runs a `list` only when the secret list is not cached (it is kept for the
+TTL and re-read in the background after half of it), then a `get` for the value.
 
 A steadily growing `octovault_external_cache_evictions_total` means more distinct references than
 `AWS_CACHE_MAX_ENTRIES` (or `NCP_CACHE_MAX_ENTRIES`) allows, so lookups keep missing the cache.

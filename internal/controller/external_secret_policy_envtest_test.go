@@ -108,7 +108,7 @@ var _ = Describe("OctoRepository externalSecrets allowlist", func() {
 			},
 		})).To(Succeed())
 
-		sm := &countingAwsSM{}
+		sm := nameEchoSource("v1")
 		rec := &OctoVaultReconciler{
 			Client:   k8sClient,
 			Recorder: events.NewFakeRecorder(100),
@@ -141,7 +141,7 @@ var _ = Describe("OctoRepository externalSecrets allowlist", func() {
 		Expect(gotB.Status.Conditions[0].Reason).To(Equal(octovaultv1alpha1.ReasonExternalSecretNotAllowed))
 		Expect(gotB.Status.Message).To(ContainSubstring(nsB))
 		Expect(gotB.Status.Message).NotTo(ContainSubstring("team-a/"))
-		Expect(sm.calls).To(BeEmpty())
+		Expect(sm.refs).To(BeEmpty())
 
 		var secret corev1.Secret
 		err := k8sClient.Get(ctx, client.ObjectKey{Namespace: nsB, Name: "target"}, &secret)
@@ -149,7 +149,7 @@ var _ = Describe("OctoRepository externalSecrets allowlist", func() {
 
 		gotA := reconcileIn(nsA)
 		Expect(gotA.Status.Phase).To(Equal(octovaultv1alpha1.OVPhaseSynced), gotA.Status.Message)
-		Expect(sm.calls).To(Equal([]string{"team-a/db"}))
+		Expect(sm.names()).To(Equal([]string{"team-a/db"}))
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: nsA, Name: "target"}, &secret)).To(Succeed())
 	})
 })

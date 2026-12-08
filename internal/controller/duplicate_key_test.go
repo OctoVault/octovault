@@ -159,7 +159,7 @@ spec:
       name: id2
 `
 	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: []byte(yaml)}, rev: "rev1"})
-	ncp := &fakeNcpProvider{values: map[string]map[string]string{"id1": {"active": "a"}, "id2": {"active": "b"}}}
+	ncp := stagedSource("", map[string]map[string]string{"id1": {"active": "a"}, "id2": {"active": "b"}})
 	rec.NcpSM = ncp
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
 
@@ -171,5 +171,5 @@ spec:
 	cond := meta.FindStatusCondition(updated.Status.Conditions, CondReady)
 	require.NotNil(t, cond)
 	assert.Equal(t, "InvalidData", cond.Reason)
-	assert.Empty(t, ncp.calls, "external sources must not be queried for an invalid document")
+	assert.Empty(t, ncp.refs, "external sources must not be queried for an invalid document")
 }

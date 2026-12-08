@@ -91,6 +91,7 @@ type Cache[V any] struct {
 	now         func() time.Time
 	onEvict     func(n int)
 	onLookup    func(hit bool)
+	onLoad      func(elapsed time.Duration, err error)
 	revalidate  func(v V, err error) bool
 	clone       func(V) V
 
@@ -144,6 +145,16 @@ func WithLookupHook[V any](fn func(hit bool)) Option[V] {
 	return func(c *Cache[V]) {
 
 		c.onLookup = fn
+	}
+}
+
+// WithLoadHook load 를 실행할 때마다(빈 자리를 채울 때, Reload, refresh-ahead) 걸린 시간과 결과로 호출된다
+// (지표용). 캐시한 결과(실패 포함)를 돌려준 조회와 진행 중인 load 에 합류한 호출자는 load 를 실행하지 않으므로
+// 부르지 않는다. 그래서 이 훅이 본 수와 시간은 캐시 뒤의 외부 호출 그대로다.
+func WithLoadHook[V any](fn func(elapsed time.Duration, err error)) Option[V] {
+	return func(c *Cache[V]) {
+
+		c.onLoad = fn
 	}
 }
 
@@ -356,7 +367,9 @@ func (c *Cache[V]) flight(ctx context.Context, key string, kind flightKind, load
 		lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.loadTimeout)
 		defer cancel()
 
+		start := time.Now()
 		loaded, ttl, err := load(lctx)
+		c.loaded(time.Since(start), err)
 
 		return result[V]{value: loaded, exp: c.settle(key, f, reload, prev, loaded, ttl, err)}, err
 	})
@@ -388,6 +401,14 @@ func (c *Cache[V]) counted(hit bool) {
 	if c.onLookup != nil {
 
 		c.onLookup(hit)
+	}
+}
+
+// loaded WithLoadHook 이 있으면 알린다.
+func (c *Cache[V]) loaded(elapsed time.Duration, err error) {
+	if c.onLoad != nil {
+
+		c.onLoad(elapsed, err)
 	}
 }
 

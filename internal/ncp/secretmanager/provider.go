@@ -6,7 +6,7 @@
 // 체인 전체를 한 번에 받으므로 캐시 키는 secretId 하나다. 스테이지만 다른 참조가 있어도 조회는 한 번이다.
 //
 // NCP 는 값마다 버전 ID 를 주지 않는다. 그래서 값보다 먼저 시크릿 상세(GET /api/v1/secrets/{secretId})를
-// 읽어 updateDate 를 버전으로 쓴다(Meta.VersionID). 교체(자동/수동)와 값 변경 때 바뀌므로, 같은 값으로
+// 읽어 updateDate 를 버전으로 쓴다(extsrc.Value.VersionID). 교체(자동/수동)와 값 변경 때 바뀌므로, 같은 값으로
 // 교체돼도 status.externalRefs 에 드러난다.
 package ncpsm
 
@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -88,18 +89,7 @@ const (
 	relistInterval = time.Minute
 )
 
-// Meta 조회한 값의 메타데이터.
-type Meta struct {
-	// Stage 응답에 쓰인 스테이지 이름(ACTIVE, PREVIOUS, PENDING).
-	Stage string
-
-	// VersionID 시크릿이 마지막으로 바뀐 시각(상세의 updateDate, 한 번도 바뀌지 않았으면 registerDate)을
-	// RFC 3339(밀리초, UTC)로 쓴 것. NCP 에는 값 버전 ID 가 없어서 바뀌면 달라지는 이 값을 대신 쓴다.
-	// 메모처럼 값이 아닌 속성을 고쳐도 바뀐다. 실제로 바뀐 것보다 덜 알리는 것보다는 낫다.
-	VersionID string
-}
-
-// versionLayout Meta.VersionID 형식.
+// versionLayout Fetch 가 돌려주는 VersionID 의 형식.
 const versionLayout = "2006-01-02T15:04:05.000Z07:00"
 
 // KeySource 요청마다 쓸 인증 키. credentials.Credentials 가 구현한다.
@@ -129,11 +119,12 @@ func WithHTTPClient(c *http.Client) Option {
 	}
 }
 
-// WithClock 시계(테스트용). 서명 timestamp, 목록 실패 기억, 다시 읽기 간격과 캐시 만료(WithCache 에 Now 가
-// 없을 때)에 쓴다.
+// WithClock 시계(테스트용). 서명 timestamp, 다시 읽기 간격, 목록 실패를 두는 시간과 두 캐시의 만료에 모두 쓴다.
+// WithCache 의 Config.Now 보다 우선한다.
 func WithClock(now func() time.Time) Option {
 	return func(p *Provider) {
 		p.now = now
+		p.clockSet = true
 	}
 }
 
@@ -142,6 +133,7 @@ type Provider struct {
 	keys      KeySource
 	http      *http.Client
 	now       func() time.Time
+	clockSet  bool
 	cacheOpts ttlcache.Config
 	cache     *ttlcache.Cache[secretEntry]
 
@@ -179,6 +171,14 @@ type secretEntry struct {
 	version string
 }
 
+// clone 캐시 밖으로 나가는 사본. chain 은 맵이라 그대로 넘기면 호출자가 고친 내용이 캐시와 다른 호출자에게 보인다.
+func (e secretEntry) clone() secretEntry {
+
+	e.chain = maps.Clone(e.chain)
+
+	return e
+}
+
 // New endpoint 는 https URL 이어야 한다(운영에서는 Endpoint, 테스트에서는 가짜 서버). 경로 접두사(/secretmanager)도 서명에 들어간다.
 func New(endpoint string, keys KeySource, opts ...Option) (*Provider, error) {
 
@@ -206,23 +206,34 @@ func New(endpoint string, keys KeySource, opts ...Option) (*Provider, error) {
 	// 5분 안에 같은 경로로 재전송해 시크릿을 꺼낼 수 있다. 3xx 응답은 그대로 받아 오류로 처리한다.
 	p.http = redirect.Never(p.http)
 
-	// 두 캐시는 서명, listFailUntil, relistAfter 와 같은 시계로 만료를 판단한다. 시계가 갈라지면 테스트가 캐시
-	// 만료와 backoff 를 함께 옮길 수 없다.
-	cacheCfg := ttlcache.Config{TTL: p.cacheOpts.EffectiveTTL(), MaxEntries: p.cacheOpts.MaxEntries, Now: p.cacheOpts.Now}
-	if cacheCfg.Now == nil {
+	// 시계는 하나다. 서명, 다시 읽기 간격(relistAfter), 목록 실패를 캐시해 두는 시간과 두 캐시의 만료가 모두 p.now 를
+	// 쓴다. 시계가 갈라지면 테스트가 캐시 만료와 backoff 를 함께 옮길 수 없다. WithClock 이 없으면 WithCache 의
+	// Config.Now 를 이 시계로 쓴다(AWS provider 처럼 Config.Now 만 줘도 된다).
+	if p.cacheOpts.Now != nil && !p.clockSet {
 
-		cacheCfg.Now = p.now
+		p.now = p.cacheOpts.Now
 	}
+	cacheCfg := ttlcache.Config{TTL: p.cacheOpts.EffectiveTTL(), MaxEntries: p.cacheOpts.MaxEntries, Now: p.now}
 	ttl := cacheCfg.TTL
+	// 요청 지표(ExternalLoadHook)는 두 캐시 모두에 건다. 이름 맵을 읽는 것도 NCP 로 가는 요청이고, 이름 조회가
+	// 느리거나 실패하는 원인은 대개 그쪽이다. 값 읽기(get)와 목록 읽기(list)는 operation 으로 나눈다. 한 시리즈에
+	// 섞으면 여러 페이지를 읽는 목록과 값 읽기 가운데 어느 쪽이 느리거나 실패하는지 알 수 없다.
 	p.cache = ttlcache.NewFromConfig(cacheCfg,
-		ttlcache.WithEvictHook[secretEntry](ovmetrics.CacheEvictHook(extsrc.ProviderNcpSecretManager)))
+		ttlcache.WithEvictHook[secretEntry](ovmetrics.CacheEvictHook(extsrc.ProviderNcpSecretManager)),
+		ttlcache.WithLoadHook[secretEntry](ovmetrics.ExternalLoadHook(extsrc.ProviderNcpSecretManager, ovmetrics.OperationGet)),
+		ttlcache.WithClone(secretEntry.clone))
 	// 이름 맵은 TTL 의 절반이 지나면 쓰는 동안 뒤에서 다시 읽는다. 만료될 때마다 목록 전체(최대 MaxListPages 번의
 	// 요청)를 읽는 동안 이름 조회가 모두 기다리지 않게 하고, 다시 읽기가 한 번 실패해도 아직 맞는 맵을 TTL 까지 쓴다.
 	// 만료는 그대로 TTL 이라 새로 만든 시크릿은 여전히 TTL 안에 보인다. 이름과 ID 뿐이라 낡은 맵을 잠시 더 써도 된다.
 	// 값 캐시에는 쓰지 않는다(만료된 값은 바로 지운다).
+	//
+	// 이름 맵에는 WithClone 을 주지 않는다. 패키지 밖으로 나가지 않고 secretID 가 읽기만 한다. 복사하면 이름 조회마다
+	// 최대 MaxListPages 페이지 분량의 맵을 새로 만든다.
 	p.names = ttlcache.New(ttl,
 		ttlcache.WithLoadTimeout[map[string]listedSecret](namesLoadTimeout),
 		ttlcache.WithClock[map[string]listedSecret](cacheCfg.Now),
+		ttlcache.WithLoadHook[map[string]listedSecret](ovmetrics.ExternalLoadHook(extsrc.ProviderNcpSecretManager,
+			ovmetrics.OperationList)),
 		ttlcache.WithRefreshAhead[map[string]listedSecret](ttl/2))
 	p.namesTTL = ttl
 	p.listRetry = min(listRetryAfter, ttl)
@@ -260,17 +271,22 @@ func NormalizeStage(stage string) (string, error) {
 	return "", fmt.Errorf("unsupported stage %q (want active, previous or pending)", stage)
 }
 
-// GetSecret secret(이름 또는 ID)의 stage 값. stage 가 비면 active.
-func (p *Provider) GetSecret(ctx context.Context, secret, stage string) ([]byte, Meta, error) {
+// Fetch ref.Name(시크릿 이름 또는 ID)의 ref.Stage 값. stage 가 비면 active 다(NormalizeStage).
+//
+// VersionID 는 시크릿이 마지막으로 바뀐 시각(상세의 updateDate, 한 번도 바뀌지 않았으면 registerDate)을
+// RFC 3339(밀리초, UTC)로 쓴 것이다. NCP 에는 값 버전 ID 가 없어서 바뀌면 달라지는 이 값을 대신 쓴다. 메모처럼 값이
+// 아닌 속성을 고쳐도 바뀐다. 실제로 바뀐 것보다 덜 알리는 것보다는 낫다. VersionStages 는 응답에 쓰인 스테이지
+// 이름 하나다(ACTIVE, PREVIOUS, PENDING).
+func (p *Provider) Fetch(ctx context.Context, ref extsrc.Ref) (extsrc.Value, error) {
 
-	st, err := NormalizeStage(stage)
+	st, err := NormalizeStage(ref.Stage)
 	if err != nil {
 
-		return nil, Meta{}, fmt.Errorf("ncp sm: %w", err)
+		return extsrc.Value{}, fmt.Errorf("ncp sm: %w", err)
 	}
 
-	ref := strings.TrimSpace(secret)
-	entry, listed, err := p.load(ctx, ref)
+	secret := strings.TrimSpace(ref.Name)
+	entry, listed, err := p.load(ctx, secret)
 	// 이름 맵은 읽을 수 있다(ENABLE)고 했는데 NCP 가 없다(501001)거나 지금 상태로는 못 읽는다(501007)고
 	// 하면 맵이 낡은 것이다. 같은 이름으로 지우고 다시 만들어 ID 가 바뀌었을 수 있다. 맵을 한 번만 다시 읽고
 	// 다시 찾는다. 새 맵이 그 상태를 반영하면(없음, DISABLE 등) 다음 조회부터는 다시 읽지 않는다.
@@ -278,15 +294,15 @@ func (p *Provider) GetSecret(ctx context.Context, secret, stage string) ([]byte,
 	// 맵을 지우고 다시 읽지 않고 바꿔 넣는다(Reload). 낡은 것은 이 이름 하나일 뿐 나머지 항목은 대개 맞다. 지우면
 	// 다시 읽는 동안 다른 이름의 조회까지 목록 조회를 기다리고, 다시 읽기가 실패하면 모든 이름 조회가
 	// listRetry 동안 실패한다. 실패하면 이전 맵을 그대로 두고 이 조회의 에러를 돌려준다.
-	if isName(ref) && listed.status == statusEnabled && isStaleTarget(err) && p.relistAllowed() {
+	if isName(secret) && listed.status == statusEnabled && isStaleTarget(err) && p.relistAllowed() {
 		if _, rerr := p.names.Reload(ctx, namesKey, p.listNames); rerr == nil {
 
-			entry, _, err = p.load(ctx, ref)
+			entry, _, err = p.load(ctx, secret)
 		}
 	}
 	if err != nil {
 
-		return nil, Meta{}, err
+		return extsrc.Value{}, err
 	}
 
 	// 빈 문자열도 값이 없는 것으로 본다. NCP 시크릿 값은 1~100 쌍의 JSON key-value 라서 빈 문자열은
@@ -294,10 +310,10 @@ func (p *Provider) GetSecret(ctx context.Context, secret, stage string) ([]byte,
 	v, ok := entry.chain[st]
 	if !ok || v == "" {
 
-		return nil, Meta{}, fmt.Errorf("ncp sm: secret %q has no %s stage value", ref, st)
+		return extsrc.Value{}, fmt.Errorf("ncp sm: secret %q has no %s stage value", secret, st)
 	}
 
-	return []byte(v), Meta{Stage: strings.ToUpper(st), VersionID: entry.version}, nil
+	return extsrc.Value{Data: []byte(v), VersionID: entry.version, VersionStages: []string{strings.ToUpper(st)}}, nil
 }
 
 // relistAllowed 낡은 이름 맵을 버리고 다시 읽어도 되는지. 되면 다음 기회를 relistEvery 뒤로 미룬다.

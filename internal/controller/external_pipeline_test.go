@@ -10,8 +10,10 @@ import (
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 	"github.com/octovault/octovault/internal/apierr"
-	awsps "github.com/octovault/octovault/internal/aws/parameter_store"
 	"github.com/octovault/octovault/internal/extsrc"
+	ovmetrics "github.com/octovault/octovault/internal/metrics"
+
+	dto "github.com/prometheus/client_model/go"
 )
 
 // reason 과 message 는 status 로 나가는 공개 API 다. 파이프라인으로 합친 뒤에도 provider 마다 이전과
@@ -30,31 +32,31 @@ func TestResolveExternalItem_ReasonsAndMessagesAreUnchanged(t *testing.T) {
 	}{
 		{"sm not configured", &OctoVaultReconciler{}, valuesItem{Type: "AwsSecretManager", Name: "n"},
 			"AwsNotConfigured", "AwsSecretManager type requires controller to be configured with AWS provider"},
-		{"sm missing name", &OctoVaultReconciler{AwsSM: &fakeAwsSM{}}, valuesItem{Type: "AwsSecretManager", Name: " "},
+		{"sm missing name", &OctoVaultReconciler{AwsSM: textSource("")}, valuesItem{Type: "AwsSecretManager", Name: " "},
 			"InvalidData", `Secret data item "K" missing 'name' for AwsSecretManager`},
-		{"sm fetch", &OctoVaultReconciler{AwsSM: &fakeAwsSM{err: boom}}, valuesItem{Type: "AwsSecretManager", Name: "n"},
+		{"sm fetch", &OctoVaultReconciler{AwsSM: errSource(boom)}, valuesItem{Type: "AwsSecretManager", Name: "n"},
 			"AwsSecretFetchFailed", `failed to fetch from AWS secret manager "n": boom`},
-		{"sm jsonKey", &OctoVaultReconciler{AwsSM: &fakeAwsSM{value: "plain"}}, valuesItem{Type: "AwsSecretManager", Name: "n", JSONKey: "a"},
+		{"sm jsonKey", &OctoVaultReconciler{AwsSM: textSource("plain")}, valuesItem{Type: "AwsSecretManager", Name: "n", JSONKey: "a"},
 			"AWSSecretJSONKeyError", `aws secret "n" jsonKey="a": parse json: value is not valid JSON (syntax error at byte 1)`},
 
 		{"ps not configured", &OctoVaultReconciler{}, valuesItem{Type: "AwsParameterStore", Name: "n"},
 			"ExternalSourceUnavailable", `AwsParameterStore provider unavailable for "K"`},
-		{"ps missing name", &OctoVaultReconciler{AwsPS: &fakeAwsPS{}}, valuesItem{Type: "ssm"},
+		{"ps missing name", &OctoVaultReconciler{AwsPS: textSource("")}, valuesItem{Type: "ssm"},
 			"InvalidData", `Secret data item "K" requires .name for AwsParameterStore`},
-		{"ps fetch", &OctoVaultReconciler{AwsPS: &fakeAwsPS{err: boom}}, valuesItem{Type: "ParameterStore", Name: "n"},
+		{"ps fetch", &OctoVaultReconciler{AwsPS: errSource(boom)}, valuesItem{Type: "ParameterStore", Name: "n"},
 			"ExternalSourceFetchFailed", `failed to fetch from AWS parameter store "n": boom`},
-		{"ps jsonKey", &OctoVaultReconciler{AwsPS: &fakeAwsPS{value: "plain"}}, valuesItem{Type: "AwsParameterStore", Name: "n", JSONKey: "a"},
+		{"ps jsonKey", &OctoVaultReconciler{AwsPS: textSource("plain")}, valuesItem{Type: "AwsParameterStore", Name: "n", JSONKey: "a"},
 			"ExternalJSONExtractFailed", `aws parameter "n" jsonKey="a": parse json: value is not valid JSON (syntax error at byte 1)`},
-		{"ps rejects stage", &OctoVaultReconciler{AwsPS: &fakeAwsPS{}}, valuesItem{Type: "AwsParameterStore", Name: "n", Stage: "active"},
+		{"ps rejects stage", &OctoVaultReconciler{AwsPS: textSource("")}, valuesItem{Type: "AwsParameterStore", Name: "n", Stage: "active"},
 			"InvalidData", `data item "K": stage is not supported for data.type AwsParameterStore`},
 
 		{"ncp not configured", &OctoVaultReconciler{}, valuesItem{Type: "NcpSecretManager", Name: "n"},
 			"NcpNotConfigured", "NcpSecretManager type requires the controller to be configured with NCP Secret Manager (NCP_SM_ENABLED=true and credentials)"},
-		{"ncp missing name", &OctoVaultReconciler{NcpSM: &fakeNcpProvider{}}, valuesItem{Type: "NcpSecretManager"},
+		{"ncp missing name", &OctoVaultReconciler{NcpSM: stagedSource("", nil)}, valuesItem{Type: "NcpSecretManager"},
 			"InvalidData", `Secret data item "K" missing 'name' (secret name or id) for NcpSecretManager`},
-		{"ncp fetch", &OctoVaultReconciler{NcpSM: &fakeNcpProvider{err: boom}}, valuesItem{Type: "NcpSecretManager", Name: "n"},
+		{"ncp fetch", &OctoVaultReconciler{NcpSM: errSource(boom)}, valuesItem{Type: "NcpSecretManager", Name: "n"},
 			"NcpSecretFetchFailed", `failed to fetch from NCP secret manager "n": boom`},
-		{"ncp jsonKey", &OctoVaultReconciler{NcpSM: &fakeNcpProvider{values: notJSON}}, valuesItem{Type: "NcpSecretManager", Name: "n", JSONKey: "a"},
+		{"ncp jsonKey", &OctoVaultReconciler{NcpSM: stagedSource("", notJSON)}, valuesItem{Type: "NcpSecretManager", Name: "n", JSONKey: "a"},
 			"NcpSecretJSONKeyError", `ncp secret "n" jsonKey="a": parse json: value is not valid JSON (syntax error at byte 1)`},
 
 		{"unknown type", &OctoVaultReconciler{}, valuesItem{Type: "Vault", Name: "n"},
@@ -74,7 +76,7 @@ func TestResolveExternalItem_ReasonsAndMessagesAreUnchanged(t *testing.T) {
 func TestApplyOutput_ExternalFailureKeepsTheCauseForLogs(t *testing.T) {
 
 	cause := apierr.Temporary("ThrottlingException", errors.New("operation error: RequestID: req-123"))
-	rec := &OctoVaultReconciler{AwsSM: &fakeAwsSM{err: cause}}
+	rec := &OctoVaultReconciler{AwsSM: errSource(cause)}
 	doc := valuesDoc{}
 	doc.Spec.Data = []valuesItem{{Key: "K", Type: "AwsSecretManager", Name: "n"}}
 
@@ -97,9 +99,9 @@ func TestResolveExternalItem_JSONKeyRuleIsShared(t *testing.T) {
 	it := func(typ string) valuesItem { return valuesItem{Type: typ, Name: "n", JSONKey: "db.password"} }
 
 	rec := &OctoVaultReconciler{
-		AwsSM: &fakeAwsSM{value: doc},
-		AwsPS: &fakeAwsPS{value: doc},
-		NcpSM: &fakeNcpProvider{values: map[string]map[string]string{"n": {"active": doc}}},
+		AwsSM: textSource(doc),
+		AwsPS: textSource(doc),
+		NcpSM: stagedSource("", map[string]map[string]string{"n": {"active": doc}}),
 	}
 
 	for typ, want := range map[string]string{"AwsSecretManager": "flat", "AwsParameterStore": "flat", "NcpSecretManager": "flat"} {
@@ -112,7 +114,7 @@ func TestResolveExternalItem_JSONKeyRuleIsShared(t *testing.T) {
 
 func TestResolveExternalItem_ParameterStore(t *testing.T) {
 
-	ps := &fakeAwsPS{value: "v", version: 7}
+	ps := staticSource(extsrc.Value{Data: []byte("v"), VersionID: "7"}, nil)
 	rec := &OctoVaultReconciler{AwsPS: ps}
 	no := false
 
@@ -122,19 +124,19 @@ func TestResolveExternalItem_ParameterStore(t *testing.T) {
 		require.Nil(t, f, typ)
 		assert.Equal(t, "v", string(val))
 		assert.Equal(t, &octovaultv1alpha1.ExternalRefStatus{Provider: "AwsParameterStore", Name: "/p", VersionID: "7", Key: "K"}, ref, typ)
-		assert.Equal(t, fakeAwsPSCall{name: "/p", withDecryption: false}, ps.last, typ)
+		assert.Equal(t, extsrc.Ref{Key: "K", Name: "/p"}, ps.last(), typ)
 	}
 
 	_, _, f := rec.resolveSecretItem(noAllowlistCtx(), "K", valuesItem{Type: "SSM", Name: "/p"})
 	require.Nil(t, f)
-	assert.True(t, ps.last.withDecryption, "withDecryption defaults to true")
+	assert.True(t, ps.last().WithDecryption, "withDecryption defaults to true")
 }
 
 // Registry 의 middleware 는 provider 를 부르기 전에 항목을 거부할 수 있다(OctoRepository 별 허용 목록 자리).
 // *extsrc.DeniedError 는 그 reason 과 message 로 나가고, 다른 에러는 그 provider 의 조회 실패로 나간다.
 func TestResolveExternal_MiddlewareRunsBeforeFetch(t *testing.T) {
 
-	ncp := &fakeNcpProvider{values: map[string]map[string]string{"ok": {"active": "v"}}}
+	ncp := stagedSource("", map[string]map[string]string{"ok": {"active": "v"}})
 	rec := &OctoVaultReconciler{NcpSM: ncp}
 	reg := newExternalSources(rec, func(_ extsrc.Spec, next extsrc.Source) extsrc.Source {
 		return extsrc.SourceFunc(func(ctx context.Context, ref extsrc.Ref) (extsrc.Value, error) {
@@ -157,7 +159,7 @@ func TestResolveExternal_MiddlewareRunsBeforeFetch(t *testing.T) {
 	_, _, f = resolveExternal(context.Background(), reg, "K", valuesItem{Type: "NcpSecretManager", Name: "other"})
 	require.NotNil(t, f)
 	assert.Equal(t, "NcpSecretFetchFailed", f.reason)
-	assert.Empty(t, ncp.calls)
+	assert.Empty(t, ncp.refs)
 
 	val, _, f := resolveExternal(context.Background(), reg, "K", valuesItem{Type: "NcpSecretManager", Name: "ok"})
 	require.Nil(t, f)
@@ -168,7 +170,7 @@ func TestResolveExternal_MiddlewareRunsBeforeFetch(t *testing.T) {
 // 나가고, 정책은 정규화한 stage 를 본다.
 func TestResolveExternal_StageIsValidatedBeforeMiddleware(t *testing.T) {
 
-	ncp := &fakeNcpProvider{values: map[string]map[string]string{"n": {"previous": "p"}}}
+	ncp := stagedSource("", map[string]map[string]string{"n": {"previous": "p"}})
 	var seen []string
 	reg := newExternalSources(&OctoVaultReconciler{NcpSM: ncp}, func(_ extsrc.Spec, next extsrc.Source) extsrc.Source {
 		return extsrc.SourceFunc(func(ctx context.Context, ref extsrc.Ref) (extsrc.Value, error) {
@@ -200,27 +202,37 @@ func TestResolveExternal_ProviderSetAfterFirstUse(t *testing.T) {
 	require.NotNil(t, f)
 	assert.Equal(t, "NcpNotConfigured", f.reason)
 
-	rec.NcpSM = &fakeNcpProvider{values: map[string]map[string]string{"n": {"active": "v"}}}
+	rec.NcpSM = stagedSource("", map[string]map[string]string{"n": {"active": "v"}})
 	val, _, f := rec.resolveSecretItem(noAllowlistCtx(), "K", it)
 	require.Nil(t, f)
 	assert.Equal(t, "v", string(val))
 }
 
-type fakeAwsPSCall struct {
-	name           string
-	withDecryption bool
-}
+// 컨트롤러의 Registry 는 허용 목록이 거부한 조회를 octovault_external_lookups_denied_total 로 센다.
+// 거부된 조회는 provider 에 닿지 않는다. 허용된 조회는 denied 로 세지 않는다(요청은 provider 의 캐시가 센다).
+func TestExternalSources_DeniedLookupsAreCounted(t *testing.T) {
 
-type fakeAwsPS struct {
-	value   string
-	version int64
-	err     error
-	last    fakeAwsPSCall
-}
+	denied := ovmetrics.ExternalLookupsDeniedTotal.WithLabelValues(extsrc.ProviderAwsSecretsManager)
+	count := func() float64 {
 
-func (f *fakeAwsPS) GetParameter(_ context.Context, name string, withDecryption bool) ([]byte, awsps.Meta, error) {
+		var m dto.Metric
+		require.NoError(t, denied.Write(&m))
 
-	f.last = fakeAwsPSCall{name: name, withDecryption: withDecryption}
+		return m.GetCounter().GetValue()
+	}
+	before := count()
 
-	return []byte(f.value), awsps.Meta{Version: f.version}, f.err
+	sm := nameEchoSource("v1")
+	rec := &OctoVaultReconciler{AwsSM: sm}
+	list := &octovaultv1alpha1.ExternalSecretsAllowlist{AwsSecretsManager: rulesFor(anyNamespace, "team-a/*")}
+
+	_, _, f := rec.resolveSecretItem(allowlistCtx(list, false), "K", valuesItem{Type: "AwsSecretManager", Name: "team-b/db"})
+	require.NotNil(t, f)
+	assert.Equal(t, octovaultv1alpha1.ReasonExternalSecretNotAllowed, f.reason)
+	assert.Empty(t, sm.refs, "a denied lookup never reaches the provider")
+	assert.Equal(t, before+1, count())
+
+	_, _, f = rec.resolveSecretItem(allowlistCtx(list, false), "K", valuesItem{Type: "AwsSecretManager", Name: "team-a/db"})
+	require.Nil(t, f)
+	assert.Equal(t, before+1, count(), "an allowed lookup is not counted as denied")
 }

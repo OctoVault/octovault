@@ -2,7 +2,7 @@ package main
 
 import (
 	"github.com/octovault/octovault/internal/config"
-	"github.com/octovault/octovault/internal/controller"
+	"github.com/octovault/octovault/internal/extsrc"
 	"github.com/octovault/octovault/internal/ncp/credentials"
 	ncpsm "github.com/octovault/octovault/internal/ncp/secretmanager"
 )
@@ -18,7 +18,7 @@ import (
 // 돌려주는 provider 는 인터페이스 타입이다. 만들지 않았으면 nil 인터페이스라서 그대로 컨트롤러에 넣어도
 // "설정되지 않음"(NcpNotConfigured)으로 처리된다.
 func newNcpSecretManager(c config.NCP, getenv func(string) string) (
-	controller.NcpSecretsProvider, credentials.Source, error) {
+	extsrc.Source, credentials.Source, error) {
 	if !c.Enabled {
 
 		return nil, "", nil

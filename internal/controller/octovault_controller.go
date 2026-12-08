@@ -26,11 +26,8 @@ import (
 	"time"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
-	awsps "github.com/octovault/octovault/internal/aws/parameter_store"
-	awssm "github.com/octovault/octovault/internal/aws/secret_manager"
 	"github.com/octovault/octovault/internal/extsrc"
 	ghclient "github.com/octovault/octovault/internal/github"
-	ncpsm "github.com/octovault/octovault/internal/ncp/secretmanager"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -63,20 +60,6 @@ type gitRevision struct {
 	lookupErr error
 }
 
-// 외부 소스 provider 는 값을 가져오기만 한다. jsonKey 추출은 파이프라인(resolveExternalItem)이 jsonkey.Extract 로
-// 한 번 한다.
-type AwsSecretsProvider interface {
-	GetSecret(ctx context.Context, name string) (value []byte, meta awssm.Meta, err error)
-}
-
-type NcpSecretsProvider interface {
-	GetSecret(ctx context.Context, secret, stage string) (value []byte, meta ncpsm.Meta, err error)
-}
-
-type AwsParamProvider interface {
-	GetParameter(ctx context.Context, name string, withDecryption bool) (value []byte, meta awsps.Meta, err error)
-}
-
 type OctoVaultReconciler struct {
 	client.Client
 	Recorder events.EventRecorder
@@ -84,9 +67,11 @@ type OctoVaultReconciler struct {
 
 	Workers int
 
-	AwsSM AwsSecretsProvider
-	AwsPS AwsParamProvider
-	NcpSM NcpSecretsProvider
+	// AwsSM, AwsPS, NcpSM 외부 소스 provider. nil 이면 설정되지 않은 것이다(newExternalSources). 값을 가져오기만
+	// 하고, jsonKey 추출은 파이프라인(resolveExternal)이 jsonkey.Extract 로 한 번 한다.
+	AwsSM extsrc.Source
+	AwsPS extsrc.Source
+	NcpSM extsrc.Source
 
 	// sources 위 provider 로 만든 외부 소스 Registry(externalSources). 처음 쓸 때 한 번 만든다.
 	sourcesOnce sync.Once

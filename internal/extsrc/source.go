@@ -1,6 +1,7 @@
 package extsrc
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -29,6 +30,16 @@ type Value struct {
 	Data          []byte
 	VersionID     string
 	VersionStages []string
+}
+
+// Clone 슬라이스(Data, VersionStages)까지 새로 만든 사본. 값을 캐시하는 provider 가 돌려줄 때마다 쓴다
+// (ttlcache.WithClone). 그대로 넘기면 호출자가 고친 내용이 캐시와 다른 호출자에게 보인다.
+func (v Value) Clone() Value {
+
+	v.Data = bytes.Clone(v.Data)
+	v.VersionStages = slices.Clone(v.VersionStages)
+
+	return v
 }
 
 // Source 외부 소스 하나에서 값을 가져온다. jsonKey 추출은 하지 않는다(파이프라인이 jsonkey.Extract 로 한 번 한다).

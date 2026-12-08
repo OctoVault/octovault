@@ -7,6 +7,7 @@ import (
 	"time"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
+	"github.com/octovault/octovault/internal/extsrc"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -36,9 +37,9 @@ type Deps struct {
 	// AwsSM, AwsPS, NcpSM 외부 소스 provider. nil 이면 설정되지 않은 것이다(AwsNotConfigured, NcpNotConfigured).
 	// 만들지 못한 provider 는 nil 포인터가 아니라 nil 인터페이스로 넘긴다. nil 포인터를 넣은 인터페이스는 nil 이
 	// 아니어서 "설정되지 않음" 확인을 지나쳐 panic 난다.
-	AwsSM AwsSecretsProvider
-	AwsPS AwsParamProvider
-	NcpSM NcpSecretsProvider
+	AwsSM extsrc.Source
+	AwsPS extsrc.Source
+	NcpSM extsrc.Source
 
 	// Workers 컨트롤러마다의 reconcile 동시 실행 수. 0 이하면 1.
 	Workers int

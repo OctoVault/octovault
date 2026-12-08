@@ -10,24 +10,12 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
-	awsps "github.com/octovault/octovault/internal/aws/parameter_store"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 // values.yaml 의 withDecryption 이 Parameter Store 호출까지 전달돼야 한다.
-
-type recordingParamProvider struct {
-	calls map[string]bool // name -> withDecryption
-}
-
-func (p *recordingParamProvider) GetParameter(ctx context.Context, name string, withDecryption bool) ([]byte, awsps.Meta, error) {
-
-	p.calls[name] = withDecryption
-
-	return []byte("value-of-" + name), awsps.Meta{Version: 7}, nil
-}
 
 var parameterStoreYAML = []byte(`
 metadata:
@@ -53,17 +41,21 @@ func TestOctoVault_ParameterStore_WithDecryption_IsPassedThrough(t *testing.T) {
 	const path = "values/ps.yaml"
 
 	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: parameterStoreYAML}, rev: "rev1"})
-	ps := &recordingParamProvider{calls: map[string]bool{}}
+	ps := nameEchoSource("7")
 	rec.AwsPS = ps
 
 	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}})
 	require.NoError(t, err)
 
+	withDecryption := map[string]bool{}
+	for _, ref := range ps.refs {
+		withDecryption[ref.Name] = ref.WithDecryption
+	}
 	assert.Equal(t, map[string]bool{
 		"/p/defaulted": true,
 		"/p/plain":     false,
 		"/p/decrypted": true,
-	}, ps.calls)
+	}, withDecryption)
 
 	var sec corev1.Secret
 	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: ov.Spec.TargetName, Namespace: ov.Namespace}, &sec))
