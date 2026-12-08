@@ -132,6 +132,9 @@ type ExternalSecretRule struct {
 	// "**" is allowed nowhere else, and no glob character may come before it). Any other pattern
 	// is matched segment by segment, split at "/", with path.Match globs, so nothing in it
 	// matches "/". A malformed glob matches nothing.
+	// An AWS name given as an ARN (which can point at another account) is matched only by a
+	// pattern that starts with "arn:" (or by "**" alone): the five fields before the resource are
+	// matched one by one, and the resource like a name.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=2048
 	// +kubebuilder:validation:Pattern=`^([^*?\[\\]*\*\*|(\*?[^*])*\*?)$`

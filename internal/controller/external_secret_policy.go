@@ -119,9 +119,14 @@ func (p externalSecretPolicy) check(provider string, ref extsrc.Ref) error {
 				ref.Key, p.repo, field, p.namespace)}
 	}
 
-	return &extsrc.DeniedError{Reason: octovaultv1alpha1.ReasonExternalSecretNotAllowed,
-		Message: fmt.Sprintf("data item %q: the %s reference is not allowed for namespace %q by OctoRepository %q (spec.externalSecrets.%s)",
-			ref.Key, provider, p.namespace, p.repo, field)}
+	msg := fmt.Sprintf("data item %q: the %s reference is not allowed for namespace %q by OctoRepository %q (spec.externalSecrets.%s)",
+		ref.Key, provider, p.namespace, p.repo, field)
+	if isARN(name) {
+
+		msg += "; an ARN is allowed only by a pattern that starts with \"arn:\""
+	}
+
+	return &extsrc.DeniedError{Reason: octovaultv1alpha1.ReasonExternalSecretNotAllowed, Message: msg}
 }
 
 // rules provider 의 허용 항목과 그 필드 이름(json). 이 컨트롤러가 모르는 provider 면 known 이 false 다.
@@ -160,33 +165,93 @@ func policyTarget(provider, name string) (string, string) {
 		return provider, name
 	}
 
-	param := name
-	if strings.HasPrefix(param, "arn:") {
-		if _, rest, ok := strings.Cut(param, ":parameter/"); ok {
+	param, account := name, ""
+	if isARN(param) {
 
-			param = "/" + rest
+		// arn:<partition>:ssm:<region>:<account>:parameter/<name>
+		fields := strings.SplitN(param, ":", 6)
+		if len(fields) == 6 && strings.HasPrefix(fields[5], "parameter/") {
+
+			param = strings.TrimPrefix(fields[5], "parameter")
+			account = strings.Join([]string{"arn", fields[1], "secretsmanager", fields[3], fields[4], "secret"}, ":")
 		}
 	}
 
-	if len(param) > len(smReferencePrefix) && strings.EqualFold(param[:len(smReferencePrefix)], smReferencePrefix) {
+	if len(param) <= len(smReferencePrefix) || !strings.EqualFold(param[:len(smReferencePrefix)], smReferencePrefix) {
 
-		return extsrc.ProviderAwsSecretsManager, param[len(smReferencePrefix):]
+		return provider, name
 	}
 
-	return provider, name
+	// 파라미터 ARN 으로 쓴 참조는 그 ARN 의 계정과 리전에 있는 시크릿을 읽는다. 이름만 남기면 이름 패턴이 다른
+	// 계정의 시크릿을 허용하게 되므로, 같은 계정과 리전의 Secrets Manager ARN 으로 바꿔 ARN 패턴으로만 허용한다.
+	secret := param[len(smReferencePrefix):]
+	if account != "" && !isARN(secret) {
+
+		secret = account + ":" + secret
+	}
+
+	return extsrc.ProviderAwsSecretsManager, secret
+}
+
+// isARN name 이 ARN 인지. AWS 는 이름 자리에 ARN 도 받는다.
+func isARN(name string) bool {
+	return strings.HasPrefix(name, "arn:")
 }
 
 // allowedBy pattern 이 provider 의 name 을 허용하는지.
 //
 // NCP 는 name 이 16자 이상이면 시크릿 ID 로 읽는다(ncpsm.IsSecretIDRef). ID 는 hex 라 이름용 패턴("d*", "cafe**")이
 // 다른 팀 시크릿의 ID 와도 맞을 수 있으므로, ID 는 목록에 그대로 적힌 경우에만 허용한다.
+//
+// AWS 이름은 컨트롤러 자격증명의 계정과 리전에서 찾지만, ARN 은 다른 계정(리소스 정책으로 공유된 시크릿)도
+// 가리킬 수 있다. 그래서 ARN 은 "arn:" 으로 시작하는 패턴으로만 허용한다(arnMatches). 이름 패턴이 ARN 원문에
+// glob 으로 맞으면 "*" 하나가 "arn:aws:secretsmanager:...:999999999999:secret:db-AbCdEf" 같은 다른 계정의 ARN 과도
+// 맞는다. "**" 하나만은 예외다. 모든 이름을 일부러 허용하는 값이므로 ARN 도 허용한다.
 func allowedBy(provider, pattern, name string) bool {
 	if provider == extsrc.ProviderNcpSecretManager && ncpsm.IsSecretIDRef(name) {
 
 		return pattern == name
 	}
 
+	if pattern == "**" {
+
+		return true
+	}
+
+	if isARN(name) || isARN(pattern) {
+
+		return isARN(name) && isARN(pattern) && arnMatches(pattern, name)
+	}
+
 	return secretNameMatches(pattern, name)
+}
+
+// arnMatches ARN 패턴이 ARN 에 맞는지.
+//
+//   - "**" 로 끝나면 이름 패턴과 같다. 그 앞부분(글자 그대로)으로 시작하는 ARN 이 맞는다.
+//   - 그 밖에는 ":" 로 나눈 앞의 다섯 필드(arn, partition, service, region, account)를 각각 path.Match glob 으로,
+//     나머지(resource, 예: "secret:team-a/db-AbCdEf")를 이름 패턴 규칙으로 맞춘다. 그래서 "*" 가 다른 필드나
+//     "/" 를 넘지 않는다.
+func arnMatches(pattern, name string) bool {
+	if strings.HasSuffix(pattern, "**") {
+
+		return secretNameMatches(pattern, name)
+	}
+
+	p, n := strings.SplitN(pattern, ":", 6), strings.SplitN(name, ":", 6)
+	if len(p) != 6 || len(n) != 6 {
+
+		return false
+	}
+
+	for i := range 5 {
+		if ok, err := path.Match(p[i], n[i]); err != nil || !ok {
+
+			return false
+		}
+	}
+
+	return secretNameMatches(p[5], n[5])
 }
 
 // secretNameMatches name 이 pattern 에 맞는지. 대소문자를 구분한다.

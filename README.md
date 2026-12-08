@@ -359,6 +359,11 @@ controller:
 
 Breaking changes to check before upgrading:
 
+- **An external secret referenced by ARN needs an `arn:` allowlist pattern.** Name patterns were matched against
+  the ARN text, so `*` allowed `arn:aws:secretsmanager:<region>:<any account>:secret:<name>`: a secret in another
+  account shared through a resource policy. Name patterns now match only names (which AWS resolves in the
+  controller's own account); add an `arn:` entry for items written as ARNs, including Parameter Store
+  `/aws/reference/secretsmanager/...` references written as parameter ARNs. `**` alone still allows everything.
 - **Logs are JSON by default.** The controller ran zap in development mode (console text, debug level,
   stack traces on warnings). It now logs JSON at info level; set `controller.logging.format: console` or
   `level: debug` (chart), or pass `--zap-encoder`/`--zap-log-level`, to change it.
@@ -808,13 +813,19 @@ spec:
   The CRD rejects `**` anywhere but the end, and glob characters before a trailing `**`. A malformed glob
   (such as an unclosed `[`) matches nothing.
 - The value is matched as written, not resolved: an AWS item referenced by ARN needs a pattern for the ARN
-  (for example `arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:team-a/*`), and an NCP item matches
+  (for example `arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:team-a/*`). An ARN can point at
+  another account, so it is matched only by a pattern that starts with `arn:` (or by `**` alone, which
+  allows everything): name patterns such as `*` or `team-a/**` never match an ARN. In an `arn:` pattern the
+  partition, service, region and account are matched field by field, and the resource (`secret:team-a/db-AbCdEf`)
+  like a name, so `*` crosses neither `:` nor `/`. An NCP item matches
   on whatever `name` holds, a secret name or a 64-character secret ID. Allowing an NCP secret by name does
   not allow the same secret by ID, and globs never match an ID (an ID is hex, so a name glob could match
   someone else's ID): list each ID exactly if items use it.
 - An `AwsParameterStore` item that reads a Secrets Manager secret through
   `/aws/reference/secretsmanager/<secret-id>` (also written as a parameter ARN) is checked against
-  `awsSecretsManager`, with `<secret-id>` as the name, not against `awsParameterStore`.
+  `awsSecretsManager`, with `<secret-id>` as the name, not against `awsParameterStore`. Written as a parameter
+  ARN, it is checked as the Secrets Manager ARN in the same account and region
+  (`arn:aws:secretsmanager:<region>:<account>:secret:<secret-id>`), so it needs an `arn:` pattern.
 - Entries are per namespace, not per repository: `OctoVault`s in the same namespace get the same entries
   whichever repository they fetch from. Use separate namespaces (or separate `OctoRepository`s) for tenants
   that must not reach each other's secrets.

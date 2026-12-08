@@ -392,3 +392,64 @@ func TestExternalSecretAllowlist_Namespaces(t *testing.T) {
 		assert.Empty(t, sm.calls, "%s: a denied item must not reach the provider", tc.name)
 	}
 }
+
+// AWS 는 이름을 컨트롤러 자격증명의 계정에서 찾지만, ARN 은 다른 계정의 시크릿도 가리킨다. 이름 패턴이 ARN 원문에
+// glob 으로 맞으면 "*" 가 다른 계정의 ARN 을 허용한다. ARN 은 "arn:" 패턴으로만 허용한다("**" 하나는 모두 허용).
+func TestAllowedBy_ARN(t *testing.T) {
+
+	const (
+		own   = "arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:team-a/db-AbCdEf"
+		other = "arn:aws:secretsmanager:ap-northeast-2:999999999999:secret:db-AbCdEf"
+	)
+	cases := []struct {
+		pattern, name string
+		want          bool
+	}{
+		{"*", other, false},
+		{"db-*", "db-AbCdEf", true},
+		{"team-a/**", own, false},
+		{"**", other, true},
+		{"arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:team-a/*", own, true},
+		{"arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:*", other, false},
+		{"arn:aws:secretsmanager:*:123456789012:secret:team-a/*", own, true},
+		{"arn:aws:secretsmanager:*:123456789012:secret:*", own, false},
+		{"arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:**", own, true},
+		{"arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:**", other, false},
+		{"arn:aws:secretsmanager:*:*:secret:*", "db", false},
+		{"arn:**", other, true},
+		{"arn:aws:secretsmanager:*", own, false},
+	}
+	for _, tc := range cases {
+
+		assert.Equal(t, tc.want, allowedBy(extsrc.ProviderAwsSecretsManager, tc.pattern, tc.name), "%q ~ %q", tc.pattern, tc.name)
+	}
+}
+
+// 파라미터 ARN 으로 쓴 Secrets Manager 참조는 그 ARN 의 계정에 있는 시크릿을 읽는다. 이름 패턴으로는 허용하지 않고,
+// 같은 계정과 리전의 Secrets Manager ARN 패턴으로 허용한다.
+func TestExternalSecretAllowlist_ParameterARNKeepsTheAccount(t *testing.T) {
+
+	const param = "arn:aws:ssm:ap-northeast-2:999999999999:parameter/aws/reference/secretsmanager/team-a/db"
+	for _, tc := range []struct {
+		pattern string
+		allowed bool
+	}{
+		{"team-a/*", false},
+		{"arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:team-a/*", false},
+		{"arn:aws:secretsmanager:ap-northeast-2:999999999999:secret:team-a/*", true},
+	} {
+
+		ps := &fakeAwsPS{value: "v"}
+		rec := &OctoVaultReconciler{AwsPS: ps}
+		list := &octovaultv1alpha1.ExternalSecretsAllowlist{AwsSecretsManager: rulesFor(anyNamespace, tc.pattern)}
+		_, _, f := rec.resolveSecretItem(allowlistCtx(list, true), "K", valuesItem{Type: "AwsParameterStore", Name: param})
+		if tc.allowed {
+
+			assert.Nil(t, f, tc.pattern)
+			continue
+		}
+
+		require.NotNil(t, f, tc.pattern)
+		assert.Contains(t, f.message, `only by a pattern that starts with "arn:"`, tc.pattern)
+	}
+}
