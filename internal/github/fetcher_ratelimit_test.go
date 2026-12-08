@@ -20,8 +20,6 @@ func countPaths(reqs []*http.Request) map[string]int {
 		switch {
 		case strings.Contains(r.URL.Path, "/commits"):
 			out["commits"]++
-		case strings.Contains(r.URL.Path, "validator.schema.json"):
-			out["schema"]++
 		case strings.Contains(r.URL.Path, "/contents/"):
 			out["contents"]++
 		default:
@@ -32,15 +30,14 @@ func countPaths(reqs []*http.Request) map[string]int {
 	return out
 }
 
-// 기본 설정에서는 요청이 contents 1개뿐이어야 한다.
-// 스키마 조회와 커밋 조회는 각각 옵트인이다.
+// 기본 설정에서는 요청이 contents 1개뿐이어야 한다. 커밋 조회는 옵트인이다.
 func TestFetcher_DefaultIssuesSingleRequest(t *testing.T) {
 	ctx := context.Background()
 
 	stub := &stubRT{t: t}
 	client := &http.Client{Timeout: 5 * time.Second, Transport: stub}
 
-	// SchemaFileName 을 비우고 RevisionFromCommit 도 끈 기본 구성
+	// RevisionFromCommit 을 끈 기본 구성
 	f := NewFetcher(Options{HTTPClient: client, Ref: "main"})
 
 	stub.handler = func(r *http.Request) (*http.Response, error) {
@@ -57,43 +54,13 @@ func TestFetcher_DefaultIssuesSingleRequest(t *testing.T) {
 		return jsonResp(http.StatusNotFound, nil), nil
 	}
 
-	values, schema, rev, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/org", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
+	values, rev, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/org", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
 	require.NoError(t, err)
 	require.Equal(t, []byte("a: 1\n"), values)
-	require.Nil(t, schema)
 	require.Equal(t, "blob-abc", rev, "revision 은 contents 응답의 blob SHA 를 써야 한다")
 
 	require.Len(t, stub.requests, 1, "기본 구성에서 GitHub 요청은 1개여야 한다")
 	require.Equal(t, map[string]int{"contents": 1}, countPaths(stub.requests))
-}
-
-// SchemaFileName 이 비어있으면 스키마 요청을 아예 보내지 않아야 한다.
-// (404 도 rate limit 에 카운트되므로 "실패해도 무해"하지 않다)
-func TestFetcher_NoSchemaRequestWhenSchemaFileNameEmpty(t *testing.T) {
-	ctx := context.Background()
-
-	stub := &stubRT{t: t}
-	client := &http.Client{Timeout: 5 * time.Second, Transport: stub}
-	f := NewFetcher(Options{HTTPClient: client, SchemaFileName: ""})
-
-	stub.handler = func(r *http.Request) (*http.Response, error) {
-		if strings.Contains(r.URL.Path, "validator.schema.json") {
-
-			t.Fatalf("schema 요청이 발생했다: %s", r.URL)
-		}
-
-		return jsonResp(http.StatusOK, contentResp{
-			Encoding: "base64",
-			Content:  b64WithNewline("x: y\n"),
-			SHA:      "b1",
-			Path:     contentsPath(r),
-		}), nil
-	}
-
-	_, schema, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: "app/values.yaml", Ref: ""}), "tok")
-	require.NoError(t, err)
-	require.Nil(t, schema)
-	require.Equal(t, 0, countPaths(stub.requests)["schema"])
 }
 
 // 두 번째 폴링은 If-None-Match 를 보내고, 304 를 받으면 캐시된 내용을 반환해야 한다.
@@ -133,10 +100,10 @@ func TestFetcher_ConditionalRequest_ReusesCacheOn304(t *testing.T) {
 		return resp, nil
 	}
 
-	v1, _, rev1, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "tok")
+	v1, rev1, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "tok")
 	require.NoError(t, err)
 
-	v2, _, rev2, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "tok")
+	v2, rev2, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "tok")
 	require.NoError(t, err)
 
 	require.Equal(t, v1, v2, "304 응답에서도 같은 내용을 반환해야 한다")
@@ -165,10 +132,10 @@ func TestFetcher_CacheIsScopedPerCredential(t *testing.T) {
 		return resp, nil
 	}
 
-	_, _, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "token-a")
+	_, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "token-a")
 	require.NoError(t, err)
 
-	_, _, _, err = f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "token-b")
+	_, _, err = f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "token-b")
 	require.NoError(t, err)
 
 	require.Len(t, stub.requests, 2)
@@ -187,8 +154,8 @@ func TestFetcher_PrimaryRateLimit_IsTypedError(t *testing.T) {
 	stub := &stubRT{t: t}
 	client := &http.Client{Timeout: 5 * time.Second, Transport: stub}
 	f := NewFetcher(Options{
-		HTTPClient:    client,
-		RateLimitGate: NewRateLimitGate(func() time.Time { return now }),
+		HTTPClient: client,
+		TokenGate:  NewTokenGate(func() time.Time { return now }),
 	})
 
 	stub.handler = func(r *http.Request) (*http.Response, error) {
@@ -202,7 +169,7 @@ func TestFetcher_PrimaryRateLimit_IsTypedError(t *testing.T) {
 		return resp, nil
 	}
 
-	_, _, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "tok")
+	_, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "tok")
 	require.Error(t, err)
 
 	retryAfter, limited := RetryAfterFor(err)
@@ -224,7 +191,7 @@ func TestFetcher_SecondaryRateLimit_UsesRetryAfter(t *testing.T) {
 
 	stub := &stubRT{t: t}
 	client := &http.Client{Timeout: 5 * time.Second, Transport: stub}
-	f := NewFetcher(Options{HTTPClient: client, RateLimitGate: NewRateLimitGate(func() time.Time { return now })})
+	f := NewFetcher(Options{HTTPClient: client, TokenGate: NewTokenGate(func() time.Time { return now })})
 
 	stub.handler = func(r *http.Request) (*http.Response, error) {
 
@@ -237,7 +204,7 @@ func TestFetcher_SecondaryRateLimit_UsesRetryAfter(t *testing.T) {
 		return resp, nil
 	}
 
-	_, _, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "tok")
+	_, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "tok")
 	require.Error(t, err)
 
 	rle, ok := AsRateLimitError(err)
@@ -264,7 +231,7 @@ func TestFetcher_Forbidden_WithQuotaLeft_IsNotRateLimit(t *testing.T) {
 		return resp, nil
 	}
 
-	_, _, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "tok")
+	_, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "tok")
 	require.Error(t, err)
 
 	_, limited := AsRateLimitError(err)
@@ -285,7 +252,7 @@ func TestFetcher_TooManyRequests_IsRateLimit(t *testing.T) {
 		return jsonResp(http.StatusTooManyRequests, nil), nil
 	}
 
-	_, _, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "tok")
+	_, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: "values.yaml", Ref: ""}), "tok")
 	require.Error(t, err)
 
 	rle, ok := AsRateLimitError(err)
@@ -305,7 +272,7 @@ func TestRetryAfter_ClampsPastReset(t *testing.T) {
 	snap := parseRateLimit(h)
 	require.True(t, snap.Known)
 
-	got := retryAfterFrom(h, snap, now)
+	got := retryAfterFrom(h, snap, LimitPrimary, 0, now)
 	require.Equal(t, MinRateLimitBackoff, got)
 }
 
@@ -317,8 +284,66 @@ func TestRetryAfter_ClampsAbsurdReset(t *testing.T) {
 	h.Set("X-RateLimit-Remaining", "0")
 	h.Set("X-RateLimit-Reset", strconv.FormatInt(now.Add(72*time.Hour).Unix(), 10))
 
-	got := retryAfterFrom(h, parseRateLimit(h), now)
+	got := retryAfterFrom(h, parseRateLimit(h), LimitPrimary, 0, now)
 	require.Equal(t, MaxRateLimitBackoff, got)
+}
+
+// secondary rate limit 에 Retry-After 가 없으면 primary 리셋 시각을 쓰지 않는다. 그 시각이 몇 초 뒤라도 최소
+// 1분을 기다리고, 연속으로 걸리면 두 배씩 늘린다(GitHub 안내).
+func TestRetryAfter_SecondaryWithoutRetryAfter(t *testing.T) {
+
+	now := time.Unix(1_700_000_000, 0)
+
+	h := http.Header{}
+	h.Set("X-RateLimit-Remaining", "4000")
+	h.Set("X-RateLimit-Reset", strconv.FormatInt(now.Add(2*time.Second).Unix(), 10))
+	snap := parseRateLimit(h)
+
+	require.Equal(t, time.Minute, retryAfterFrom(h, snap, LimitSecondary, 1, now))
+	require.Equal(t, 2*time.Minute, retryAfterFrom(h, snap, LimitSecondary, 2, now))
+	require.Equal(t, 8*time.Minute, retryAfterFrom(h, snap, LimitSecondary, 4, now))
+	require.Equal(t, MaxRateLimitBackoff, retryAfterFrom(h, snap, LimitSecondary, 50, now))
+
+	h.Set("Retry-After", "30")
+	require.Equal(t, 30*time.Second, retryAfterFrom(h, snap, LimitSecondary, 3, now), "Retry-After wins")
+}
+
+// 연속 횟수는 토큰마다 세고, 그 토큰의 요청이 한 번 통과하면 처음부터 센다.
+func TestTokenGate_SecondaryStreak(t *testing.T) {
+
+	now := time.Unix(1_700_000_000, 0)
+	gate := NewTokenGate(func() time.Time { return now })
+
+	limited := true
+	stub := &stubRT{t: t}
+	stub.handler = func(*http.Request) (*http.Response, error) {
+		if limited {
+
+			return jsonResp(http.StatusForbidden, map[string]any{"message": "You have exceeded a secondary rate limit."}), nil
+		}
+
+		return jsonResp(http.StatusOK, []any{}), nil
+	}
+	c := NewAccessChecker(AccessOptions{HTTPClient: &http.Client{Transport: stub}, TokenGate: gate, TransientTTL: time.Nanosecond})
+
+	waits := make([]time.Duration, 0, 3)
+	for range 3 {
+
+		rle, ok := AsRateLimitError(checkErr(c.CheckAccess(context.Background(), "github.com/acme", "tok")))
+		require.True(t, ok)
+		waits = append(waits, rle.RetryAfter)
+		now = now.Add(rle.RetryAfter)
+	}
+	require.Equal(t, []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute}, waits)
+
+	limited = false
+	require.NoError(t, checkErr(c.CheckAccess(context.Background(), "github.com/acme", "tok")))
+
+	// acme 의 성공은 캐시되므로 다른 owner 로 같은 토큰을 다시 보낸다.
+	limited = true
+	rle, ok := AsRateLimitError(checkErr(c.CheckAccess(context.Background(), "github.com/other", "tok")))
+	require.True(t, ok)
+	require.Equal(t, time.Minute, rle.RetryAfter, "a request that got through resets the streak")
 }
 
 // Fetcher 와 캐시는 MaxConcurrentReconciles > 1 일 때 여러 reconcile 이 공유한다.
@@ -357,7 +382,7 @@ func TestFetcher_ConcurrentFetchesShareCacheSafely(t *testing.T) {
 
 			path := fmt.Sprintf("app-%d/values.yaml", i%8)
 
-			_, _, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: path, Ref: ""}), "tok")
+			_, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/o", Repository: "r", Path: path, Ref: ""}), "tok")
 			require.NoError(t, err)
 		}(i)
 	}
@@ -402,28 +427,28 @@ func TestFetcher_DoesNotCallGitHubBeforeRateLimitResets(t *testing.T) {
 		return jsonResp(http.StatusOK, contentResp{Encoding: "base64", Content: b64WithNewline("a: b"), SHA: "sha", Path: contentsPath(r)}), nil
 	}
 
-	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}, RateLimitGate: NewRateLimitGate(func() time.Time { return now })})
+	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}, TokenGate: NewTokenGate(func() time.Time { return now })})
 
-	_, _, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
+	_, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
 	_, isLimited := AsRateLimitError(err)
 	require.True(t, isLimited)
 	require.Len(t, stub.requests, 1)
 
 	now = now.Add(20 * time.Second)
-	_, _, _, err = f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
+	_, _, err = f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
 	rle, isLimited := AsRateLimitError(err)
 	require.True(t, isLimited, "still limited: answered from memory")
 	require.Len(t, stub.requests, 1, "no request may be sent before the reset")
 	require.Equal(t, 40*time.Second, rle.RetryAfter, "RetryAfter is the time left")
 
-	_, _, _, err = f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "other-token")
+	_, _, err = f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "other-token")
 	_, isLimited = AsRateLimitError(err)
 	require.True(t, isLimited)
 	require.Len(t, stub.requests, 2, "other tokens have their own limit")
 
 	limited = false
 	now = now.Add(41 * time.Second)
-	_, _, _, err = f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
+	_, _, err = f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
 	require.NoError(t, err)
 	require.Len(t, stub.requests, 3, "requests resume after the reset")
 }
@@ -442,13 +467,13 @@ func TestFetcher_RateLimitMessageIsStableWhileLimited(t *testing.T) {
 		return resp, nil
 	}
 
-	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}, RateLimitGate: NewRateLimitGate(func() time.Time { return now })})
+	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}, TokenGate: NewTokenGate(func() time.Time { return now })})
 
-	_, _, _, first := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
+	_, _, first := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
 	require.Error(t, first)
 
 	now = now.Add(17*time.Second + 123*time.Millisecond)
-	_, _, _, second := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
+	_, _, second := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "tok")
 	require.Error(t, second)
 
 	require.Equal(t, first.Error(), second.Error())
@@ -456,10 +481,10 @@ func TestFetcher_RateLimitMessageIsStableWhileLimited(t *testing.T) {
 }
 
 // 풀린 기록은 새 기록을 넣을 때 정리되어, 다시 쓰이지 않는 토큰의 기록이 쌓이지 않는다.
-func TestRateLimitGate_ExpiredEntriesAreSwept(t *testing.T) {
+func TestTokenGate_ExpiredEntriesAreSwept(t *testing.T) {
 
 	now := time.Unix(1_700_000_000, 0)
-	g := NewRateLimitGate(func() time.Time { return now })
+	g := NewTokenGate(func() time.Time { return now })
 
 	g.remember(fingerprintOf("old-token"), &RateLimitError{RetryAfter: time.Minute})
 	now = now.Add(2 * time.Minute)

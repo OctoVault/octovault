@@ -8,7 +8,9 @@ import (
 	"strings"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
+	"github.com/octovault/octovault/internal/apierr"
 	"github.com/octovault/octovault/internal/extsrc"
+	"github.com/octovault/octovault/internal/extsrc/jsonkey"
 	ncpsm "github.com/octovault/octovault/internal/ncp/secretmanager"
 )
 
@@ -16,25 +18,61 @@ import (
 type itemFailure struct {
 	reason  string
 	message string
+
+	// temporary 외부 소스의 일시적 실패(throttling, 네트워크, 5xx). Ready=Unknown 으로 남긴다(syncFailure.temporary).
+	temporary bool
 }
 
 func invalidData(format string, args ...any) *itemFailure {
-	return &itemFailure{reason: "InvalidData", message: fmt.Sprintf(format, args...)}
+	return &itemFailure{reason: octovaultv1alpha1.ReasonInvalidData, message: fmt.Sprintf(format, args...)}
 }
 
-// ncpOnlyField it 에 NcpSecretManager 전용 필드가 있으면 그 이름. 공백뿐인 값은 쓰지 않은 것으로 본다
-// (ncpsm.NormalizeStage 와 같은 기준).
-func ncpOnlyField(it valuesItem) string {
-	if strings.TrimSpace(it.Stage) != "" {
+// itemField values.yaml 항목의 필드 하나와, 항목에 그 필드가 쓰였는지.
+type itemField struct {
+	name string
+	set  func(it valuesItem) bool
+}
 
-		return "stage"
+// fieldValue, fieldName Text 와 외부 소스가 나눠 갖는 필드.
+const (
+	fieldValue = "value"
+	fieldName  = "name"
+)
+
+// itemFields 종류마다 받는지가 다른 필드. 공백뿐인 문자열은 쓰지 않은 것으로 본다(ncpsm.NormalizeStage 와 같은 기준).
+// value 와 name 은 Text 와 외부 소스 중 한쪽만 받고, 나머지는 외부 소스가 extsrc.Spec.Fields 로 선언한다.
+var itemFields = []itemField{
+	{fieldValue, func(it valuesItem) bool { return it.Value != "" }},
+	{fieldName, func(it valuesItem) bool { return strings.TrimSpace(it.Name) != "" }},
+	{string(extsrc.FieldJSONKey), func(it valuesItem) bool { return strings.TrimSpace(it.JSONKey) != "" }},
+	{string(extsrc.FieldStage), func(it valuesItem) bool { return strings.TrimSpace(it.Stage) != "" }},
+	{string(extsrc.FieldWithDecryption), func(it valuesItem) bool { return it.WithDecryption != nil }},
+}
+
+// unsupportedField it 에 쓰였지만 accepts 가 받지 않는 첫 필드. 없으면 nil.
+//
+// 받지 않는 필드를 조용히 무시하면 작성자가 의도한 동작(예: Text 항목의 jsonKey, Secrets Manager 항목의
+// withDecryption: false)이 일어나지 않은 채 동기화가 성공한다. 그래서 잘못된 입력(InvalidData)으로 알린다.
+func unsupportedField(key string, it valuesItem, accepts func(field string) bool) *itemFailure {
+	for _, f := range itemFields {
+		if f.set(it) && !accepts(f.name) {
+
+			typ := strings.TrimSpace(it.Type)
+			if typ == "" {
+
+				typ = "Text"
+			}
+
+			return invalidData("data item %q: %s is not supported for data.type %s", key, f.name, typ)
+		}
 	}
 
-	return ""
+	return nil
 }
 
-func ncpFieldNotSupported(key, field string) *itemFailure {
-	return invalidData("data item %q: %s is only supported for NcpSecretManager", key, field)
+// textField Text 항목이 받는 필드.
+func textField(field string) bool {
+	return field == fieldValue
 }
 
 // isTextType type 을 비우거나 Text 면 values.yaml 의 value 를 그대로 쓴다.
@@ -50,12 +88,12 @@ func isTextType(typ string) bool {
 func resolveConfigMapItem(key string, it valuesItem) (string, *itemFailure) {
 	if !isTextType(it.Type) {
 
-		return "", &itemFailure{reason: "UnsupportedDataType",
+		return "", &itemFailure{reason: octovaultv1alpha1.ReasonUnsupportedDataType,
 			message: fmt.Sprintf("data.type %q for key %q is only supported when metadata.type is Secret", it.Type, key)}
 	}
-	if f := ncpOnlyField(it); f != "" {
+	if f := unsupportedField(key, it, textField); f != nil {
 
-		return "", ncpFieldNotSupported(key, f)
+		return "", f
 	}
 
 	return it.Value, nil
@@ -66,9 +104,9 @@ func resolveConfigMapItem(key string, it valuesItem) (string, *itemFailure) {
 func (r *OctoVaultReconciler) resolveSecretItem(ctx context.Context, key string, it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *itemFailure) {
 
 	if isTextType(it.Type) {
-		if f := ncpOnlyField(it); f != "" {
+		if f := unsupportedField(key, it, textField); f != nil {
 
-			return nil, nil, ncpFieldNotSupported(key, f)
+			return nil, nil, f
 		}
 
 		return []byte(it.Value), nil, nil
@@ -84,7 +122,7 @@ func (r *OctoVaultReconciler) resolveExternalItem(ctx context.Context, key strin
 }
 
 // resolveExternal 모든 외부 소스가 같은 순서로 거치는 파이프라인:
-// 타입 찾기 → 전용 필드 확인 → 설정 확인 → name 확인 → stage 검사/정규화 → (middleware) 조회 → jsonKey 추출
+// 타입 찾기 → 받지 않는 필드 확인 → 설정 확인 → name 확인 → stage 검사/정규화 → (middleware) 조회 → jsonKey 추출
 // → status.externalRefs 항목. 입력 검사는 모두 middleware 와 조회보다 먼저 한다. 그래서 정책은 정규화한 값을
 // 보고, 잘못된 입력은 정책 거부나 조회 실패가 아니라 InvalidData 로 알린다.
 // provider 마다 다른 것(reason, 메시지, stage/jsonKey 규칙, 조회)은 extsrc.Spec 과 extsrc.Source 에만 있다.
@@ -93,11 +131,12 @@ func resolveExternal(ctx context.Context, sources *extsrc.Registry, key string, 
 	spec, src, ok := sources.Lookup(it.Type)
 	if !ok {
 
-		return nil, nil, &itemFailure{reason: "UnsupportedDataType", message: fmt.Sprintf("unsupported data.type %q for key %q", it.Type, key)}
+		return nil, nil, &itemFailure{reason: octovaultv1alpha1.ReasonUnsupportedDataType, message: fmt.Sprintf("unsupported data.type %q for key %q", it.Type, key)}
 	}
-	if f := ncpOnlyField(it); f != "" && !spec.StageSupported {
+	accepts := func(field string) bool { return field == fieldName || spec.Accepts(extsrc.Field(field)) }
+	if f := unsupportedField(key, it, accepts); f != nil {
 
-		return nil, nil, ncpFieldNotSupported(key, f)
+		return nil, nil, f
 	}
 	if src == nil {
 
@@ -111,7 +150,7 @@ func resolveExternal(ctx context.Context, sources *extsrc.Registry, key string, 
 	}
 
 	var stage string
-	if spec.StageSupported {
+	if spec.Accepts(extsrc.FieldStage) {
 
 		var err error
 		if stage, err = spec.NormalizeStage(it.Stage); err != nil {
@@ -135,13 +174,14 @@ func resolveExternal(ctx context.Context, sources *extsrc.Registry, key string, 
 	}
 	if err != nil {
 
-		return nil, nil, &itemFailure{reason: spec.Reasons.FetchFailed, message: fmt.Sprintf("failed to fetch from %s %q: %v", spec.FetchSubject, name, err)}
+		return nil, nil, &itemFailure{reason: spec.Reasons.FetchFailed, message: fmt.Sprintf("failed to fetch from %s %q: %v", spec.FetchSubject, name, err),
+			temporary: apierr.IsTemporary(err)}
 	}
 
 	val := v.Data
 	if jk := strings.TrimSpace(it.JSONKey); jk != "" {
 
-		if val, err = spec.ExtractJSONKey(val, jk); err != nil {
+		if val, err = jsonkey.Extract(val, jk); err != nil {
 
 			return nil, nil, &itemFailure{reason: spec.Reasons.JSONKeyFailed, message: fmt.Sprintf("%s %q jsonKey=%q: %v", spec.JSONKeySubject, name, jk, err)}
 		}
@@ -174,13 +214,14 @@ var (
 	awsSecretsManagerSpec = extsrc.Spec{
 		Provider: extsrc.ProviderAwsSecretsManager,
 		Types:    []string{"AwsSecretManager"},
-		Reasons:  extsrc.Reasons{NotConfigured: "AwsNotConfigured", FetchFailed: "AwsSecretFetchFailed", JSONKeyFailed: "AWSSecretJSONKeyError"},
+		Reasons:  extsrc.Reasons{NotConfigured: octovaultv1alpha1.ReasonAwsNotConfigured, FetchFailed: octovaultv1alpha1.ReasonAwsSecretFetchFailed, JSONKeyFailed: octovaultv1alpha1.ReasonAWSSecretJSONKeyError},
 		NotConfiguredMessage: func(string) string {
 			return "AwsSecretManager type requires controller to be configured with AWS provider"
 		},
 		MissingNameMessage: func(key string) string {
 			return fmt.Sprintf("Secret data item %q missing 'name' for AwsSecretManager", key)
 		},
+		Fields:         []extsrc.Field{extsrc.FieldJSONKey},
 		FetchSubject:   "AWS secret manager",
 		JSONKeySubject: "aws secret",
 	}
@@ -188,25 +229,24 @@ var (
 	awsParameterStoreSpec = extsrc.Spec{
 		Provider: extsrc.ProviderAwsParameterStore,
 		Types:    []string{"AwsParameterStore", "ParameterStore", "SSM"},
-		Reasons:  extsrc.Reasons{NotConfigured: "ExternalSourceUnavailable", FetchFailed: "ExternalSourceFetchFailed", JSONKeyFailed: "ExternalJSONExtractFailed"},
+		Reasons:  extsrc.Reasons{NotConfigured: octovaultv1alpha1.ReasonExternalSourceUnavailable, FetchFailed: octovaultv1alpha1.ReasonExternalSourceFetchFailed, JSONKeyFailed: octovaultv1alpha1.ReasonExternalJSONExtractFailed},
 		NotConfiguredMessage: func(key string) string {
 			return fmt.Sprintf("AwsParameterStore provider unavailable for %q", key)
 		},
 		MissingNameMessage: func(key string) string {
 			return fmt.Sprintf("Secret data item %q requires .name for AwsParameterStore", key)
 		},
+		Fields:         []extsrc.Field{extsrc.FieldJSONKey, extsrc.FieldWithDecryption},
 		FetchSubject:   "AWS parameter store",
 		JSONKeySubject: "aws parameter",
 	}
 
-	// NCP 시크릿 값은 평평한 key-value 라 "db.password" 같은 최상위 키를 먼저 찾는다(ncpsm.ExtractJSONKey).
 	ncpSecretManagerSpec = extsrc.Spec{
 		Provider:       extsrc.ProviderNcpSecretManager,
 		Types:          []string{"NcpSecretManager"},
-		StageSupported: true,
+		Fields:         []extsrc.Field{extsrc.FieldJSONKey, extsrc.FieldStage},
 		NormalizeStage: ncpsm.NormalizeStage,
-		Extract:        ncpsm.ExtractJSONKey,
-		Reasons:        extsrc.Reasons{NotConfigured: "NcpNotConfigured", FetchFailed: "NcpSecretFetchFailed", JSONKeyFailed: "NcpSecretJSONKeyError"},
+		Reasons:        extsrc.Reasons{NotConfigured: octovaultv1alpha1.ReasonNcpNotConfigured, FetchFailed: octovaultv1alpha1.ReasonNcpSecretFetchFailed, JSONKeyFailed: octovaultv1alpha1.ReasonNcpSecretJSONKeyError},
 		NotConfiguredMessage: func(string) string {
 			return "NcpSecretManager type requires the controller to be configured with NCP Secret Manager (NCP_SM_ENABLED=true and credentials)"
 		},

@@ -3,13 +3,15 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -91,7 +93,7 @@ func TestSettle_LogsTerminalFailuresOnly(t *testing.T) {
 	ctx := logf.IntoContext(context.Background(), funcr.New(func(prefix, args string) {
 		lines = append(lines, args)
 	}, funcr.Options{}))
-	noop := func(string, string) {}
+	noop := func(*syncFailure) {}
 
 	_, err := settle(ctx, ctrl.Result{}, permanentFailure("ApplyFailed", "invalid configmap"), time.Minute, noop)
 	require.NoError(t, err)
@@ -122,20 +124,20 @@ func TestControllerOptions_UseTheRateLimiter(t *testing.T) {
 	for range 20 {
 		last = repoOpts.RateLimiter.When(req)
 	}
-	assert.Equal(t, pollInterval, last, "OctoRepository retries never wait longer than its recheck interval")
+	assert.Equal(t, DefaultCredentialRecheckInterval, last, "OctoRepository retries never wait longer than its recheck interval")
 }
 
 func TestSettle(t *testing.T) {
 
 	poll := 5 * time.Minute
 	var recorded []string
-	recordFailure := func(reason, msg string) { recorded = append(recorded, reason+": "+msg) }
+	recordFailure := func(f *syncFailure) { recorded = append(recorded, f.reason+": "+f.msg) }
 
 	t.Run("permanent failures are recorded and polled, not retried", func(t *testing.T) {
 		recorded = nil
 		res, err := settle(context.Background(), ctrl.Result{}, permanentFailure("FetchFailed", "boom"), poll, recordFailure)
 		require.NoError(t, err, "returning the error would make controller-runtime drop the poll requeue")
-		assert.Equal(t, poll, res.RequeueAfter)
+		assertRequeueAfter(t, poll, res.RequeueAfter)
 		assert.Equal(t, []string{"FetchFailed: boom"}, recorded)
 	})
 
@@ -144,7 +146,7 @@ func TestSettle(t *testing.T) {
 		f := &syncFailure{reason: "RateLimited", msg: "wait", retryAfter: time.Minute}
 		res, err := settle(context.Background(), ctrl.Result{}, reconcile.TerminalError(f), poll, recordFailure)
 		require.NoError(t, err)
-		assert.Equal(t, time.Minute, res.RequeueAfter)
+		assertRequeueAfter(t, time.Minute, res.RequeueAfter)
 		assert.Equal(t, []string{"RateLimited: wait"}, recorded)
 	})
 
@@ -156,10 +158,32 @@ func TestSettle(t *testing.T) {
 		assert.Equal(t, []string{"ApplyFailed: x"}, recorded)
 	})
 
-	t.Run("plain errors are returned without touching the status", func(t *testing.T) {
+	t.Run("unclassified errors are returned and recorded as temporary", func(t *testing.T) {
 		recorded = nil
-		_, err := settle(context.Background(), ctrl.Result{}, errConflict, poll, recordFailure)
+		var got *syncFailure
+		_, err := settle(context.Background(), ctrl.Result{}, errConflict, poll, func(f *syncFailure) { got = f })
 		require.ErrorIs(t, err, errConflict)
+		require.NotNil(t, got, "a failure only in the logs leaves the previous Ready=True in place")
+		assert.Equal(t, octovaultv1alpha1.ReasonReconcileError, got.reason)
+		assert.True(t, got.temporary)
+		assert.Equal(t, errConflict.Error(), got.msg)
+	})
+
+	t.Run("network errors are summarized so the message stays the same between attempts", func(t *testing.T) {
+		var got *syncFailure
+		dialErr := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connect: connection refused")}
+		_, err := settle(context.Background(), ctrl.Result{}, fmt.Errorf("get configmap: %w", dialErr), poll, func(f *syncFailure) { got = f })
+		require.Error(t, err)
+		require.NotNil(t, got)
+		assert.Equal(t, "kubernetes API request failed: network error", got.msg)
+	})
+
+	t.Run("silent retries and cancellation are not recorded", func(t *testing.T) {
+		recorded = nil
+		_, err := settle(context.Background(), ctrl.Result{}, silentRetry{err: errConflict}, poll, recordFailure)
+		require.ErrorIs(t, err, errConflict)
+		_, err = settle(context.Background(), ctrl.Result{}, context.Canceled, poll, recordFailure)
+		require.ErrorIs(t, err, context.Canceled)
 		assert.Empty(t, recorded)
 	})
 
@@ -167,7 +191,7 @@ func TestSettle(t *testing.T) {
 		recorded = nil
 		res, err := settle(context.Background(), ctrl.Result{RequeueAfter: poll}, nil, poll, recordFailure)
 		require.NoError(t, err)
-		assert.Equal(t, poll, res.RequeueAfter)
+		assertRequeueAfter(t, poll, res.RequeueAfter)
 		assert.Empty(t, recorded)
 	})
 }
@@ -188,7 +212,7 @@ func TestOctoVault_StatusWriteFailure_IsReturned(t *testing.T) {
 			const path = "values/status.yaml"
 
 			rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"})
-			recorder := record.NewFakeRecorder(64)
+			recorder := events.NewFakeRecorder(64)
 			rec.Recorder = recorder
 			rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
 				SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
@@ -210,7 +234,7 @@ func TestOctoRepository_NonConflictStatusWriteFailure_IsReturned(t *testing.T) {
 	ctx := context.Background()
 	scheme := schemeForRepoTests(t)
 	sec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "creds", Namespace: "devops"},
+		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: "creds", Namespace: "devops"},
 		Data:       map[string][]byte{"password": []byte("dummy")},
 	}
 	orepo := &octovaultv1alpha1.OctoRepository{
@@ -232,7 +256,7 @@ func TestOctoRepository_NonConflictStatusWriteFailure_IsReturned(t *testing.T) {
 		}).
 		Build()
 
-	r := &OctoRepositoryReconciler{Client: cl, Scheme: scheme, Recorder: record.NewFakeRecorder(64), Checker: deniedChecker{}}
+	r := &OctoRepositoryReconciler{Client: cl, Recorder: events.NewFakeRecorder(64), Checker: deniedChecker{}}
 
 	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}})
 	require.ErrorIs(t, err, errForbidden)
@@ -257,4 +281,28 @@ func TestPatchStatus_UsesOptimisticLock(t *testing.T) {
 	stale.Status.Phase = "Failed"
 	err := patchStatus(ctx, cl, before, &stale)
 	require.True(t, apierrors.IsConflict(err), "got %v", err)
+}
+
+// 다음 reconcile 까지의 시간은 객체마다 조금씩 어긋나야 한다. 모두 같은 주기로 돌면 같은 PAT 를 쓰는 OctoVault 들이
+// 매 주기 같은 순간에 GitHub 를 부른다. 리셋 시각보다 일찍 부르지 않도록 jitter 는 더하기만 한다.
+func TestSettle_JittersRequeue(t *testing.T) {
+
+	seen := map[time.Duration]bool{}
+	for range 50 {
+
+		res, err := settle(context.Background(), ctrl.Result{RequeueAfter: DefaultPollInterval}, nil, DefaultPollInterval, func(*syncFailure) {})
+		require.NoError(t, err)
+		assertRequeueAfter(t, DefaultPollInterval, res.RequeueAfter)
+		seen[res.RequeueAfter] = true
+
+		limited := reconcile.TerminalError(&syncFailure{reason: "RateLimited", msg: "m", retryAfter: time.Minute})
+		res, err = settle(context.Background(), ctrl.Result{}, limited, DefaultPollInterval, func(*syncFailure) {})
+		require.NoError(t, err)
+		assertRequeueAfter(t, time.Minute, res.RequeueAfter, "never earlier than the rate limit reset")
+	}
+
+	assert.Greater(t, len(seen), 1, "requeues must not all land on the same instant")
+
+	res, _ := settle(context.Background(), ctrl.Result{}, nil, DefaultPollInterval, func(*syncFailure) {})
+	assert.Zero(t, res.RequeueAfter, "no requeue stays no requeue")
 }

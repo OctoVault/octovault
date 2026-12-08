@@ -10,8 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes/scheme"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -32,7 +31,7 @@ var _ = Describe("OctoRepository allowedNamespaces", func() {
 		ns := fmt.Sprintf("allowed-ns-%d", seq.Add(1))
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		Expect(k8sClient.Create(ctx, &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: "cred", Namespace: ns},
+			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: "cred", Namespace: ns},
 			Data:       map[string][]byte{"password": []byte("dummy")},
 		})).To(Succeed())
 		if allowOwnNamespace {
@@ -60,8 +59,7 @@ var _ = Describe("OctoRepository allowedNamespaces", func() {
 
 		rec := &OctoVaultReconciler{
 			Client:   k8sClient,
-			Scheme:   scheme.Scheme,
-			Recorder: record.NewFakeRecorder(100),
+			Recorder: events.NewFakeRecorder(100),
 			Git:      &staticFetcher{files: map[string][]byte{valuesPath: sampleConfigMapYAML}, rev: "rev1"},
 
 			RequireAllowedNamespaces: requireList,
@@ -84,7 +82,7 @@ var _ = Describe("OctoRepository allowedNamespaces", func() {
 		GinkgoHelper()
 		Expect(ov.Status.Phase).To(Equal(octovaultv1alpha1.OVPhaseFailed))
 		Expect(ov.Status.Conditions).NotTo(BeEmpty())
-		Expect(ov.Status.Conditions[0].Reason).To(Equal(ReasonNamespaceNotAllowed))
+		Expect(ov.Status.Conditions[0].Reason).To(Equal(octovaultv1alpha1.ReasonNamespaceNotAllowed))
 
 		var cm corev1.ConfigMap
 		err := k8sClient.Get(ctx, client.ObjectKey{Namespace: ov.Namespace, Name: "target"}, &cm)

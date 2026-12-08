@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -34,7 +34,7 @@ func newCrossNSReconciler(t *testing.T, ovNS, targetNS string, fetcher *staticFe
 	scheme := newScheme(t)
 
 	cred := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: credName, Namespace: ovNS},
+		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: credName, Namespace: ovNS},
 		Data:       map[string][]byte{"password": []byte("dummy")},
 	}
 	orepo := &octovaultv1alpha1.OctoRepository{
@@ -60,8 +60,7 @@ func newCrossNSReconciler(t *testing.T, ovNS, targetNS string, fetcher *staticFe
 	cl := newFakeClient(t, scheme, cred, orepo, ov)
 	rec := &OctoVaultReconciler{
 		Client:   cl,
-		Scheme:   scheme,
-		Recorder: record.NewFakeRecorder(64),
+		Recorder: events.NewFakeRecorder(64),
 		Git:      fetcher,
 	}
 
@@ -79,6 +78,8 @@ func TestOctoVault_CrossNamespace_IsRejected(t *testing.T) {
 		rev:   "rev1",
 	}
 	rec, cl, ov := newCrossNSReconciler(t, "app-ns", "other-ns", fetcher)
+	counting := &countingFetcher{GitFetcher: fetcher}
+	rec.Git = counting
 
 	_, err := rec.Reconcile(ctx, reconcile.Request{
 		NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace},
@@ -90,6 +91,7 @@ func TestOctoVault_CrossNamespace_IsRejected(t *testing.T) {
 
 	assert.Equal(t, octovaultv1alpha1.OVPhaseFailed, updated.Status.Phase)
 	assert.Equal(t, "InvalidTargetNamespace", updated.Status.Conditions[0].Reason)
+	assert.Zero(t, counting.calls, "a spec that cannot be applied is rejected before fetching from GitHub")
 
 	// ConfigMap이 생성되지 않았음을 확인
 	var cm corev1.ConfigMap

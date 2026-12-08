@@ -64,3 +64,57 @@ func TestExtract_KeepsNumberPrecision(t *testing.T) {
 		require.ErrorContains(t, err, "parse json", trailing)
 	}
 }
+
+// 비밀값은 JSON 이 아닐 수 있다. 해석 에러는 status 와 이벤트로 가므로 값의 어떤 글자도 담지 않아야 한다.
+func TestExtract_ErrorsDoNotQuoteTheValue(t *testing.T) {
+
+	for _, secret := range []string{"hunter2", "nXpassword", "tXue", "{\"a\":Zz}", "\"unterminated"} {
+
+		_, err := Extract([]byte(secret), "a")
+		require.Error(t, err, secret)
+		for _, r := range secret {
+			if r != '"' && r != '{' && r != ':' {
+
+				require.NotContains(t, err.Error(), "'"+string(r)+"'", "%q leaked into %q", secret, err)
+			}
+		}
+		require.NotContains(t, err.Error(), secret)
+	}
+}
+
+// 최상위의 같은 이름 키가 점 경로보다 먼저다. 모든 provider 가 같은 규칙을 쓴다.
+func TestExtract_TopLevelKeyFirst(t *testing.T) {
+
+	cases := []struct {
+		name, value, key, want string
+	}{
+		{"flat key containing a dot wins over the path", `{"db.password":"flat","db":{"password":"nested"}}`, "db.password", "flat"},
+		{"dot path fallback", `{"db":{"password":"nested"}}`, "db.password", "nested"},
+		{"flat key with dash", `{"test-key":"test-value"}`, "test-key", "test-value"},
+		{"non-string value is JSON", `{"n.x":{"a":1}}`, "n.x", `{"a":1}`},
+	}
+	for _, tc := range cases {
+
+		got, err := Extract([]byte(tc.value), tc.key)
+		require.NoError(t, err, tc.name)
+		require.Equal(t, tc.want, string(got), tc.name)
+	}
+
+	// 빈 jsonKey 는 최상위 "" 키와 맞추지 않는다.
+	_, err := Extract([]byte(`{"":"x"}`), " ")
+	require.ErrorContains(t, err, "jsonKey required")
+}
+
+// null 은 문자열 "null" 이 아니라 없는 값이다.
+func TestExtract_NullIsAnError(t *testing.T) {
+
+	for _, key := range []string{"a", "b.c"} {
+
+		_, err := Extract([]byte(`{"a":null,"b":{"c":null}}`), key)
+		require.ErrorContains(t, err, "is null", key)
+	}
+
+	got, err := Extract([]byte(`{"a":{"b":null}}`), "a")
+	require.NoError(t, err)
+	require.JSONEq(t, `{"b":null}`, string(got), "null inside a returned object is part of that object")
+}

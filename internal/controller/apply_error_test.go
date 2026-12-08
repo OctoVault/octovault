@@ -59,7 +59,7 @@ func TestOctoVault_InvalidKey_BacksOffWithoutApply(t *testing.T) {
 
 			res, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			require.NoError(t, err)
-			assert.Equal(t, DefaultPollInterval, res.RequeueAfter)
+			assertRequeueAfter(t, DefaultPollInterval, res.RequeueAfter)
 			assert.Zero(t, writes, "an invalid key must not reach the API server")
 
 			var updated octovaultv1alpha1.OctoVault
@@ -113,7 +113,7 @@ func TestOctoVault_ApplyError_PermanentBacksOff_TransientRetries(t *testing.T) {
 			if tc.permanent {
 
 				require.NoError(t, err)
-				assert.Equal(t, DefaultPollInterval, res.RequeueAfter)
+				assertRequeueAfter(t, DefaultPollInterval, res.RequeueAfter)
 			} else {
 
 				require.Error(t, err, "transient errors keep the controller-runtime backoff")

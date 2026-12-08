@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -31,7 +31,7 @@ func TestOctoRepository_FirstSync_WritesStatusOnce(t *testing.T) {
 	scheme := schemeForRepoTests(t)
 
 	sec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "creds", Namespace: "devops"},
+		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: "creds", Namespace: "devops"},
 		Data:       map[string][]byte{"password": []byte("dummy")},
 	}
 	orepo := &octovaultv1alpha1.OctoRepository{
@@ -59,8 +59,7 @@ func TestOctoRepository_FirstSync_WritesStatusOnce(t *testing.T) {
 
 	r := &OctoRepositoryReconciler{
 		Client:   cl,
-		Scheme:   scheme,
-		Recorder: record.NewFakeRecorder(64),
+		Recorder: events.NewFakeRecorder(64),
 		Checker:  fixedChecker{result: ghclient.AccessResult{}},
 	}
 
@@ -103,7 +102,7 @@ func TestOctoRepository_StatusWriteFailure_EmitsNoEventAndRetriesSoon(t *testing
 	ctx := context.Background()
 	sec := func() *corev1.Secret {
 		return &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: "creds", Namespace: "devops"},
+			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: "creds", Namespace: "devops"},
 			Data:       map[string][]byte{"password": []byte("dummy")},
 		}
 	}
@@ -127,10 +126,9 @@ func TestOctoRepository_StatusWriteFailure_EmitsNoEventAndRetriesSoon(t *testing
 		{name: "invalid organization", org: "not-a-github-org", checker: fixedChecker{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			recorder := record.NewFakeRecorder(64)
+			recorder := events.NewFakeRecorder(64)
 			r := &OctoRepositoryReconciler{
 				Client:   conflictingRepoClient(t, sec(), orepo(tc.org)),
-				Scheme:   schemeForRepoTests(t),
 				Recorder: recorder,
 				Checker:  tc.checker,
 			}

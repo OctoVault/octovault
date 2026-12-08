@@ -25,10 +25,11 @@ import (
 	"time"
 
 	"github.com/octovault/octovault/internal/extsrc"
-	"github.com/octovault/octovault/internal/extsrc/jsonkey"
 	"github.com/octovault/octovault/internal/extsrc/ttlcache"
 	ovmetrics "github.com/octovault/octovault/internal/metrics"
 	"github.com/octovault/octovault/internal/ncp/signer"
+
+	"github.com/octovault/octovault/internal/apierr"
 )
 
 const (
@@ -79,6 +80,10 @@ const (
 	// 돌려준다. 실패는 캐시에 남지 않으므로, 막지 않으면 이름을 쓰는 OctoVault 마다 reconcile 할 때마다
 	// 목록 전체를 다시 읽는다(권한이 없을 때도 마찬가지다).
 	listRetryAfter = 30 * time.Second
+
+	// relistInterval 낡은 이름 맵을 버리고 목록을 다시 읽는 최소 간격(과 TTL 중 짧은 쪽). 목록은 최대
+	// MaxListPages 번의 요청이다.
+	relistInterval = time.Minute
 )
 
 // Meta 조회한 값의 메타데이터.
@@ -153,6 +158,11 @@ type Provider struct {
 	listFailErr   error
 	listFailUntil time.Time
 	listRetry     time.Duration
+
+	// relist 이름 맵을 버리고 다시 읽을 수 있는 가장 이른 시각(relistAllowed).
+	relistMu    sync.Mutex
+	relistAfter time.Time
+	relistEvery time.Duration
 }
 
 const namesKey = "names"
@@ -211,6 +221,7 @@ func New(endpoint string, keys KeySource, opts ...Option) (*Provider, error) {
 		ttlcache.WithEvictHook[secretEntry](ovmetrics.CacheEvictHook(extsrc.ProviderNcpSecretManager)))
 	p.names = ttlcache.New(ttl, ttlcache.WithLoadTimeout[map[string]listedSecret](namesLoadTimeout))
 	p.listRetry = min(listRetryAfter, ttl)
+	p.relistEvery = min(relistInterval, ttl)
 
 	return p, nil
 }
@@ -272,7 +283,7 @@ func (p *Provider) GetSecret(ctx context.Context, secret, stage string) ([]byte,
 	// 이름 맵은 읽을 수 있다(ENABLE)고 했는데 NCP 가 없다(501001)거나 지금 상태로는 못 읽는다(501007)고
 	// 하면 맵이 낡은 것이다. 같은 이름으로 지우고 다시 만들어 ID 가 바뀌었을 수 있다. 맵을 버리고 한 번만
 	// 다시 찾는다. 새 맵이 그 상태를 반영하면(없음, DISABLE 등) 다음 조회부터는 다시 읽지 않는다.
-	if isName(ref) && listed.status == statusEnabled && isStaleTarget(err) {
+	if isName(ref) && listed.status == statusEnabled && isStaleTarget(err) && p.relistAllowed() {
 
 		p.names.Delete(namesKey)
 		entry, _, err = p.load(ctx, ref)
@@ -291,6 +302,27 @@ func (p *Provider) GetSecret(ctx context.Context, secret, stage string) ([]byte,
 	}
 
 	return []byte(v), Meta{Stage: strings.ToUpper(st), VersionID: entry.version}, nil
+}
+
+// relistAllowed 낡은 이름 맵을 버리고 다시 읽어도 되는지. 되면 다음 기회를 relistEvery 뒤로 미룬다.
+//
+// 목록은 ENABLE 이라는데 값 조회는 계속 501001/501007 인 시크릿(목록 반영 지연, 권한 차이)이 있으면, 막지 않을 때
+// 그 이름을 쓰는 항목이 조회할 때마다 목록 전체(최대 MaxListPages 번의 요청)를 다시 읽는다. 다시 읽어도 같은
+// 맵이 나오는 동안에는 간격을 두고, 그사이에는 조회 에러를 그대로 돌려준다.
+func (p *Provider) relistAllowed() bool {
+
+	p.relistMu.Lock()
+	defer p.relistMu.Unlock()
+
+	now := p.now()
+	if now.Before(p.relistAfter) {
+
+		return false
+	}
+
+	p.relistAfter = now.Add(p.relistEvery)
+
+	return true
 }
 
 // load ref(이름 또는 ID)의 체인과 버전. ref 가 이름이면 목록에서 본 항목도 돌려준다.
@@ -381,7 +413,8 @@ func (p *Provider) lookupNames(ctx context.Context) (map[string]listedSecret, er
 	if err != nil && ctx.Err() == nil {
 
 		p.listFailMu.Lock()
-		p.listFailErr = fmt.Errorf("%w (not retried until %s)", err, p.now().Add(p.listRetry).UTC().Format(time.RFC3339))
+		// 다시 시도할 시각을 문구에 넣지 않는다. 그 시각은 실패할 때마다 달라져, 같은 실패인데도 status 를 매번 다시 쓴다.
+		p.listFailErr = fmt.Errorf("%w (not retried for %s)", err, p.listRetry)
 		p.listFailUntil = p.now().Add(p.listRetry)
 		p.listFailMu.Unlock()
 	}
@@ -600,7 +633,8 @@ func (p *Provider) getJSON(ctx context.Context, key signer.Key, id, path string,
 	resp, err := p.http.Do(req)
 	if err != nil {
 
-		return fmt.Errorf("ncp sm: GET %s: %w", path, err)
+		// *url.Error 는 URL 과 접속한 주소를 담아 시도마다 문구가 다르다. 요약만 status 로 가게 한다.
+		return fmt.Errorf("ncp sm: GET %s: %w", path, apierr.Transport(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -614,13 +648,18 @@ func (p *Provider) getJSON(ctx context.Context, key signer.Key, id, path string,
 			p.keys.Invalidate(key)
 		}
 
+		if apierr.TemporaryStatus(resp.StatusCode) {
+
+			return apierr.Temporary(apiErr.Error(), apiErr)
+		}
+
 		return apiErr
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes+1))
 	if err != nil {
 
-		return fmt.Errorf("ncp sm: read response for GET %s: %w", path, err)
+		return fmt.Errorf("ncp sm: read response for GET %s: %w", path, apierr.Transport(err))
 	}
 	if len(body) > MaxResponseBytes {
 
@@ -632,35 +671,4 @@ func (p *Provider) getJSON(ctx context.Context, key signer.Key, id, path string,
 	}
 
 	return nil
-}
-
-// ExtractJSONKey NCP 시크릿 값은 평평한 JSON key-value 다(키와 값 모두 문자열). 그래서 jsonKey 를 먼저
-// 최상위 키 이름 그대로 찾는다. "db.password" 같은 키도 꺼낼 수 있어야 하기 때문이다. 없으면 다른 provider
-// 와 같은 점(.) 경로 규칙으로 찾는다.
-func ExtractJSONKey(value []byte, jsonKey string) ([]byte, error) {
-	if strings.TrimSpace(jsonKey) == "" {
-
-		return nil, errors.New("jsonKey required")
-	}
-
-	var flat map[string]json.RawMessage
-	if err := json.Unmarshal(value, &flat); err == nil {
-		if raw, ok := flat[jsonKey]; ok {
-
-			return jsonkey.Extract(wrapValue(raw), "v")
-		}
-	}
-
-	return jsonkey.Extract(value, jsonKey)
-}
-
-// wrapValue raw 를 {"v": raw} 로 감싼다. 값 타입별 변환(문자열은 그대로, 그 외는 JSON)을 jsonkey 와
-// 똑같이 하기 위해서다.
-func wrapValue(raw json.RawMessage) []byte {
-
-	b := make([]byte, 0, len(raw)+6)
-	b = append(b, `{"v":`...)
-	b = append(b, raw...)
-
-	return append(b, '}')
 }

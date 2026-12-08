@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -105,7 +105,7 @@ func newUpdateMetaReconciler(t *testing.T, path string, fetcher *staticFetcher) 
 	scheme := newScheme(t)
 
 	cred := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: credName, Namespace: ns},
+		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: credName, Namespace: ns},
 		Data:       map[string][]byte{"password": []byte("dummy")},
 	}
 	orepo := &octovaultv1alpha1.OctoRepository{
@@ -130,8 +130,7 @@ func newUpdateMetaReconciler(t *testing.T, path string, fetcher *staticFetcher) 
 	cl := newFakeClient(t, scheme, cred, orepo, ov)
 	rec := &OctoVaultReconciler{
 		Client:   cl,
-		Scheme:   scheme,
-		Recorder: record.NewFakeRecorder(64),
+		Recorder: events.NewFakeRecorder(64),
 		Git:      fetcher,
 	}
 

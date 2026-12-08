@@ -43,7 +43,7 @@ func TestFetcher_RejectsZeroContentRef(t *testing.T) {
 	}}
 	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}})
 
-	_, _, _, err := f.Fetch(context.Background(), ContentRef{}, "tok")
+	_, _, err := f.Fetch(context.Background(), ContentRef{}, "tok")
 	require.ErrorIs(t, err, ErrInvalidReference)
 	assert.Empty(t, stub.requests)
 }
@@ -59,21 +59,6 @@ func TestFetcher_RejectsResponseForAnotherPath(t *testing.T) {
 	f := NewFetcher(Options{HTTPClient: &http.Client{Timeout: 5 * time.Second, Transport: stub}})
 
 	src := mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml"})
-	_, _, _, err := f.Fetch(context.Background(), src, "tok")
+	_, _, err := f.Fetch(context.Background(), src, "tok")
 	require.ErrorContains(t, err, `GitHub returned path "README" for requested path "values.yaml"`)
-}
-
-// 스키마 파일 이름도 같은 경로 규칙을 따른다. path.Join 처럼 ".." 를 풀어 다른 디렉터리를 읽지 않는다.
-func TestFetcher_RejectsSchemaFileNameTraversal(t *testing.T) {
-
-	stub := &stubRT{t: t, handler: func(r *http.Request) (*http.Response, error) {
-
-		return jsonResp(http.StatusOK, contentResp{Type: "file", Encoding: "base64", Content: b64WithNewline("a: 1"), SHA: "x", Path: contentsPath(r)}), nil
-	}}
-	f := NewFetcher(Options{HTTPClient: &http.Client{Timeout: 5 * time.Second, Transport: stub}, SchemaFileName: "../schema.json"})
-
-	src := mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "app/values.yaml"})
-	_, _, _, err := f.Fetch(context.Background(), src, "tok")
-	require.ErrorIs(t, err, ErrInvalidReference)
-	require.Len(t, stub.requests, 1, "values.yaml 요청만 나가고 스키마 요청은 나가지 않아야 한다")
 }

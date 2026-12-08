@@ -39,6 +39,7 @@ type targetKind interface {
 	dropUndeclared(obj client.Object, data map[string][]byte) bool
 
 	// metadataCache 대상의 메타데이터만 담는 캐시. 없으면 nil(전체 객체를 r.Client 로 읽는다).
+	// 대상의 전체 객체는 캐시하지 않으므로(r.Client 가 API 서버에서 읽는다), 매 reconcile 마다 하는 찾기는 이것을 쓴다.
 	metadataCache(r *OctoVaultReconciler) client.Reader
 }
 
@@ -125,8 +126,7 @@ func (configMapKind) dropUndeclared(obj client.Object, data map[string][]byte) b
 	return changed
 }
 
-// metadataCache ConfigMap 은 기본 캐시에 있으므로 따로 두지 않는다.
-func (configMapKind) metadataCache(*OctoVaultReconciler) client.Reader { return nil }
+func (configMapKind) metadataCache(r *OctoVaultReconciler) client.Reader { return r.targetMetadata() }
 
 type secretKind struct{}
 
@@ -169,15 +169,7 @@ func (secretKind) dropUndeclared(obj client.Object, data map[string][]byte) bool
 	return dropUndeclaredKeys(obj.(*corev1.Secret).Data, data)
 }
 
-// metadataCache Secret 조회는 캐시를 거치지 않으므로(API 서버), OctoVault 가 만든 Secret 의 메타데이터 캐시를 쓴다.
-func (secretKind) metadataCache(r *OctoVaultReconciler) client.Reader {
-	if r.TargetSecrets == nil {
-
-		return nil
-	}
-
-	return r.TargetSecrets
-}
+func (secretKind) metadataCache(r *OctoVaultReconciler) client.Reader { return r.targetMetadata() }
 
 // stringData ConfigMap 의 data.
 func stringData(data map[string][]byte) map[string]string {
@@ -213,4 +205,14 @@ func newMetadata(kind targetKind) *metav1.PartialObjectMetadata {
 	m.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind(kind.name()))
 
 	return m
+}
+
+// targetMetadata 대상 메타데이터 캐시. 없으면 nil 인터페이스(nil cache.Cache 를 감싸지 않는다).
+func (r *OctoVaultReconciler) targetMetadata() client.Reader {
+	if r.TargetMetadata == nil {
+
+		return nil
+	}
+
+	return r.TargetMetadata
 }

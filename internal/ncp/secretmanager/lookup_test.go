@@ -217,8 +217,13 @@ func TestGetSecret_ByNameListFailureIsNotRetriedImmediately(t *testing.T) {
 	require.EqualValues(t, 1, f.calls.Load())
 
 	_, _, err = p.GetSecret(context.Background(), "other", "")
-	require.ErrorContains(t, err, "not retried until")
+	require.ErrorContains(t, err, "not retried for")
 	require.EqualValues(t, 1, f.calls.Load())
+
+	// 같은 실패는 같은 문구여야 한다. 시각이 들어가면 실패가 이어지는 동안 poll 마다 status 를 다시 쓴다.
+	now = now.Add(time.Second)
+	_, _, again := p.GetSecret(context.Background(), "other", "")
+	require.Equal(t, err.Error(), again.Error())
 
 	now = now.Add(listRetryAfter + time.Second)
 	_, _, err = p.GetSecret(context.Background(), "db-pass", "")
@@ -325,4 +330,33 @@ func TestGetSecret_ByNameDisabledSecretDoesNotRelist(t *testing.T) {
 		require.ErrorContains(t, err, "501007")
 	}
 	require.Equal(t, 1, f.countPaths(listPath))
+}
+
+// 목록은 ENABLE 이라는데 값 조회가 계속 501007 이면, 조회할 때마다 목록 전체를 다시 읽지 않는다. 다시 읽는 것은
+// relistInterval 에 한 번이다.
+func TestGetSecret_ByNameRelistHasACooldown(t *testing.T) {
+
+	now := time.Unix(1_800_000_000, 0)
+	f := &fakeNCP{list: []map[string]any{secret(1, "db-pass")}}
+	f.handle = func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, fmt.Sprintf("%064x", 1)) {
+
+			writeJSON(w, 400, map[string]any{"error": map[string]any{"errorCode": "501007"}})
+			return
+		}
+
+		f.serveSecret(w, r)
+	}
+	p := newTestProvider(t, f, WithCache(CacheOptions{TTL: time.Hour}), WithClock(func() time.Time { return now }))
+
+	for range 3 {
+		_, _, err := p.GetSecret(context.Background(), "db-pass", "")
+		require.ErrorContains(t, err, "501007")
+	}
+	require.Equal(t, 2, f.countPaths(listPath), "the first lookup and one forced relist")
+
+	now = now.Add(relistInterval)
+	_, _, err := p.GetSecret(context.Background(), "db-pass", "")
+	require.ErrorContains(t, err, "501007")
+	require.Equal(t, 3, f.countPaths(listPath))
 }

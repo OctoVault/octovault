@@ -16,7 +16,8 @@
 //     돌려준다. 옛 키를 조용히 계속 쓰면 결과는 401 뿐이라 원인을 찾을 수 없다.
 //   - 임시 키(PodIdentity, ServerRole): 반드시 만료 시각이 있어야 한다. 만료 RefreshWindowMin~Max 전에
 //     한 번만(singleflight) 갱신하고, 갱신하는 동안에도 아직 유효한 키는 기다리지 않고 바로 쓴다.
-//     갱신이 실패해도 받아 둔 키가 유효한 동안은 그 키를 쓴다.
+//     갱신이 실패해도 받아 둔 키가 유효한 동안은 그 키를 쓴다. 실패한 뒤에는 FailureBackoffMin 부터 두 배씩
+//     RetryInterval 까지 기다렸다가 다시 묻는다. 쓸 키가 없으면 그동안 마지막 실패를 그대로 돌려준다.
 //
 // 공식 SDK 의 DefaultCredentialsChain 은 Server Role 을 항상 시도하므로 쓰지 않는다. SDK 의 Credentials 도
 // 쓰지 않는다. 외부 패키지에서 만든 provider 는 처음 조회에 실패하면 다시 시도하지 않고, 갱신하는 동안
@@ -45,8 +46,12 @@ const (
 	RefreshWindowMin = 7 * time.Minute
 	RefreshWindowMax = 15 * time.Minute
 
-	// RetryInterval 갱신에 실패했을 때, 아직 유효한 키를 쓰면서 다시 시도할 간격.
+	// RetryInterval 갱신에 실패했을 때 다시 시도하기까지 기다리는 최대 간격. 연속 실패마다
+	// FailureBackoffMin 부터 두 배씩 늘려 여기서 멈춘다.
 	RetryInterval = time.Minute
+
+	// FailureBackoffMin 첫 실패 뒤 다시 시도하기까지의 간격.
+	FailureBackoffMin = 5 * time.Second
 )
 
 // Source 키 출처.
@@ -137,6 +142,11 @@ type Credentials struct {
 	value       sdkcred.Value
 	refreshAt   time.Time
 	invalidated bool
+
+	// failures, lastErr 연속 실패 수와 마지막 실패. 쓸 수 있는 키가 없을 때 refreshAt 전에는 다시 묻지 않고
+	// lastErr 를 돌려준다. 메타데이터/Pod Identity 엔드포인트가 실패하는 동안 reconcile 마다 호출이 나가지 않게 한다.
+	failures int
+	lastErr  error
 }
 
 func newCredentials(source Source, p sdkcred.Provider) *Credentials {
@@ -182,6 +192,7 @@ func (c *Credentials) expiringKey(ctx context.Context) (signer.Key, error) {
 	usable := c.hasValue() && !c.expired(now) && !c.invalidated
 	due := !now.Before(c.refreshAt)
 	cached := c.key()
+	failed := c.lastErr
 	c.mu.Unlock()
 
 	if usable {
@@ -192,6 +203,12 @@ func (c *Credentials) expiringKey(ctx context.Context) (signer.Key, error) {
 		}
 
 		return cached, nil
+	}
+
+	// 쓸 키가 없고 최근에 실패했다. 다시 시도할 때가 될 때까지 같은 실패를 돌려준다.
+	if failed != nil && !due {
+
+		return signer.Key{}, failed
 	}
 
 	ch := c.group.DoChan("refresh", c.refresh)
@@ -223,20 +240,34 @@ func (c *Credentials) refresh() (any, error) {
 
 	if err != nil {
 
-		c.refreshAt = now.Add(RetryInterval)
+		c.failures++
+		c.lastErr = fmt.Errorf("ncp credentials (%s): %w", c.source, err)
+		c.refreshAt = now.Add(failureBackoff(c.failures))
 		if c.hasValue() && !c.expired(now) && !c.invalidated {
 
 			return c.key(), nil
 		}
 
-		return nil, fmt.Errorf("ncp credentials (%s): %w", c.source, err)
+		return nil, c.lastErr
 	}
 
 	c.value = v
 	c.refreshAt = refreshTime(v.Expiration, now)
 	c.invalidated = false
+	c.failures, c.lastErr = 0, nil
 
 	return c.key(), nil
+}
+
+// failureBackoff n 번 연속 실패한 뒤 기다릴 간격. FailureBackoffMin 부터 두 배씩, RetryInterval 까지.
+func failureBackoff(n int) time.Duration {
+
+	d := FailureBackoffMin
+	for i := 1; i < n && d < RetryInterval; i++ {
+		d *= 2
+	}
+
+	return min(d, RetryInterval)
 }
 
 // validateExpiring 임시 키는 만료 시각이 있어야 한다. 없으면 만료가 없는 키로 오인해 계속 쓰거나,

@@ -59,7 +59,7 @@ graph LR
   end
 
   subgraph NS_Y["Namespace: app-ns"]
-    OV["OctoVault: app-config<br/>spec.octoRepositoryRef.name: my-org-credentials<br/>spec.repository: my-org/my-repo<br/>spec.path: path/to/values.yaml<br/>spec.gitRef: main<br/>spec.targetName: app-config<br/>spec.targetNamespace: app-ns"]
+    OV["OctoVault: app-config<br/>spec.octoRepositoryRef.name: my-org-credentials<br/>spec.repository: my-org/my-repo<br/>spec.path: path/to/values.yaml<br/>spec.gitRef: main<br/>spec.targetName: app-config"]
     CM["ConfigMap / Secret<br/>managed-by: octovault<br/>labels:<br/>octovault.it/owner-ns=app-ns<br/>octovault.it/owner-name=app-config<br/>annotation:<br/>octovault.it/owner=app-ns/app-config"]
   end
 
@@ -146,7 +146,7 @@ metadata:
   name: my-org-credentials
   namespace: octovault-system
   labels:
-    octovault.it/repository: "true"  # recommended: cached, and changes are re-verified right away
+    octovault.it/repository: "true"  # required: allows OctoRepositories to use this Secret
 type: Opaque
 stringData:
   username: "octovault"            # optional (defaults to "octovault")
@@ -154,12 +154,12 @@ stringData:
   # passwordEncoding: base64     # optional, if password is base64 text
 ```
 
-- Label: `octovault.it/repository: "true"` — recommended. Changes to a labelled Secret re-verify the `OctoRepository`s that reference it right away; without the label, a rotated token is picked up on the next `GIT_CRED_TTL` recheck. Only labelled Secrets are held in the controller's cache.
+- Label: `octovault.it/repository: "true"` — required. The controller can read every Secret, and an `OctoRepository` is cluster-scoped, so without this opt-in anyone allowed to create an `OctoRepository` could point it at a token Secret they cannot read and have its private repositories copied into their namespace. A Secret without the label is reported as `CredentialsNotFound`. Changes to a labelled Secret re-verify the `OctoRepository`s that reference it right away. Leading and trailing whitespace (such as the newline `kubectl create secret --from-file` keeps) is removed from the token.
 - The `OctoRepository` must be created explicitly; the operator does not create one from the Secret.
 
 ### OctoVault (namespaced)
 
-Fetches and applies one `values.yaml` as a `ConfigMap` or `Secret` in the **same** (or specified) namespace.
+Fetches and applies one `values.yaml` as a `ConfigMap` or `Secret` in the **same** namespace.
 ```yaml
 apiVersion: octovault.it/v1alpha1
 kind: OctoVault
@@ -173,7 +173,6 @@ spec:
   path: "config/environments/prod.yaml"
   gitRef: "release-2025-09"           # optional (branch/tag/SHA)
   targetName: "app-config"            # ConfigMap/Secret name
-  targetNamespace: "demo"             # optional (defaults to this namespace)
   pollInterval: "5m"                  # s/m/h duration, e.g. 90s, 5m, 1h30m (default 5m, minimum 30s; 0s/0m means the default)
 ```
 Status (abbrev.):
@@ -185,6 +184,8 @@ status:
   # (costs one extra GitHub request per poll).
   observedRevision: 5b32c1f...
   resolvedType: ConfigMap
+  # when the current result (revision, target, external refs, Ready) was first recorded;
+  # polls that find the same result do not move it
   lastSyncedTime: 2025-09-01T03:20:10Z
   conditions:
     - type: Ready
@@ -192,6 +193,20 @@ status:
       reason: "Synced"
       message: "values applied"
 ```
+
+#### Reconciling on demand
+
+An `OctoVault` or `OctoRepository` is reconciled again when its spec changes and every `pollInterval`. To
+reconcile one now, without changing the spec, set the `reconcile.octovault.it/requestedAt` annotation to a new
+value:
+```sh
+kubectl annotate octovault -n demo app-config reconcile.octovault.it/requestedAt="$(date +%s)" --overwrite
+kubectl annotate octorepository my-org reconcile.octovault.it/requestedAt="$(date +%s)" --overwrite
+```
+The value handled last is recorded in `status.lastHandledReconcileAt`, so a script can wait until it matches
+what it wrote. A manual reconcile re-reads Git, but external source values and repository access checks are
+still served from their caches until those expire (`AWS_SM_TTL`, `AWS_PS_TTL`,
+`NCP_SM_TTL`, `GIT_CRED_TTL`).
 ### `values.yaml` format
 
 `values.yaml` must be under 1MB: GitHub's contents API does not return larger files inline, and the resulting
@@ -258,8 +273,19 @@ spec:
 
 - If `metadata.type` is `Secret`, values become `.data[bytes]` (`Opaque`).
 - Only Secret types `Text` (default), `AwsSecretManager`, `AwsParameterStore`, and `NcpSecretManager` are supported.
-- `stage` is only accepted on `NcpSecretManager` items; on any other type it fails the sync
-  with `InvalidData`. A value of only spaces counts as not set.
+- Each type accepts only its own fields; any other field fails the sync with `InvalidData` instead of being
+  ignored. A value of only spaces counts as not set.
+
+  | type | fields |
+  |---|---|
+  | `Text` (default) | `value` |
+  | `AwsSecretManager` | `name`, `jsonKey` |
+  | `AwsParameterStore` | `name`, `jsonKey`, `withDecryption` |
+  | `NcpSecretManager` | `name`, `jsonKey`, `stage` |
+
+- `jsonKey` is the same for every type: it first looks for a top-level key with exactly that name (so
+  `db.password` works as a key), then follows the dot path (`db.password` → `{"db":{"password":...}}`).
+  Strings are written as they are and other values as JSON. A `null` value fails like a missing key.
 
 > Notes
 >
@@ -282,9 +308,6 @@ spec:
 > -	StringList is returned as-is (comma-separated); OctoVault does not split it automatically.
 >
 > **NcpSecretManager**
->
-> -	`jsonKey` first looks for a top-level key with exactly that name (so `db.password` works as a key), then
->   falls back to the dot-path rule used by the AWS types.
 >
 > -	`status.externalRefs[].versionID` is the time the secret last changed in NCP (`updateDate`, RFC 3339).
 >   NCP has no per-value version ID, so this is what shows a rotation, even one that keeps the same value.
@@ -317,9 +340,14 @@ Common values:
 image:
   repository: ghcr.io/octovault/octovault-operator
   tag: ""             # default v<appVersion>: the image released with this chart
+replicaCount: 1         # more than 1 needs leaderElection.enabled (rendering fails otherwise)
+terminationGracePeriodSeconds: 30  # must exceed the controller's 25s graceful shutdown
 controller:
   probes:
-    healthz: ":8081"
+    port: 8081          # /healthz and /readyz
+  logging:
+    level: info         # debug | info | error | a positive integer (more verbose)
+    format: json        # json | console
   metrics:
     enabled: true
     secure: true
@@ -338,6 +366,60 @@ controller:
 ### Upgrading
 
 Breaking changes to check before upgrading:
+
+- **Invalid environment settings stop the controller.** A value that could not be read used to fall back to the
+  default without notice (`AWS_SM_TTL=30` ran with `1m`, `MAX_WORKERS=four` with `1`, an oversized cache size was
+  capped); the controller now refuses to start and names each bad variable. Every `controller.env` key is now
+  rendered: keys the chart did not list (such as `REQUIRE_ALLOWED_NAMESPACES`) used to be dropped.
+- **`GIT_SCHEMA_FILE` is removed.** It never did anything: no schema validator was ever wired in, so the file was
+  not fetched. The chart no longer has `controller.env.GIT_SCHEMA_FILE`, and the `ValidateFailed` reason is gone.
+- **External items reject fields their type does not use.** `withDecryption` on an `AwsSecretManager` or
+  `NcpSecretManager` item, `value` on an external item, and `name`, `jsonKey`, `stage` or `withDecryption` on a
+  `Text` item were ignored; they now fail the sync with `InvalidData` (see the table under OctoVault).
+- **`jsonKey` follows one rule for every type.** The AWS types now look for a top-level key with the exact name
+  before following the dot path, as `NcpSecretManager` did: `db.password` on `{"db.password":"a","db":{"password":"b"}}`
+  now yields `a`. A `null` value fails with the provider's jsonKey reason instead of writing the text `null`.
+- **An external secret referenced by ARN needs an `arn:` allowlist pattern.** Name patterns were matched against
+  the ARN text, so `*` allowed `arn:aws:secretsmanager:<region>:<any account>:secret:<name>`: a secret in another
+  account shared through a resource policy. Name patterns now match only names (which AWS resolves in the
+  controller's own account); add an `arn:` entry for items written as ARNs, including Parameter Store
+  `/aws/reference/secretsmanager/...` references written as parameter ARNs. `**` alone still allows everything.
+- **Logs are JSON by default.** The controller ran zap in development mode (console text, debug level,
+  stack traces on warnings). It now logs JSON at info level; set `controller.logging.format: console` or
+  `level: debug` (chart), or pass `--zap-encoder`/`--zap-log-level`, to change it.
+- **`controller.probes.healthz` is replaced by `controller.probes.port`** (an integer). The old key is still
+  accepted as `":<port>"` (so `helm upgrade --reuse-values` keeps working) but rendering fails for any other
+  form, which used to produce `containerPort: 0`, or when it disagrees with `controller.probes.port`.
+- **`replicaCount` above 1 requires `leaderElection.enabled`.** Without it every replica reconciled the same
+  objects and overwrote each other's targets; rendering now fails instead.
+
+- **Events are written through `events.k8s.io/v1`.** The controller's ClusterRole now grants `create`/`patch`
+  on `events.k8s.io` events instead of core `events`. If you manage RBAC yourself (not the chart or
+  `config/rbac`), grant it before upgrading, or events are dropped. `kubectl describe` and
+  `kubectl events` show them as before.
+
+- **`spec.targetNamespace` is deprecated.** Targets are always created in the OctoVault's namespace. The
+  field still accepts an empty value or that namespace; any other value fails with `InvalidTargetNamespace`
+  before anything is fetched. Remove it from your manifests.
+
+- **Temporary failures set `Ready=Unknown`.** Network errors, timeouts, 5xx and rate limits used to set
+  `Ready=False` and phase `Failed`; they now set `Ready=Unknown` and leave the phase. Alerts on
+  `Ready=False` fire only for failures that need a fix. The OctoRepository no longer emits a `Synced` event
+  alongside `Accessible`; watch `Accessible` instead.
+
+- **Credentials Secrets must carry `octovault.it/repository: "true"`.** Earlier releases read any Secret an
+  `OctoRepository` pointed at, which let anyone allowed to create an `OctoRepository` use a token Secret they
+  could not read. Unlabelled Secrets are now reported as `CredentialsNotFound`, the reason the `OctoRepository`
+  also uses where it used to say `SecretNotFound`. Label each Secret before upgrading:
+  ```sh
+  kubectl get octorepositories -o jsonpath='{range .items[*]}{.spec.credentialsRef.namespace} {.spec.credentialsRef.name}{"\n"}{end}' \
+    | sort -u | while read -r ns name; do kubectl label secret -n "$ns" "$name" octovault.it/repository=true --overwrite; done
+  ```
+
+- **The CRDs must be upgraded first (schema revision 3).** Revision 3 adds `status.lastHandledReconcileAt`
+  (see [Reconciling on demand](#reconciling-on-demand)) and removes `OctoRepository.status.lastCheckedTime`,
+  which was never set; use the `Ready` condition's `lastTransitionTime`. The controller refuses to start until both CRDs carry
+  `octovault.it/schema-revision: "3"`; apply `charts/octovault/crds/` before the new controller.
 
 - **`status.appliedDataHash` is removed, and the CRDs must be upgraded first (schema revision 2).** It was an
   unsalted SHA-256 of the target's values, readable by anyone allowed to read the `OctoVault`, which revealed
@@ -495,21 +577,27 @@ kubectl apply -f config/crd/bases/      # CRDs
 | `GIT_API_URL`            | GitHub API base (`https://api.github.com` or GHES URL)        | `https://api.github.com` |
 | `GIT_REF`                | **Global** default git ref if `OctoVault.spec.gitRef` is empty | *(none)*                 |
 | `GIT_REVISION_FROM_COMMIT` | Record `observedRevision` as the latest commit SHA. Costs **one extra request per poll**; when `false`, the blob SHA from the `contents` response is used instead. If the commit lookup fails, the fetched values are still synced and the blob SHA is never used in its place: when the applied data is unchanged the previous revision is kept (the target is not rewritten), otherwise the revision is recorded as `unresolved` until a later lookup succeeds. Either way `Ready` stays `True` with reason `RevisionUnresolved`. | `false`                  |
-| `GIT_SCHEMA_FILE`        | Schema file to fetch alongside `values.yaml`. Empty disables the request. Ignored (nothing is fetched) until a validator is wired in; this build has none. With a validator, a missing schema file is ignored; any other failure to fetch it (over 1MB, a symlink, no access) fails the sync. | *(none)*                 |
 | `AWS_REGION`             | Region override for AWS SM (empty → SDK default/IRSA)         | *(auto)*                 |
 | `AWS_SM_TTL`             | AWS SM cache TTL (Go duration)                                | `1m`                     |
 | `AWS_PS_TTL`             | AWS Parameter Store cache TTL (Go duration)                   | `1m`                     |
-| `AWS_CACHE_MAX_ENTRIES`  | Entries per AWS lookup cache (one per provider). Each distinct secret/parameter is one entry; Parameter Store counts each `withDecryption` setting separately. Raise it if `octovault_external_cache_evictions_total` keeps growing. Capped at 100000; an invalid value is logged and the default is used. | `1024` |
+| `AWS_CACHE_MAX_ENTRIES`  | Entries per AWS lookup cache (one per provider). Each distinct secret/parameter is one entry; Parameter Store counts each `withDecryption` setting separately. Raise it if `octovault_external_cache_evictions_total` keeps growing. At most 100000. | `1024` |
 | `NCP_SM_ENABLED`         | Enable NCP Secret Manager. When off, nothing is sent to NCP and the other `NCP_*` settings are not read. When on, an invalid NCP configuration stops the controller at startup. A value that is not a boolean is an error, not "off". | `false` |
 | `NCP_SM_TTL`             | NCP cache TTL (Go duration), for values and for the name → ID map. | `1m` |
-| `NCP_CACHE_MAX_ENTRIES`  | Entries in the NCP value cache. Same cap and fallback as `AWS_CACHE_MAX_ENTRIES`. | `1024` |
+| `NCP_CACHE_MAX_ENTRIES`  | Entries in the NCP value cache. At most 100000. | `1024` |
 | `NCLOUD_ACCESS_KEY_ID` / `NCLOUD_SECRET_KEY` | NCP static keys from environment variables. | *(none)* |
 | `NCLOUD_ACCESS_KEY_ID_FILE` / `NCLOUD_SECRET_KEY_FILE` | NCP static keys from files (a mounted `Secret`); re-read when the files change. Setting both these and the variables above is an error. | *(none)* |
 | `NCP_USE_SERVER_ROLE`    | Use the VPC server's Server Role when no other NCP credential source is set. | `false` |
 | `REQUIRE_EXTERNAL_SECRET_ALLOWLIST` | Same as the `--require-external-secret-allowlist` flag: an external secret is fetched only if the `OctoRepository`'s `spec.externalSecrets` has an entry for its provider that matches the name and applies to the `OctoVault`'s namespace. Either the flag or this variable turns it on; a value that is not a boolean stops the controller at startup. The Helm chart sets it from `controller.tenancy.requireExternalSecretAllowlist`. | `false` |
 | `REQUIRE_ALLOWED_NAMESPACES` | Same as the `--require-allowed-namespaces` flag: an `OctoRepository` with an empty `allowedNamespaces` may not be used from any namespace. Either the flag or this variable turns it on; neither can turn off what the other turned on. A value that is not a boolean stops the controller at startup. The Helm chart sets it from `controller.tenancy.requireAllowedNamespaces`. | `false` |
 
-With the chart, these come from `controller.env` (and `controller.ncp`). `controller.extraEnv` entries
+| `MAX_WORKERS`            | Concurrent reconciles per controller. Takes precedence over `--max-workers`. | `1` |
+
+All of these are read once at startup. An empty value means "not set". A value that cannot be read (a duration
+without a unit such as `30`, `0s`, a number that is not a positive integer or is over the cap, a boolean such as
+`yes`) stops the controller with an error naming every bad variable, instead of falling back to the default.
+
+With the chart, these come from `controller.env` (and `controller.ncp`, `controller.tenancy`). Every key in
+`controller.env` is rendered, including ones the chart does not list in its `values.yaml`. `controller.extraEnv` entries
 (`name` with `value` or `valueFrom`) are added after them in their order; an entry with a name that is already
 set replaces it in place, so every variable is rendered once (e.g. read `GIT_REF` from a ConfigMap with
 `valueFrom`). The chart orders the list so that every `$(VAR)` reference comes after the variable it names, as
@@ -590,7 +678,7 @@ If the old key is deleted before the controller picks up the new one, NCP items 
 | `NcpNotConfigured` | The controller runs without NCP (`NCP_SM_ENABLED` is not `true`). |
 | `NcpSecretFetchFailed` | NCP returned an error, or the name was not found. The message carries the NCP error code and a hint (permission, authentication, a secret scheduled for deletion, a possible global-key secret). |
 | `NcpSecretJSONKeyError` | `jsonKey` was not found in the value. |
-| `InvalidData` | Missing `name`, an unknown `stage`, or an NCP-only field on another type. |
+| `InvalidData` | Missing `name`, an unknown `stage`, or a field the item's type does not accept. |
 | `ExternalSecretNotAllowed` | The `OctoRepository`'s `spec.externalSecrets.ncpSecretManager` does not allow the `name` for the `OctoVault`'s namespace (see [External secret allowlist](#external-secret-allowlist)). |
 
 ---
@@ -606,7 +694,6 @@ referencing the same `OctoRepository` shares that single budget. Requests that r
 | Source | Requests | Notes |
 |---|---|---|
 | `OctoVault` — fetch `values.yaml` | 1 | `0` charged when unchanged (`304` via `If-None-Match`) |
-| `OctoVault` — schema file | 0 | Only when `GIT_SCHEMA_FILE` is set and a validator is configured |
 | `OctoVault` — commit revision | 0 | Only when `GIT_REVISION_FROM_COMMIT=true` |
 | `OctoRepository` — PAT access probe | ≤1 per `GIT_CRED_TTL` | Cached; `2` on the first check of a personal (non-org) account |
 
@@ -628,7 +715,7 @@ reported as `AccessDenied`.
 **If you still exhaust the limit**, in order of effect:
 
 1. Raise `spec.pollInterval` — cost is inversely proportional to it (doubling the interval halves the requests).
-2. Keep `GIT_REVISION_FROM_COMMIT=false` and `GIT_SCHEMA_FILE` unset (both are defaults).
+2. Keep `GIT_REVISION_FROM_COMMIT=false` (the default).
 3. Raise `GIT_CRED_TTL`.
 4. Split `OctoVault` resources across several `OctoRepository` objects with different PATs —
    the limit is per token, so this multiplies the available budget.
@@ -644,7 +731,7 @@ reported as `AccessDenied`.
         - public repos only → PAT optional,
         - private repo read → `repo`,
         - sometimes `read:org` as org policy requires.
-    - The `OctoRepository` check confirms the token is valid and the owner is visible; access to each repository shows up in the `OctoVault` that fetches from it. A classic PAT whose scopes are listed but do not include `repo` is reported with reason `AccessibleLimitedToPublic` and a Warning event, since it can only read public repositories. Fine-grained PATs and GitHub App tokens are never flagged (they have no scopes), and neither is a classic PAT with no scopes at all, because GitHub's response for it looks the same. The result is cached with the access check for `GIT_CRED_TTL` (10m by default), so after adding the `repo` scope to the same token the warning clears within that period; putting a new token in the Secret is re-checked immediately if the Secret carries the `octovault.it/repository: "true"` label (otherwise at the next `GIT_CRED_TTL` recheck).
+    - The `OctoRepository` check confirms the token is valid and the owner is visible; access to each repository shows up in the `OctoVault` that fetches from it. A classic PAT whose scopes are listed but do not include `repo` is reported with reason `AccessibleLimitedToPublic` and a Warning event, since it can only read public repositories. Fine-grained PATs and GitHub App tokens are never flagged (they have no scopes), and neither is a classic PAT with no scopes at all, because GitHub's response for it looks the same. The result is cached with the access check for `GIT_CRED_TTL` (10m by default), so after adding the `repo` scope to the same token the warning clears within that period; putting a new token in the Secret is re-checked immediately.
     - The token is read from the Secret's `data.password` only (annotations are not accepted).
 - **AWS SM** via IRSA/web-identity. Grant `secretsmanager:GetSecretValue` for referenced secrets, plus `kms:Decrypt` on the key if a secret uses a customer-managed KMS key.
 - **NCP Secret Manager** via static keys, NKS Pod Identity or Server Role. See [NCP Secret Manager](#ncp-secret-manager) for the permissions and key rotation.
@@ -751,13 +838,19 @@ spec:
   The CRD rejects `**` anywhere but the end, and glob characters before a trailing `**`. A malformed glob
   (such as an unclosed `[`) matches nothing.
 - The value is matched as written, not resolved: an AWS item referenced by ARN needs a pattern for the ARN
-  (for example `arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:team-a/*`), and an NCP item matches
+  (for example `arn:aws:secretsmanager:ap-northeast-2:123456789012:secret:team-a/*`). An ARN can point at
+  another account, so it is matched only by a pattern that starts with `arn:` (or by `**` alone, which
+  allows everything): name patterns such as `*` or `team-a/**` never match an ARN. In an `arn:` pattern the
+  partition, service, region and account are matched field by field, and the resource (`secret:team-a/db-AbCdEf`)
+  like a name, so `*` crosses neither `:` nor `/`. An NCP item matches
   on whatever `name` holds, a secret name or a 64-character secret ID. Allowing an NCP secret by name does
   not allow the same secret by ID, and globs never match an ID (an ID is hex, so a name glob could match
   someone else's ID): list each ID exactly if items use it.
 - An `AwsParameterStore` item that reads a Secrets Manager secret through
   `/aws/reference/secretsmanager/<secret-id>` (also written as a parameter ARN) is checked against
-  `awsSecretsManager`, with `<secret-id>` as the name, not against `awsParameterStore`.
+  `awsSecretsManager`, with `<secret-id>` as the name, not against `awsParameterStore`. Written as a parameter
+  ARN, it is checked as the Secrets Manager ARN in the same account and region
+  (`arn:aws:secretsmanager:<region>:<account>:secret:<secret-id>`), so it needs an `arn:` pattern.
 - Entries are per namespace, not per repository: `OctoVault`s in the same namespace get the same entries
   whichever repository they fetch from. Use separate namespaces (or separate `OctoRepository`s) for tenants
   that must not reach each other's secrets.
@@ -773,8 +866,18 @@ spec:
 
 ## Observability
 
-- Conditions and rich Status on both CRDs.
-- Kubernetes Events for error/success paths.
+- Conditions and rich Status on both CRDs. The `Ready` condition is:
+  - `True`: the last reconcile succeeded.
+  - `False` (phase `Failed`): something must be fixed (values.yaml, the spec, a missing secret, permissions).
+  - `Unknown`: a temporary failure (GitHub or an external source returned 5xx/429, a network error, a
+    Kubernetes API error). The phase and `observedGeneration` stay as they were, since the target still holds
+    the last synced values, and the controller retries on its own. Errors the controller does not classify are
+    reported this way with reason `ReconcileError` instead of only in the logs.
+
+  Every `Ready` reason is an exported constant in [`api/v1alpha1/reasons.go`](api/v1alpha1/reasons.go), and
+  `status.phase` is limited to `Pending`, `Synced` and `Failed`.
+- Kubernetes Events when the result changes: `Synced` (OctoVault) or `Accessible` (OctoRepository), and a
+  Warning with the `Ready` reason when a reconcile fails. A failure that repeats unchanged is not reported again.
 - Prometheus metrics endpoint (HTTP/HTTPS) with optional authz. With `controller.metrics.secure: true` (the
   default), scrapes must present a ServiceAccount token: bind the chart's `<fullname>-metrics-reader`
   ClusterRole (`octovault-metrics-reader` with the default `fullnameOverride`) to your Prometheus
@@ -845,7 +948,12 @@ Make targets:
     make build         # manager binary
     make run           # run locally against current kubeconfig
     make test          # unit tests via envtest
+    make lint          # golangci-lint (version pinned in the Makefile)
+    make vulncheck     # govulncheck: known vulnerabilities reachable from the code
     make build-installer
+
+The Go toolchain is pinned by the `toolchain` line in `go.mod`; with the default `GOTOOLCHAIN=auto` any
+Go 1.21+ fetches it, and CI and the image build use the same version.
 
 Tests cover controllers (`OctoVault`, `OctoRepository`), the GitHub fetcher (content + commit APIs, path/encoding, ref pinning), and the AWS SM provider (jsonKey extraction, caching, error mapping).
 

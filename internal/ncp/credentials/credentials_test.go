@@ -12,9 +12,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	sdkcred "github.com/NaverCloudPlatform/ncloud-sdk-go-v2/ncloud/credentials"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/octovault/octovault/internal/ncp/signer"
@@ -403,33 +405,36 @@ func TestExpiringKeys_WaitRespectsContext(t *testing.T) {
 
 // 갱신이 실패해도 받아 둔 키가 유효하면 그 키를 쓰고, 만료되면 에러를 낸다.
 func TestExpiringKeys_KeepValidKeyOnRefreshFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
 
-	clk := &clock{t: time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)}
-	boom := errors.New("exchange failed")
-	fp := &fakeProvider{
-		values: []sdkcred.Value{{AccessKey: "A1", SecretKey: "S1", Expiration: clk.now().Add(time.Hour)}},
-		errs:   []error{nil, boom, boom, boom},
-	}
-	c := newExpiring(fp, clk)
+		clk := &clock{t: time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)}
+		boom := errors.New("exchange failed")
+		fp := &fakeProvider{
+			values: []sdkcred.Value{{AccessKey: "A1", SecretKey: "S1", Expiration: clk.now().Add(time.Hour)}},
+			errs:   []error{nil, boom, boom, boom},
+		}
+		c := newExpiring(fp, clk)
 
-	_, err := c.Key(context.Background())
-	require.NoError(t, err)
+		_, err := c.Key(context.Background())
+		require.NoError(t, err)
 
-	clk.add(55 * time.Minute)
-	k, err := c.Key(context.Background())
-	require.NoError(t, err)
-	require.Equal(t, "A1", k.AccessKey)
-	waitFor(t, func() bool { return fp.callCount() == 2 })
+		clk.add(55 * time.Minute)
+		k, err := c.Key(context.Background())
+		require.NoError(t, err)
+		require.Equal(t, "A1", k.AccessKey)
+		synctest.Wait() // 백그라운드 갱신이 끝날 때까지
+		require.Equal(t, 2, fp.callCount())
 
-	// 실패 뒤 RetryInterval 안에는 다시 요청하지 않는다.
-	_, _ = c.Key(context.Background())
-	time.Sleep(20 * time.Millisecond)
-	require.Equal(t, 2, fp.callCount())
+		// 실패 뒤 RetryInterval 안에는 다시 요청하지 않는다.
+		_, _ = c.Key(context.Background())
+		synctest.Wait() // 갱신을 시작했다면 끝날 때까지
+		require.Equal(t, 2, fp.callCount())
 
-	clk.add(6 * time.Minute) // 만료 지남
-	_, err = c.Key(context.Background())
-	require.ErrorIs(t, err, boom)
-	require.True(t, strings.Contains(err.Error(), string(SourcePodIdentity)))
+		clk.add(6 * time.Minute) // 만료 지남
+		_, err = c.Key(context.Background())
+		require.ErrorIs(t, err, boom)
+		require.True(t, strings.Contains(err.Error(), string(SourcePodIdentity)))
+	})
 }
 
 // 거절된 키를 Invalidate 하면 다음 Key 는 새 키를 받는다. 이미 바뀐 뒤 들어온 옛 키의 Invalidate 는 무시한다.
@@ -480,4 +485,57 @@ func TestRefreshTime_Bounds(t *testing.T) {
 
 	// 남은 시간이 갱신 구간보다 짧으면 RetryInterval 뒤로 잡는다.
 	require.Equal(t, now.Add(RetryInterval), refreshTime(now.Add(3*time.Minute), now))
+}
+
+// 쓸 키가 없을 때 실패는 backoff 동안 같은 에러로 돌려주고, 엔드포인트를 다시 부르지 않는다.
+// 간격은 FailureBackoffMin 부터 두 배씩 늘고, 성공하면 처음으로 돌아간다.
+func TestExpiringKeys_FailuresBackOffWithoutAKey(t *testing.T) {
+
+	clk := &clock{t: time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)}
+	boom := errors.New("metadata unavailable")
+	fp := &fakeProvider{
+		errs:   []error{boom, boom, boom},
+		values: []sdkcred.Value{{AccessKey: "A", SecretKey: "S", Expiration: clk.now().Add(time.Hour)}},
+	}
+	c := newExpiring(fp, clk)
+	key := func() error {
+
+		_, err := c.Key(context.Background())
+		return err
+	}
+
+	require.ErrorIs(t, key(), boom)
+	for range 5 {
+		require.ErrorIs(t, key(), boom)
+	}
+	require.Equal(t, 1, fp.callCount(), "failures are not retried before the backoff ends")
+
+	clk.add(FailureBackoffMin)
+	require.ErrorIs(t, key(), boom)
+	require.Equal(t, 2, fp.callCount())
+
+	clk.add(FailureBackoffMin) // 두 번째 실패 뒤에는 두 배를 기다린다.
+	require.ErrorIs(t, key(), boom)
+	require.Equal(t, 2, fp.callCount())
+
+	clk.add(FailureBackoffMin)
+	require.ErrorIs(t, key(), boom)
+	require.Equal(t, 3, fp.callCount())
+
+	clk.add(4 * FailureBackoffMin)
+	require.NoError(t, key())
+	require.Equal(t, 4, fp.callCount())
+	c.mu.Lock()
+	assert.Zero(t, c.failures)
+	assert.NoError(t, c.lastErr)
+	c.mu.Unlock()
+}
+
+func TestFailureBackoff(t *testing.T) {
+
+	assert.Equal(t, FailureBackoffMin, failureBackoff(1))
+	assert.Equal(t, 2*FailureBackoffMin, failureBackoff(2))
+	assert.Equal(t, 8*FailureBackoffMin, failureBackoff(4))
+	assert.Equal(t, RetryInterval, failureBackoff(5))
+	assert.Equal(t, RetryInterval, failureBackoff(1000))
 }

@@ -7,7 +7,7 @@ import (
 
 	ghclient "github.com/octovault/octovault/internal/github"
 
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 
 	corev1 "k8s.io/api/core/v1"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -30,12 +30,12 @@ type staticFetcher struct {
 	rev   string
 }
 
-func (f *staticFetcher) Fetch(ctx context.Context, src ghclient.ContentRef, token string) ([]byte, []byte, string, error) {
+func (f *staticFetcher) Fetch(ctx context.Context, src ghclient.ContentRef, token string) ([]byte, string, error) {
 	if b, ok := f.files[src.Path()]; ok {
-		return b, nil, f.rev, nil
+		return b, f.rev, nil
 	}
 	// not found → 컨트롤러에서 rev==""면 sha256 폴백 사용
-	return nil, nil, "", nil
+	return nil, "", nil
 }
 
 // --- 샘플 values.yaml ---------------------------------------------------------
@@ -79,7 +79,7 @@ func newFakeClient(t *testing.T, scheme *runtime.Scheme, objs ...client.Object) 
 		WithScheme(scheme).
 		WithStatusSubresource(&octovaultv1alpha1.OctoVault{}).
 		WithObjects(objs...).
-		WithInterceptorFuncs(fieldManagement(scheme)).
+		WithReturnManagedFields().
 		Build()
 }
 
@@ -93,7 +93,7 @@ func TestOctoVault_Reconcile_ConfigMap_Success(t *testing.T) {
 
 	// 준비: 자격증명 Secret (네임스페이스 리소스)
 	cred := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
+		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue},
 			Name:      credName,
 			Namespace: ns,
 		},
@@ -134,8 +134,7 @@ func TestOctoVault_Reconcile_ConfigMap_Success(t *testing.T) {
 	cl := newFakeClient(t, scheme, cred, orepo, ov)
 	rec := &OctoVaultReconciler{
 		Client:   cl,
-		Scheme:   scheme,
-		Recorder: record.NewFakeRecorder(64),
+		Recorder: events.NewFakeRecorder(64),
 		Git: &staticFetcher{
 			files: map[string][]byte{
 				"test/resources/configmap-values.yaml": sampleConfigMapYAML,
@@ -176,7 +175,7 @@ func TestOctoVault_Reconcile_Secret_Success(t *testing.T) {
 	credName := "octorepository-sample-credentials"
 
 	cred := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
+		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue},
 			Name:      credName,
 			Namespace: ns,
 		},
@@ -214,8 +213,7 @@ func TestOctoVault_Reconcile_Secret_Success(t *testing.T) {
 	cl := newFakeClient(t, scheme, cred, orepo, ov)
 	rec := &OctoVaultReconciler{
 		Client:   cl,
-		Scheme:   scheme,
-		Recorder: record.NewFakeRecorder(64),
+		Recorder: events.NewFakeRecorder(64),
 		Git: &staticFetcher{
 			files: map[string][]byte{
 				"test/resources/secret-values.yaml": sampleSecretYAML,

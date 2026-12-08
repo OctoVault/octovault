@@ -12,34 +12,34 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// ReasonStaleTargetCleanupFailed 타입 전환 후 이전 종류의 대상을 지우지 못했다. 다음 poll 에서 다시 시도한다.
-const ReasonStaleTargetCleanupFailed = "StaleTargetCleanupFailed"
-
-// ReasonNamespaceNotAllowed OctoVault 의 네임스페이스가 OctoRepository 의 allowedNamespaces 에 없다(또는
-// 컨트롤러가 목록을 요구하는데 비어 있다). 자격증명 Secret 은 읽지 않는다.
-const ReasonNamespaceNotAllowed = "NamespaceNotAllowed"
-
 // syncedStatus 적용 결과를 반영한 Synced 상태. 기록은 호출자가 한다.
 func (r *OctoVaultReconciler) syncedStatus(ov *octovaultv1alpha1.OctoVault, out appliedOutput) octovaultv1alpha1.OctoVaultStatus {
 
-	now := metav1.Now()
 	next := ov.Status
 	next.ObservedGeneration = ov.Generation
 	next.Phase = octovaultv1alpha1.OVPhaseSynced
 	next.Message = ""
 	next.ObservedRevision = out.rev
 	next.ObservedRef = r.effectiveRef(ov)
-	next.LastSyncedTime = &now
 	next.ResolvedType = out.resolvedType
 	next.TargetUID = string(out.targetUID)
 	next.ExternalRefs = out.extRefs
 	next.ExternalRefsSummary = summarizeExtRefs(out.extRefs)
-	next.Conditions = upsertReadyCondition(next.Conditions, ov.Generation, metav1.ConditionTrue, "Synced", "values applied")
+	next.Conditions = upsertReadyCondition(next.Conditions, ov.Generation, metav1.ConditionTrue, octovaultv1alpha1.ReasonSynced, "values applied")
 
 	if out.revLookupErr != nil {
 
 		next.Message = statusMessage(revisionUnresolvedMessage(out))
-		next.Conditions = upsertReadyCondition(next.Conditions, ov.Generation, metav1.ConditionTrue, ReasonRevisionUnresolved, next.Message)
+		next.Conditions = upsertReadyCondition(next.Conditions, ov.Generation, metav1.ConditionTrue, octovaultv1alpha1.ReasonRevisionUnresolved, next.Message)
+	}
+
+	// LastSyncedTime 지금의 동기화 결과를 처음 기록한 시각. 결과(리비전, 대상, 외부 참조, Ready)가 바뀔 때만
+	// 새로 찍는다. poll 마다 찍으면 결과가 같아도 매번 status 를 써야 한다. 결과가 그대로인지는
+	// observedRevision 과 Ready 의 lastTransitionTime 으로도 볼 수 있다.
+	if next.LastSyncedTime == nil || !statusEqualOV(withoutGeneration(ov.Status), withoutGeneration(next)) {
+
+		now := metav1.Now()
+		next.LastSyncedTime = &now
 	}
 
 	return next
@@ -72,21 +72,26 @@ func (r *OctoVaultReconciler) writeStatus(ctx context.Context, before, ov *octov
 		return err
 	}
 
-	if ov.Status.Phase == octovaultv1alpha1.OVPhaseSynced && !statusEqualOV(withoutGeneration(before.Status), withoutGeneration(ov.Status)) {
+	ready := meta.FindStatusCondition(ov.Status.Conditions, CondReady)
+	if ready == nil || statusEqualOV(withoutGeneration(before.Status), withoutGeneration(ov.Status)) {
 
-		targetNS := ov.Spec.TargetNamespace
-		if targetNS == "" {
+		return nil
+	}
 
-			targetNS = ov.Namespace
-		}
+	// 실패(Ready=False/Unknown)는 바뀌었을 때 한 번 Warning 으로 알린다. 같은 실패가 이어지면 상태가 같으므로
+	// 다시 남기지 않는다.
+	if ready.Status != metav1.ConditionTrue {
 
-		r.Recorder.Eventf(ov, corev1.EventTypeNormal, "Synced",
-			"OctoVault synced: revision=%s, type=%s, target=%s/%s", ov.Status.ObservedRevision, ov.Status.ResolvedType, targetNS, ov.Spec.TargetName)
+		r.Recorder.Eventf(ov, nil, corev1.EventTypeWarning, ready.Reason, ActionSync, "%s", eventMessage(ready.Message))
+		return nil
+	}
 
-		if ready := meta.FindStatusCondition(ov.Status.Conditions, CondReady); ready != nil && ready.Reason == ReasonRevisionUnresolved {
+	r.Recorder.Eventf(ov, nil, corev1.EventTypeNormal, octovaultv1alpha1.ReasonSynced, ActionSync,
+		"OctoVault synced: revision=%s, type=%s, target=%s/%s", ov.Status.ObservedRevision, ov.Status.ResolvedType, ov.Namespace, ov.Spec.TargetName)
 
-			r.Recorder.Eventf(ov, corev1.EventTypeWarning, ReasonRevisionUnresolved, "%s", ready.Message)
-		}
+	if ready.Reason == octovaultv1alpha1.ReasonRevisionUnresolved {
+
+		r.Recorder.Eventf(ov, nil, corev1.EventTypeWarning, octovaultv1alpha1.ReasonRevisionUnresolved, ActionSync, "%s", eventMessage(ready.Message))
 	}
 
 	return nil
@@ -96,15 +101,21 @@ func (r *OctoVaultReconciler) writeStatus(ctx context.Context, before, ov *octov
 //
 // ResolvedType, ObservedRevision, LastSyncedTime, ExternalRefs 는 마지막으로 성공한
 // 동기화의 기록이므로 실패해도 지우지 않는다. 실패 한 번으로 상태가 실제 대상과 어긋나지 않게 한다.
-func fail(prev octovaultv1alpha1.OctoVaultStatus, generation int64, reason, msg string) octovaultv1alpha1.OctoVaultStatus {
+// 일시적 실패는 phase 를 바꾸지 않고 Ready=Unknown 으로 남긴다(syncFailure.temporary).
+func fail(prev octovaultv1alpha1.OctoVaultStatus, generation int64, f *syncFailure) octovaultv1alpha1.OctoVaultStatus {
 
-	msg = statusMessage(msg)
+	msg := statusMessage(f.msg)
 	next := prev
-	next.ObservedGeneration = generation
-	next.Phase = octovaultv1alpha1.OVPhaseFailed
 	next.Message = msg
 
-	next.Conditions = upsertReadyCondition(prev.Conditions, generation, metav1.ConditionFalse, reason, msg)
+	// 일시적 실패는 새 spec 을 처리했다는 뜻이 아니므로 observedGeneration 을 올리지 않는다.
+	if !f.temporary {
+
+		next.ObservedGeneration = generation
+		next.Phase = octovaultv1alpha1.OVPhaseFailed
+	}
+
+	next.Conditions = upsertReadyCondition(prev.Conditions, next.ObservedGeneration, f.readyStatus(), f.reason, msg)
 
 	return next
 }
@@ -118,7 +129,8 @@ func withoutGeneration(s octovaultv1alpha1.OctoVaultStatus) octovaultv1alpha1.Oc
 	return s
 }
 
-// statusEqualOV 기록할 만큼 바뀌었는지 본다. LastSyncedTime 은 동기화마다 바뀌므로 보지 않는다.
+// statusEqualOV 기록할 만큼 바뀌었는지 본다. LastSyncedTime 은 결과가 바뀔 때만 찍으므로(syncedStatus)
+// 보지 않는다. 결과가 같으면 시각도 같다.
 func statusEqualOV(a, b octovaultv1alpha1.OctoVaultStatus) bool {
 
 	return sameStatus(a, b, func(s *octovaultv1alpha1.OctoVaultStatus) *[]metav1.Condition {

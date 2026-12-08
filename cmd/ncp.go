@@ -1,49 +1,32 @@
 package main
 
 import (
-	"fmt"
-	"strconv"
-	"strings"
-	"time"
-
 	"github.com/octovault/octovault/internal/controller"
 	"github.com/octovault/octovault/internal/ncp/credentials"
 	ncpsm "github.com/octovault/octovault/internal/ncp/secretmanager"
 )
 
-// ncpSecretManagerFromEnv NCP Secret Manager provider 를 환경변수로 만든다.
+// newNcpSecretManager NCP Secret Manager provider 를 만든다. c.Enabled 가 false 면 nil, nil (NCP 로 가는 요청이
+// 전혀 없다).
 //
-//	NCP_SM_ENABLED          true 일 때만 만든다. 아니면 nil, nil (NCP 로 가는 요청이 전혀 없다).
-//	NCP_SM_TTL              조회 결과 캐시 TTL. 기본 1m.
-//	NCP_CACHE_MAX_ENTRIES   값 캐시 크기. 기본 ttlcache.DefaultMaxEntries, 상한 maxExternalCacheEntries.
-//	NCLOUD_ACCESS_KEY_ID / NCLOUD_SECRET_KEY            정적 키(환경변수).
-//	NCLOUD_ACCESS_KEY_ID_FILE / NCLOUD_SECRET_KEY_FILE  정적 키(마운트한 파일). 재시작 없이 교체할 수 있다.
-//	NCP_USE_SERVER_ROLE     true 면 다른 출처가 없을 때 Server Role 을 쓴다.
-//
-// 엔드포인트는 ncpsm.Endpoint(한국 리전) 하나뿐이라 설정하지 않는다.
-// Pod Identity 는 웹훅이 주입한 환경변수로 알아챈다. 출처 선택 규칙은 internal/ncp/credentials 참고.
+// 정적 키는 NCLOUD_ACCESS_KEY_ID / NCLOUD_SECRET_KEY(환경 변수)나 c.AccessKeyFile / c.SecretKeyFile(마운트한 파일,
+// 재시작 없이 교체할 수 있다)로 준다. c.UseServerRole 이면 다른 출처가 없을 때 Server Role 을 쓴다. Pod Identity 는
+// 웹훅이 주입한 환경 변수로 알아챈다. 출처 선택 규칙은 internal/ncp/credentials 참고. 엔드포인트는
+// ncpsm.Endpoint(한국 리전) 하나뿐이라 설정하지 않는다.
 //
 // 돌려주는 provider 는 인터페이스 타입이다. 만들지 않았으면 nil 인터페이스라서 그대로 컨트롤러에 넣어도
-// "설정되지 않음"(NcpNotConfigured)으로 처리된다. 꺼져 있으면 NCP_SM_ENABLED 외의 설정은 읽지 않는다
-// (쓰지 않는 설정의 경고를 남기지 않는다).
-func ncpSecretManagerFromEnv(getenv func(string) string) (controller.NcpSecretsProvider, credentials.Source, error) {
+// "설정되지 않음"(NcpNotConfigured)으로 처리된다.
+func newNcpSecretManager(c NCPConfig, getenv func(string) string) (
+	controller.NcpSecretsProvider, credentials.Source, error) {
+	if !c.Enabled {
 
-	enabled, err := boolEnv(getenv, "NCP_SM_ENABLED")
-	if err != nil || !enabled {
-
-		return nil, "", err
-	}
-
-	useServerRole, err := boolEnv(getenv, "NCP_USE_SERVER_ROLE")
-	if err != nil {
-
-		return nil, "", err
+		return nil, "", nil
 	}
 
 	creds, err := credentials.New(credentials.Config{
-		AccessKeyFile: strings.TrimSpace(getenv("NCLOUD_ACCESS_KEY_ID_FILE")),
-		SecretKeyFile: strings.TrimSpace(getenv("NCLOUD_SECRET_KEY_FILE")),
-		UseServerRole: useServerRole,
+		AccessKeyFile: c.AccessKeyFile,
+		SecretKeyFile: c.SecretKeyFile,
+		UseServerRole: c.UseServerRole,
 		Getenv:        getenv,
 	})
 	if err != nil {
@@ -51,33 +34,12 @@ func ncpSecretManagerFromEnv(getenv func(string) string) (controller.NcpSecretsP
 		return nil, "", err
 	}
 
-	p, err := ncpsm.New(ncpsm.Endpoint, creds, ncpsm.WithCache(ncpsm.CacheOptions{
-		TTL:        controller.ParseDurationOr(getenv("NCP_SM_TTL"), time.Minute),
-		MaxEntries: cacheMaxEntriesEnv(getenv, "NCP_CACHE_MAX_ENTRIES"),
-	}))
+	cache := ncpsm.CacheOptions{TTL: c.TTL, MaxEntries: c.CacheMaxEntries}
+	p, err := ncpsm.New(ncpsm.Endpoint, creds, ncpsm.WithCache(cache))
 	if err != nil {
 
 		return nil, "", err
 	}
 
 	return p, creds.Source(), nil
-}
-
-// boolEnv 비어 있으면 false. 값이 있는데 bool 이 아니면 에러다. 켜려던 기능이 오타 때문에 조용히
-// 꺼지면 안 되기 때문이다.
-func boolEnv(getenv func(string) string, key string) (bool, error) {
-
-	v := strings.TrimSpace(getenv(key))
-	if v == "" {
-
-		return false, nil
-	}
-
-	b, err := strconv.ParseBool(v)
-	if err != nil {
-
-		return false, fmt.Errorf("%s=%q is not a boolean", key, v)
-	}
-
-	return b, nil
 }

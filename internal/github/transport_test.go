@@ -17,11 +17,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	ovmetrics "github.com/octovault/octovault/internal/metrics"
+
+	"github.com/octovault/octovault/internal/apierr"
 )
 
-// Fetcher 와 AccessChecker 가 RateLimitGate 를 공유하면, 한쪽이 받은 rate limit 을 다른 쪽도 지켜
+// Fetcher 와 AccessChecker 가 TokenGate 를 공유하면, 한쪽이 받은 rate limit 을 다른 쪽도 지켜
 // 리셋 전에는 같은 토큰으로 요청을 보내지 않는다. 다른 토큰은 막지 않는다.
-func TestRateLimitGate_SharedBetweenFetcherAndChecker(t *testing.T) {
+func TestTokenGate_SharedBetweenFetcherAndChecker(t *testing.T) {
 	ctx := context.Background()
 
 	now := time.Unix(1_700_000_000, 0)
@@ -41,20 +43,20 @@ func TestRateLimitGate_SharedBetweenFetcherAndChecker(t *testing.T) {
 		return jsonResp(http.StatusOK, []any{}), nil
 	}
 
-	gate := NewRateLimitGate(clock)
+	gate := NewTokenGate(clock)
 	hc := &http.Client{Transport: stub}
 
-	f := NewFetcher(Options{HTTPClient: hc, RateLimitGate: gate})
-	c := NewAccessChecker(AccessOptions{HTTPClient: hc, RateLimitGate: gate})
+	f := NewFetcher(Options{HTTPClient: hc, TokenGate: gate})
+	c := NewAccessChecker(AccessOptions{HTTPClient: hc, TokenGate: gate})
 
-	_, _, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "limited")
+	_, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "limited")
 	_, limited := AsRateLimitError(err)
 	require.True(t, limited)
 	require.Len(t, stub.requests, 1)
 
 	now = now.Add(4 * time.Minute)
 
-	err = c.Check(ctx, "github.com/acme", "limited")
+	err = checkErr(c.CheckAccess(ctx, "github.com/acme", "limited"))
 	retryAfter, limited := RetryAfterFor(err)
 	require.True(t, limited)
 	require.Equal(t, 6*time.Minute, retryAfter, "RetryAfter 는 남은 시간이어야 한다")
@@ -62,7 +64,7 @@ func TestRateLimitGate_SharedBetweenFetcherAndChecker(t *testing.T) {
 	require.False(t, transient, "게이트의 거절은 전송 실패가 아니라 rate limit 이다")
 	require.Len(t, stub.requests, 1, "검증기도 리셋 전에는 요청을 보내지 않아야 한다")
 
-	require.NoError(t, c.Check(ctx, "github.com/acme", "other"))
+	require.NoError(t, checkErr(c.CheckAccess(ctx, "github.com/acme", "other")))
 	require.Len(t, stub.requests, 2, "다른 토큰은 막지 않는다")
 }
 
@@ -79,7 +81,7 @@ func TestAPIClient_SetsHeadersWithoutMutatingCallerClient(t *testing.T) {
 	hc := &http.Client{Transport: stub}
 	c := NewAccessChecker(AccessOptions{HTTPClient: hc, UserAgent: "ua-test"})
 
-	require.NoError(t, c.Check(ctx, "github.com/acme", "tok"))
+	require.NoError(t, checkErr(c.CheckAccess(ctx, "github.com/acme", "tok")))
 	require.Same(t, stub, hc.Transport, "호출자의 Transport 를 갈아끼우면 안 된다")
 
 	require.Len(t, stub.requests, 1)
@@ -109,7 +111,7 @@ func TestAPIClient_DoesNotSendTokenToOtherHosts(t *testing.T) {
 
 	c := NewAccessChecker(AccessOptions{HTTPClient: &http.Client{Transport: stub}})
 
-	require.NoError(t, c.Check(ctx, "github.com/acme", "secret-token"))
+	require.NoError(t, checkErr(c.CheckAccess(ctx, "github.com/acme", "secret-token")))
 	require.Len(t, stub.requests, 2)
 	require.Equal(t, "Bearer secret-token", stub.requests[0].Header.Get("Authorization"))
 	require.Empty(t, stub.requests[1].Header.Get("Authorization"))
@@ -127,7 +129,7 @@ func TestGateTransport_PassesNonRateLimit403BodyThrough(t *testing.T) {
 		return resp, nil
 	}
 
-	hc := newAPIClient(&http.Client{Transport: stub}, "https://api.github.com", "ua", NewRateLimitGate(nil))
+	hc := newAPIClient(&http.Client{Transport: stub}, "https://api.github.com", "ua", NewTokenGate(nil))
 
 	req, err := newRequest(context.Background(), "https://api.github.com/x", "contents", "tok")
 	require.NoError(t, err)
@@ -149,15 +151,17 @@ func TestResponseError_Classifies(t *testing.T) {
 		body     any
 		denied   bool
 		notFound bool
-		contains string
+		// temporary 다시 시도하면 결과가 달라질 수 있는 실패(apierr.IsTemporary).
+		temporary bool
+		contains  string
 	}{
 		{status: http.StatusUnauthorized, denied: true, contains: "401 unauthorized"},
 		{status: http.StatusForbidden, denied: true, contains: "403 forbidden"},
 		{status: http.StatusNotFound, denied: true, notFound: true, contains: "404 not found"},
 		{status: http.StatusBadRequest, denied: true, contains: "400 unexpected"},
 		{status: http.StatusUnprocessableEntity, denied: true, contains: "422 unexpected"},
-		{status: http.StatusRequestTimeout, contains: "408 unexpected"},
-		{status: http.StatusBadGateway, contains: "502 unexpected"},
+		{status: http.StatusRequestTimeout, temporary: true, contains: "408 Request Timeout"},
+		{status: http.StatusBadGateway, temporary: true, contains: "502 Bad Gateway"},
 	} {
 		t.Run(strconv.Itoa(tc.status)+"/"+tc.contains, func(t *testing.T) {
 
@@ -165,6 +169,7 @@ func TestResponseError_Classifies(t *testing.T) {
 			require.ErrorContains(t, err, tc.contains)
 			require.Equal(t, tc.denied, IsAccessDenied(err))
 			require.Equal(t, tc.notFound, errors.Is(err, errNotFound))
+			require.Equal(t, tc.temporary, apierr.IsTemporary(err))
 		})
 	}
 }
@@ -193,7 +198,7 @@ func TestAccessChecker_TooLargeBodyOnProbe_IsAccessDenied(t *testing.T) {
 
 	c := NewAccessChecker(AccessOptions{HTTPClient: &http.Client{Transport: stub}})
 
-	err := c.Check(ctx, "github.com/acme", "tok")
+	err := checkErr(c.CheckAccess(ctx, "github.com/acme", "tok"))
 	require.True(t, IsAccessDenied(err), "got %v", err)
 	require.NotErrorIs(t, err, errTooLarge)
 }
@@ -217,9 +222,34 @@ func TestAPIClient_KeepsTokenOnSameHostRedirect_IgnoringDefaultPortAndCase(t *te
 
 	c := NewAccessChecker(AccessOptions{BaseURL: "https://ghe.corp:443/api/v3", HTTPClient: &http.Client{Transport: stub}})
 
-	require.NoError(t, c.Check(ctx, "github.com/acme", "secret-token"))
+	require.NoError(t, checkErr(c.CheckAccess(ctx, "github.com/acme", "secret-token")))
 	require.Len(t, stub.requests, 2)
 	require.Equal(t, "Bearer secret-token", stub.requests[1].Header.Get("Authorization"))
+}
+
+// 같은 호스트라도 https 에서 http 로 리다이렉트되면 토큰을 붙이지 않는다. 평문으로 나가기 때문이다.
+func TestAPIClient_NoTokenOnSchemeDowngradeRedirect(t *testing.T) {
+
+	stub := &stubRT{t: t}
+	stub.handler = func(r *http.Request) (*http.Response, error) {
+		if r.URL.Scheme == "https" {
+
+			resp := jsonResp(http.StatusMovedPermanently, nil)
+			resp.Header.Set("Location", "http://ghe.corp/api/v3/orgs/acme/repos")
+
+			return resp, nil
+		}
+
+		return jsonResp(http.StatusOK, []any{}), nil
+	}
+
+	c := NewAccessChecker(AccessOptions{BaseURL: "https://ghe.corp/api/v3", HTTPClient: &http.Client{Transport: stub}})
+
+	_ = checkErr(c.CheckAccess(context.Background(), "github.com/acme", "secret-token"))
+	require.GreaterOrEqual(t, len(stub.requests), 2)
+	require.Equal(t, "Bearer secret-token", stub.requests[0].Header.Get("Authorization"))
+	require.Equal(t, "http", stub.requests[1].URL.Scheme)
+	require.Empty(t, stub.requests[1].Header.Get("Authorization"))
 }
 
 // base URL 에서 호스트를 알 수 없으면 리다이렉트된 요청에는 토큰을 붙이지 않는다.
@@ -238,7 +268,7 @@ func TestAPIClient_UnknownBaseHost_NoTokenOnRedirect(t *testing.T) {
 		return jsonResp(http.StatusOK, nil), nil
 	}
 
-	hc := newAPIClient(&http.Client{Transport: stub}, "", "ua", NewRateLimitGate(nil))
+	hc := newAPIClient(&http.Client{Transport: stub}, "", "ua", NewTokenGate(nil))
 
 	req, err := newRequest(context.Background(), "https://api.github.com/x", "contents", "secret-token")
 	require.NoError(t, err)
@@ -270,7 +300,8 @@ func TestDo_CountsOneRequestPerCall_NotPerRedirectHop(t *testing.T) {
 		return jsonResp(http.StatusOK, nil), nil
 	}
 
-	hc := newAPIClient(&http.Client{Transport: stub}, "https://api.github.com", "ua", NewRateLimitGate(nil))
+	hc := newAPIClient(&http.Client{Transport: stub}, "https://api.github.com", "ua", NewTokenGate(nil))
+	ok, moved := requestsSince(kind, "200"), requestsSince(kind, "301")
 
 	req, err := newRequest(context.Background(), "https://api.github.com/old", kind, "tok")
 	require.NoError(t, err)
@@ -280,8 +311,8 @@ func TestDo_CountsOneRequestPerCall_NotPerRedirectHop(t *testing.T) {
 	drainAndClose(resp)
 
 	require.Len(t, stub.requests, 2)
-	require.Equal(t, 1.0, counterValue(ovmetrics.RequestsTotal.WithLabelValues(kind, "200")))
-	require.Equal(t, 0.0, counterValue(ovmetrics.RequestsTotal.WithLabelValues(kind, "301")))
+	require.Equal(t, 1.0, ok())
+	require.Equal(t, 0.0, moved())
 }
 
 // rate limit 으로 거절된 응답도 한 번 센다. 게이트가 보내지 않고 거절한 요청은 세지 않는다.
@@ -300,7 +331,8 @@ func TestDo_CountsRateLimitedResponseOnce_NotGateRefusals(t *testing.T) {
 		return resp, nil
 	}
 
-	hc := newAPIClient(&http.Client{Transport: stub}, "https://api.github.com", "ua", NewRateLimitGate(func() time.Time { return now }))
+	hc := newAPIClient(&http.Client{Transport: stub}, "https://api.github.com", "ua", NewTokenGate(func() time.Time { return now }))
+	limited := requestsSince(kind, "403")
 
 	for range 2 {
 
@@ -313,7 +345,17 @@ func TestDo_CountsRateLimitedResponseOnce_NotGateRefusals(t *testing.T) {
 	}
 
 	require.Len(t, stub.requests, 1)
-	require.Equal(t, 1.0, counterValue(ovmetrics.RequestsTotal.WithLabelValues(kind, "403")))
+	require.Equal(t, 1.0, limited())
+}
+
+// requestsSince 지금부터 센 요청 수를 돌려주는 함수. 지표는 프로세스 전역이라 -count 로 반복하면 이전 실행의
+// 값이 남아 있으므로 차이로 본다.
+func requestsSince(kind, code string) func() float64 {
+
+	c := ovmetrics.RequestsTotal.WithLabelValues(kind, code)
+	start := counterValue(c)
+
+	return func() float64 { return counterValue(c) - start }
 }
 
 func counterValue(c prometheus.Counter) float64 {

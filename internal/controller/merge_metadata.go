@@ -93,6 +93,6 @@ func (r *OctoVaultReconciler) warnReservedKeys(ctx context.Context, ov *octovaul
 	}
 
 	logf.FromContext(ctx).Info("values.yaml sets keys reserved for the controller; they are ignored", "keys", joined)
-	r.Recorder.Eventf(ov, corev1.EventTypeWarning, "ReservedKeysIgnored",
+	r.Recorder.Eventf(ov, nil, corev1.EventTypeWarning, "ReservedKeysIgnored", ActionSync,
 		"values.yaml metadata keys in the octovault.it domain are reserved for the controller and were ignored: %s", joined)
 }

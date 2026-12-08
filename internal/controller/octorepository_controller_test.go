@@ -5,11 +5,10 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"os"
 	"testing"
 	"time"
 
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 
 	"github.com/stretchr/testify/require"
 
@@ -145,8 +144,7 @@ func TestOctoRepository_InvalidOrganization(t *testing.T) {
 	cl := fakeClientRepo(t, scheme, orepo)
 	r := &OctoRepositoryReconciler{
 		Client:   cl,
-		Scheme:   scheme,
-		Recorder: record.NewFakeRecorder(64),
+		Recorder: events.NewFakeRecorder(64),
 	}
 
 	res, err := r.Reconcile(ctx, reconcile.Request{
@@ -183,8 +181,7 @@ func TestOctoRepository_SecretNotFound(t *testing.T) {
 	cl := fakeClientRepo(t, scheme, orepo)
 	r := &OctoRepositoryReconciler{
 		Client:   cl,
-		Scheme:   scheme,
-		Recorder: record.NewFakeRecorder(64),
+		Recorder: events.NewFakeRecorder(64),
 	}
 
 	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}})
@@ -199,7 +196,7 @@ func TestOctoRepository_SecretNotFound(t *testing.T) {
 	ready := getReady(got.Status.Conditions)
 	require.NotNil(t, ready)
 	require.Equal(t, metav1.ConditionFalse, ready.Status)
-	require.Equal(t, "SecretNotFound", ready.Reason)
+	require.Equal(t, octovaultv1alpha1.ReasonCredentialsNotFound, ready.Reason)
 }
 
 func TestOctoRepository_SecretMissingPassword(t *testing.T) {
@@ -207,7 +204,7 @@ func TestOctoRepository_SecretMissingPassword(t *testing.T) {
 	scheme := schemeForRepoTests(t)
 
 	sec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "creds", Namespace: "devops"},
+		ObjectMeta: metav1.ObjectMeta{Name: "creds", Namespace: "devops", Labels: map[string]string{LabelRepo: LabelRepoTrue}},
 	}
 	orepo := &octovaultv1alpha1.OctoRepository{
 		ObjectMeta: metav1.ObjectMeta{Name: "orepo"},
@@ -223,8 +220,7 @@ func TestOctoRepository_SecretMissingPassword(t *testing.T) {
 	cl := fakeClientRepo(t, scheme, sec, orepo)
 	r := &OctoRepositoryReconciler{
 		Client:   cl,
-		Scheme:   scheme,
-		Recorder: record.NewFakeRecorder(64),
+		Recorder: events.NewFakeRecorder(64),
 	}
 
 	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}})
@@ -235,7 +231,7 @@ func TestOctoRepository_SecretMissingPassword(t *testing.T) {
 	var got octovaultv1alpha1.OctoRepository
 	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: "orepo"}, &got))
 	require.Equal(t, octovaultv1alpha1.OctoRepoPhaseFailed, got.Status.Phase)
-	require.Equal(t, "secret missing password", got.Status.Message)
+	require.Equal(t, `Secret devops/creds for OctoRepository "orepo": missing 'password' key`, got.Status.Message)
 	ready := getReady(got.Status.Conditions)
 	require.NotNil(t, ready)
 	require.Equal(t, "SecretMissingPassword", ready.Reason)
@@ -247,7 +243,7 @@ func TestOctoRepository_SecretInvalidBase64(t *testing.T) {
 	scheme := schemeForRepoTests(t)
 
 	sec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "creds", Namespace: "devops"},
+		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: "creds", Namespace: "devops"},
 		Data: map[string][]byte{
 			"password":         []byte("%%%not-base64%%%"),
 			"passwordEncoding": []byte("base64"),
@@ -267,8 +263,7 @@ func TestOctoRepository_SecretInvalidBase64(t *testing.T) {
 	cl := fakeClientRepo(t, scheme, sec, orepo)
 	r := &OctoRepositoryReconciler{
 		Client:   cl,
-		Scheme:   scheme,
-		Recorder: record.NewFakeRecorder(64),
+		Recorder: events.NewFakeRecorder(64),
 	}
 
 	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}})
@@ -291,7 +286,7 @@ func TestOctoRepository_AccessDenied(t *testing.T) {
 
 	// Secret with password
 	sec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "creds", Namespace: "devops"},
+		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: "creds", Namespace: "devops"},
 		Data:       map[string][]byte{"password": []byte("dummy")},
 	}
 	orepo := &octovaultv1alpha1.OctoRepository{
@@ -308,8 +303,7 @@ func TestOctoRepository_AccessDenied(t *testing.T) {
 	cl := fakeClientRepo(t, scheme, sec, orepo)
 	r := &OctoRepositoryReconciler{
 		Client:   cl,
-		Scheme:   scheme,
-		Recorder: record.NewFakeRecorder(64),
+		Recorder: events.NewFakeRecorder(64),
 		Checker:  testChecker(),
 	}
 
@@ -340,7 +334,7 @@ func TestOctoRepository_TransientCheckFailure_NotAccessDenied(t *testing.T) {
 	scheme := schemeForRepoTests(t)
 
 	sec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "creds", Namespace: "devops"},
+		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: "creds", Namespace: "devops"},
 		Data:       map[string][]byte{"password": []byte("dummy")},
 	}
 	orepo := &octovaultv1alpha1.OctoRepository{
@@ -357,8 +351,7 @@ func TestOctoRepository_TransientCheckFailure_NotAccessDenied(t *testing.T) {
 	cl := fakeClientRepo(t, scheme, sec, orepo)
 	r := &OctoRepositoryReconciler{
 		Client:   cl,
-		Scheme:   scheme,
-		Recorder: record.NewFakeRecorder(64),
+		Recorder: events.NewFakeRecorder(64),
 		Checker:  testChecker(),
 	}
 
@@ -371,7 +364,7 @@ func TestOctoRepository_TransientCheckFailure_NotAccessDenied(t *testing.T) {
 	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}})
 	require.NoError(t, err)
 	require.Greater(t, int64(res.RequeueAfter), int64(0))
-	require.LessOrEqual(t, res.RequeueAfter, ghclient.DefaultAccessTransientTTL)
+	require.LessOrEqual(t, res.RequeueAfter, ghclient.DefaultAccessTransientTTL+time.Duration(float64(ghclient.DefaultAccessTransientTTL)*PollJitterFactor))
 	require.Greater(t, res.RequeueAfter, ghclient.DefaultAccessTransientTTL-5*time.Second, "Checker 가 결과를 캐시하는 기간이 끝날 때 다시 검증한다")
 
 	var got octovaultv1alpha1.OctoRepository
@@ -379,7 +372,8 @@ func TestOctoRepository_TransientCheckFailure_NotAccessDenied(t *testing.T) {
 	ready := getReady(got.Status.Conditions)
 	require.NotNil(t, ready)
 	require.Equal(t, "AccessCheckFailed", ready.Reason)
-	require.Equal(t, metav1.ConditionFalse, ready.Status)
+	require.Equal(t, metav1.ConditionUnknown, ready.Status, "a 503 says nothing about the token")
+	require.Equal(t, octovaultv1alpha1.OctoRepoPhasePending, got.Status.Phase, "a temporary failure keeps the phase")
 	require.Equal(t, `cannot verify organization "octovault": 503 Service Unavailable`, got.Status.Message)
 }
 
@@ -399,7 +393,7 @@ func TestOctoRepository_DotOwner_InvalidOrganization(t *testing.T) {
 			}
 
 			cl := fakeClientRepo(t, scheme, orepo)
-			r := &OctoRepositoryReconciler{Client: cl, Scheme: scheme, Recorder: record.NewFakeRecorder(64)}
+			r := &OctoRepositoryReconciler{Client: cl, Recorder: events.NewFakeRecorder(64)}
 
 			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}})
 			require.NoError(t, err)
@@ -418,7 +412,7 @@ func TestOctoRepository_Success_Synced(t *testing.T) {
 	scheme := schemeForRepoTests(t)
 
 	sec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "creds", Namespace: "devops"},
+		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: "creds", Namespace: "devops"},
 		// use Data to mimic persisted secret
 		Data: map[string][]byte{
 			"password": []byte("dummy"),
@@ -438,8 +432,7 @@ func TestOctoRepository_Success_Synced(t *testing.T) {
 	cl := fakeClientRepo(t, scheme, sec, orepo)
 	r := &OctoRepositoryReconciler{
 		Client:   cl,
-		Scheme:   scheme,
-		Recorder: record.NewFakeRecorder(64),
+		Recorder: events.NewFakeRecorder(64),
 		Checker:  testChecker(),
 	}
 
@@ -466,12 +459,9 @@ func TestOctoRepository_Success_Synced(t *testing.T) {
 }
 
 // Optionally, ensure poll interval env var is respected (non-critical)
-func TestOctoRepository_PollInterval_FromEnv(t *testing.T) {
-	_ = os.Setenv("GIT_CRED_TTL", "2m")
-	defer func() {
-		_ = os.Unsetenv("GIT_CRED_TTL")
-	}()
+// 재검증 주기는 main 이 GIT_CRED_TTL 로 넘긴다. 넘기지 않으면 기본값이다.
+func TestOctoRepository_RecheckInterval(t *testing.T) {
 
-	// 이 테스트는 단순 존재 확인용으로 두고, 실제 값 비교는 생략한다.
-	require.NotZero(t, pollInterval)
+	require.Equal(t, DefaultCredentialRecheckInterval, (&OctoRepositoryReconciler{}).recheckInterval())
+	require.Equal(t, 2*time.Minute, (&OctoRepositoryReconciler{RecheckInterval: 2 * time.Minute}).recheckInterval())
 }

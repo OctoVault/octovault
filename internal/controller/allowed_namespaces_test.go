@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -40,7 +40,7 @@ func reconcileWithNamespacePolicy(t *testing.T, ovNS string, allowed []string, r
 	scheme := newScheme(t)
 
 	cred := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "cred", Namespace: credNS},
+		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: "cred", Namespace: credNS},
 		Data:       map[string][]byte{"password": []byte("dummy")},
 	}
 	orepo := &octovaultv1alpha1.OctoRepository{
@@ -64,8 +64,7 @@ func reconcileWithNamespacePolicy(t *testing.T, ovNS string, allowed []string, r
 	cl := newFakeClient(t, scheme, cred, orepo, ov)
 	rec := &OctoVaultReconciler{
 		Client:   cl,
-		Scheme:   scheme,
-		Recorder: record.NewFakeRecorder(64),
+		Recorder: events.NewFakeRecorder(64),
 		Git:      &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"},
 
 		RequireAllowedNamespaces: requireList,
@@ -147,8 +146,7 @@ func TestOctoVault_AllowedNamespaces_RejectsBeforeReadingCredentials(t *testing.
 	})
 	rec := &OctoVaultReconciler{
 		Client:   cl,
-		Scheme:   scheme,
-		Recorder: record.NewFakeRecorder(64),
+		Recorder: events.NewFakeRecorder(64),
 		Git:      &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"},
 	}
 
@@ -194,7 +192,7 @@ func TestOctoVault_RequireAllowedNamespaces_EmptyIsRejected(t *testing.T) {
 
 	assert.Equal(t, octovaultv1alpha1.OVPhaseFailed, updated.Status.Phase)
 	require.NotEmpty(t, updated.Status.Conditions)
-	assert.Equal(t, ReasonNamespaceNotAllowed, updated.Status.Conditions[0].Reason)
+	assert.Equal(t, octovaultv1alpha1.ReasonNamespaceNotAllowed, updated.Status.Conditions[0].Reason)
 	assert.Contains(t, updated.Status.Conditions[0].Message, "has no allowedNamespaces and the controller requires them")
 	assert.Contains(t, updated.Status.Conditions[0].Message, `"team-a"`)
 

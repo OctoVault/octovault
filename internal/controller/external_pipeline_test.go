@@ -34,7 +34,7 @@ func TestResolveExternalItem_ReasonsAndMessagesAreUnchanged(t *testing.T) {
 		{"sm fetch", &OctoVaultReconciler{AwsSM: &fakeAwsSM{err: boom}}, valuesItem{Type: "AwsSecretManager", Name: "n"},
 			"AwsSecretFetchFailed", `failed to fetch from AWS secret manager "n": boom`},
 		{"sm jsonKey", &OctoVaultReconciler{AwsSM: &fakeAwsSM{value: "plain"}}, valuesItem{Type: "AwsSecretManager", Name: "n", JSONKey: "a"},
-			"AWSSecretJSONKeyError", `aws secret "n" jsonKey="a": parse json: invalid character 'p' looking for beginning of value`},
+			"AWSSecretJSONKeyError", `aws secret "n" jsonKey="a": parse json: value is not valid JSON (syntax error at byte 1)`},
 
 		{"ps not configured", &OctoVaultReconciler{}, valuesItem{Type: "AwsParameterStore", Name: "n"},
 			"ExternalSourceUnavailable", `AwsParameterStore provider unavailable for "K"`},
@@ -43,9 +43,9 @@ func TestResolveExternalItem_ReasonsAndMessagesAreUnchanged(t *testing.T) {
 		{"ps fetch", &OctoVaultReconciler{AwsPS: &fakeAwsPS{err: boom}}, valuesItem{Type: "ParameterStore", Name: "n"},
 			"ExternalSourceFetchFailed", `failed to fetch from AWS parameter store "n": boom`},
 		{"ps jsonKey", &OctoVaultReconciler{AwsPS: &fakeAwsPS{value: "plain"}}, valuesItem{Type: "AwsParameterStore", Name: "n", JSONKey: "a"},
-			"ExternalJSONExtractFailed", `aws parameter "n" jsonKey="a": parse json: invalid character 'p' looking for beginning of value`},
+			"ExternalJSONExtractFailed", `aws parameter "n" jsonKey="a": parse json: value is not valid JSON (syntax error at byte 1)`},
 		{"ps rejects stage", &OctoVaultReconciler{AwsPS: &fakeAwsPS{}}, valuesItem{Type: "AwsParameterStore", Name: "n", Stage: "active"},
-			"InvalidData", `data item "K": stage is only supported for NcpSecretManager`},
+			"InvalidData", `data item "K": stage is not supported for data.type AwsParameterStore`},
 
 		{"ncp not configured", &OctoVaultReconciler{}, valuesItem{Type: "NcpSecretManager", Name: "n"},
 			"NcpNotConfigured", "NcpSecretManager type requires the controller to be configured with NCP Secret Manager (NCP_SM_ENABLED=true and credentials)"},
@@ -54,7 +54,7 @@ func TestResolveExternalItem_ReasonsAndMessagesAreUnchanged(t *testing.T) {
 		{"ncp fetch", &OctoVaultReconciler{NcpSM: &fakeNcpProvider{err: boom}}, valuesItem{Type: "NcpSecretManager", Name: "n"},
 			"NcpSecretFetchFailed", `failed to fetch from NCP secret manager "n": boom`},
 		{"ncp jsonKey", &OctoVaultReconciler{NcpSM: &fakeNcpProvider{values: notJSON}}, valuesItem{Type: "NcpSecretManager", Name: "n", JSONKey: "a"},
-			"NcpSecretJSONKeyError", `ncp secret "n" jsonKey="a": parse json: invalid character 'p' looking for beginning of value`},
+			"NcpSecretJSONKeyError", `ncp secret "n" jsonKey="a": parse json: value is not valid JSON (syntax error at byte 1)`},
 
 		{"unknown type", &OctoVaultReconciler{}, valuesItem{Type: "Vault", Name: "n"},
 			"UnsupportedDataType", `unsupported data.type "Vault" for key "K"`},
@@ -68,9 +68,9 @@ func TestResolveExternalItem_ReasonsAndMessagesAreUnchanged(t *testing.T) {
 	}
 }
 
-// jsonKey 규칙은 provider 마다 다르다. NCP 는 평평한 key-value 라 점이 든 최상위 키를 먼저 찾고,
-// AWS 는 점(.) 경로만 따른다. 추출은 provider 가 아니라 파이프라인이 한다.
-func TestResolveExternalItem_JSONKeyRulePerProvider(t *testing.T) {
+// jsonKey 규칙은 모든 provider 가 같다. 점이 든 최상위 키를 먼저 찾고, 없으면 점(.) 경로를 따른다.
+// 추출은 provider 가 아니라 파이프라인이 한다.
+func TestResolveExternalItem_JSONKeyRuleIsShared(t *testing.T) {
 
 	ctx := noAllowlistCtx()
 	doc := `{"db.password":"flat","db":{"password":"nested"}}`
@@ -82,7 +82,7 @@ func TestResolveExternalItem_JSONKeyRulePerProvider(t *testing.T) {
 		NcpSM: &fakeNcpProvider{values: map[string]map[string]string{"n": {"active": doc}}},
 	}
 
-	for typ, want := range map[string]string{"AwsSecretManager": "nested", "AwsParameterStore": "nested", "NcpSecretManager": "flat"} {
+	for typ, want := range map[string]string{"AwsSecretManager": "flat", "AwsParameterStore": "flat", "NcpSecretManager": "flat"} {
 
 		val, _, f := rec.resolveSecretItem(ctx, "K", it(typ))
 		require.Nil(t, f, typ)

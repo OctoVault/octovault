@@ -29,7 +29,6 @@ func TestUserValuesAreQuoted(t *testing.T) {
 				"AWS_PS_TTL":   tricky,
 			},
 			"extraArgs": []string{"--zap-log-level=" + tricky},
-			"probes":    map[string]any{"healthz": tricky},
 		},
 		"metrics": map[string]any{"existingSecret": tricky, "certPath": tricky},
 		"image":   map[string]any{"repository": tricky, "tag": tricky, "pullPolicy": tricky},
@@ -50,7 +49,6 @@ func TestUserValuesAreQuoted(t *testing.T) {
 		assert.Equal(t, tricky, env[name].Value, name)
 	}
 	assert.Contains(t, c.Args, "--zap-log-level="+tricky)
-	assert.Contains(t, c.Args, "--health-probe-bind-address="+tricky)
 	assert.Contains(t, c.Args, "--metrics-cert-path="+tricky)
 }
 
@@ -124,7 +122,6 @@ func TestNullFlagValueFails(t *testing.T) {
 		values map[string]any
 	}{
 		{"leaderElection.enabled", map[string]any{"leaderElection": map[string]any{"enabled": nil}}},
-		{"controller.probes.healthz", map[string]any{"controller": map[string]any{"probes": map[string]any{"healthz": nil}}}},
 		{"controller.enableHTTP2", map[string]any{"controller": map[string]any{"enableHTTP2": nil}}},
 		{"controller.metrics.secure", map[string]any{"controller": map[string]any{"metrics": map[string]any{"secure": nil}}}},
 		{"controller.metrics.port", map[string]any{"controller": map[string]any{"metrics": map[string]any{"port": nil}}}},

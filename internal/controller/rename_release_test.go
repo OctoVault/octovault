@@ -48,7 +48,7 @@ func TestOctoVault_TargetRename_ReleasesPreviousTarget(t *testing.T) {
 
 			rec, cl, ov := newOwnershipReconciler(t, tc.values, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: ownershipNS}})
 			lists := 0
-			rec.TargetSecrets = listCountingCache{src: cl, lists: &lists}
+			rec.TargetMetadata = listCountingCache{src: cl, lists: &lists}
 			ctx := context.Background()
 
 			reconcileOwnership(t, rec, cl, ov)
@@ -138,20 +138,20 @@ func TestOctoVault_TargetRename_ReleaseFailureIsReported(t *testing.T) {
 
 	failing := true
 	rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
-		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 			if failing && obj.GetName() == ownershipTarget {
 
 				return errors.New("apiserver unavailable")
 			}
 
-			return c.Update(ctx, obj, opts...)
+			return c.Patch(ctx, obj, patch, opts...)
 		},
 	})
 
 	_, failed := reconcileOwnership(t, rec, cl, ov)
 	ready := meta.FindStatusCondition(failed.Status.Conditions, CondReady)
 	require.NotNil(t, ready)
-	assert.Equal(t, ReasonStaleTargetCleanupFailed, ready.Reason)
+	assert.Equal(t, octovaultv1alpha1.ReasonStaleTargetCleanupFailed, ready.Reason)
 	assert.Contains(t, ready.Message, "apiserver unavailable")
 
 	failing = false

@@ -35,7 +35,7 @@ func TestOctoVault_Secret_EmptyKey_BacksOffWithoutError(t *testing.T) {
 
 	res, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 	require.NoError(t, err)
-	assert.Equal(t, DefaultPollInterval, res.RequeueAfter)
+	assertRequeueAfter(t, DefaultPollInterval, res.RequeueAfter)
 
 	var updated octovaultv1alpha1.OctoVault
 	require.NoError(t, cl.Get(ctx, key, &updated))

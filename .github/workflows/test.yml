@@ -53,7 +53,7 @@ jobs:
       - name: Set up Helm (chart render tests in test/chart)
         uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
         with:
-          version: v3.17.0
+          version: v3.17.0 # helm_chart.yaml 의 패키징과 같은 버전
 
       # make test 는 manifests/generate/fmt 로 파일을 고쳐 쓴 뒤 테스트하므로, 커밋된 생성물이 낡았어도
       # CI 안에서 조용히 고쳐지고 통과한다. 테스트 전에 생성물이 커밋과 같은지 먼저 확인한다.

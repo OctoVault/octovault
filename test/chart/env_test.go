@@ -36,7 +36,6 @@ func TestEnv_Defaults(t *testing.T) {
 	assert.Equal(t, "main", env["GIT_REF"].Value)
 	assert.Equal(t, "false", env["GIT_REVISION_FROM_COMMIT"].Value)
 	assert.Equal(t, "1024", env["AWS_CACHE_MAX_ENTRIES"].Value)
-	assert.NotContains(t, env, "GIT_SCHEMA_FILE", "rendered only when set")
 	for name := range env {
 
 		assert.NotRegexp(t, "^(NCP|NCLOUD)_", name, "NCP is off by default")
@@ -46,17 +45,17 @@ func TestEnv_Defaults(t *testing.T) {
 func TestEnv_ExtraEnvOverridesChartValue(t *testing.T) {
 
 	c := manager(t, deployment(t, map[string]any{"controller": map[string]any{
-		"env": map[string]any{"GIT_SCHEMA_FILE": "values.schema.json"},
+		"env": map[string]any{"GIT_API_URL": "https://ghe.example.com/api/v3"},
 		"extraEnv": []any{
 			map[string]any{"name": "GIT_REF", "value": "develop"},
-			map[string]any{"name": "GIT_SCHEMA_FILE", "value": "other.json"},
+			map[string]any{"name": "GIT_API_URL", "value": "https://other.example.com/api/v3"},
 			map[string]any{"name": "MAX_WORKERS", "value": 4},
 		},
 	}}))
 	env := envOf(t, c) // 중복이면 실패한다.
 
 	assert.Equal(t, "develop", env["GIT_REF"].Value)
-	assert.Equal(t, "other.json", env["GIT_SCHEMA_FILE"].Value)
+	assert.Equal(t, "https://other.example.com/api/v3", env["GIT_API_URL"].Value)
 	assert.Equal(t, "4", env["MAX_WORKERS"].Value)
 }
 
@@ -307,4 +306,21 @@ func TestEnv_IntegerSettings(t *testing.T) {
 
 	assertRejected(t, map[string]any{"controller": map[string]any{"env": map[string]any{"MAX_WORKERS": 1.5}}},
 		"controller.env.MAX_WORKERS", "non-integer value 1.5")
+}
+
+// controller.env 의 모든 키가 컨테이너에 도착한다. 예전에는 차트가 아는 키만 렌더링해, 예를 들어
+// --set controller.env.REQUIRE_ALLOWED_NAMESPACES=true 가 조용히 빠졌다.
+func TestEnv_RendersEveryKey(t *testing.T) {
+
+	env := envOf(t, manager(t, deployment(t, map[string]any{"controller": map[string]any{
+		"env": map[string]any{"REQUIRE_ALLOWED_NAMESPACES": true, "NCP_SM_TTL": "5m", "GIT_REF": "dev"},
+	}})))
+
+	assert.Equal(t, "true", env["REQUIRE_ALLOWED_NAMESPACES"].Value)
+	assert.Equal(t, "5m", env["NCP_SM_TTL"].Value)
+	assert.Equal(t, "dev", env["GIT_REF"].Value)
+
+	out, err := render(t, map[string]any{"controller": map[string]any{"env": map[string]any{"BAD NAME": "x"}}})
+	require.Error(t, err, out)
+	assert.Contains(t, out, "not a valid environment variable name")
 }

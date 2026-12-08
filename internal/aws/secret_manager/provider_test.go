@@ -241,7 +241,8 @@ func TestCacheExpiry(t *testing.T) {
 			},
 		},
 	}
-	p := newTestProvider(t, fh, CacheOptions{TTL: 30 * time.Millisecond})
+	var clock atomic.Int64
+	p := newTestProvider(t, fh, CacheOptions{TTL: time.Minute, Now: func() time.Time { return time.Unix(0, clock.Load()) }})
 
 	// 1회 호출 → 네트워크
 	if _, _, err := p.GetSecret(context.Background(), "ttl/secret"); err != nil {
@@ -256,7 +257,7 @@ func TestCacheExpiry(t *testing.T) {
 	}
 
 	// TTL 지나면 다시 호출
-	time.Sleep(40 * time.Millisecond)
+	clock.Add(int64(time.Minute))
 	if _, _, err := p.GetSecret(context.Background(), "ttl/secret"); err != nil {
 		t.Fatalf("GetSecret after expiry failed: %v", err)
 	}
@@ -313,3 +314,31 @@ func TestCacheSizeIsConfigurableAndEvictionsAreCounted(t *testing.T) {
 // ---- helpers ----
 
 func contains(s, sub string) bool { return bytes.Contains([]byte(s), []byte(sub)) }
+
+// 돌려준 값을 호출자가 고쳐도 캐시한 값은 그대로여야 한다.
+func TestGetSecret_ReturnedValueIsACopy(t *testing.T) {
+
+	fh := &fakeHTTPClient{
+		defaultHandler: func(secretID string) *http.Response {
+			return httpResponse(200, nil, map[string]any{"Name": secretID, "SecretString": "v", "VersionId": "v1"})
+		},
+	}
+	p := newTestProvider(t, fh, CacheOptions{TTL: time.Minute})
+
+	v1, _, err := p.GetSecret(context.Background(), "s")
+	if err != nil {
+
+		t.Fatalf("GetSecret failed: %v", err)
+	}
+	v1[0] = 'X'
+
+	v2, _, err := p.GetSecret(context.Background(), "s")
+	if err != nil {
+
+		t.Fatalf("GetSecret(2) failed: %v", err)
+	}
+	if string(v2) != "v" {
+
+		t.Fatalf("cached value changed through a returned slice: %q", v2)
+	}
+}

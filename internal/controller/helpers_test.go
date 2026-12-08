@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -38,4 +39,12 @@ func TestDataHashes(t *testing.T) {
 
 	short := sha256.Sum256([]byte("values"))
 	assert.Equal(t, hex.EncodeToString(short[:])[:8], shortSHA([]byte("values")))
+}
+
+// assertRequeueAfter 다음 reconcile 까지의 시간이 want 에 jitter(PollJitterFactor)만 더해졌는지 본다.
+func assertRequeueAfter(t *testing.T, want, got time.Duration, msgAndArgs ...any) {
+	t.Helper()
+
+	assert.GreaterOrEqual(t, got, want, msgAndArgs...)
+	assert.LessOrEqual(t, got, want+time.Duration(float64(want)*PollJitterFactor), msgAndArgs...)
 }

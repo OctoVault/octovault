@@ -27,10 +27,17 @@ import (
 // 컨트롤러가 --require-allowed-namespaces 로 빈 목록을 거부할 때도 유효하다.
 const AllNamespaces = "*"
 
+// OctoRepositoryPhase OctoRepository 검증의 요약. 자세한 상태는 Ready condition 에 있다.
+// +kubebuilder:validation:Enum=Pending;Synced;Failed
+type OctoRepositoryPhase string
+
 const (
-	OctoRepoPhasePending string = "Pending"
-	OctoRepoPhaseSynced  string = "Synced"
-	OctoRepoPhaseFailed  string = "Failed"
+	// OctoRepoPhasePending 아직 검증 결과가 없다.
+	OctoRepoPhasePending OctoRepositoryPhase = "Pending"
+	// OctoRepoPhaseSynced 마지막 검증이 성공했다. 이후의 일시적 실패(Ready=Unknown)에도 유지된다.
+	OctoRepoPhaseSynced OctoRepositoryPhase = "Synced"
+	// OctoRepoPhaseFailed 고쳐야 하는 실패(Ready=False).
+	OctoRepoPhaseFailed OctoRepositoryPhase = "Failed"
 )
 
 // OctoRepositorySpec defines the desired state of OctoRepository
@@ -125,6 +132,9 @@ type ExternalSecretRule struct {
 	// "**" is allowed nowhere else, and no glob character may come before it). Any other pattern
 	// is matched segment by segment, split at "/", with path.Match globs, so nothing in it
 	// matches "/". A malformed glob matches nothing.
+	// An AWS name given as an ARN (which can point at another account) is matched only by a
+	// pattern that starts with "arn:" (or by "**" alone): the five fields before the resource are
+	// matched one by one, and the resource like a name.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=2048
 	// +kubebuilder:validation:Pattern=`^([^*?\[\\]*\*\*|(\*?[^*])*\*?)$`
@@ -152,16 +162,19 @@ type OctoRepositoryStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
-	Phase            string             `json:"phase,omitempty"` // Pending | Synced | Failed
-	Message          string             `json:"message,omitempty"`
-	Conditions       []metav1.Condition `json:"conditions,omitempty"`
-	SyncedSecretName string             `json:"syncedSecretName,omitempty"`
-	LastCheckedTime  *metav1.Time       `json:"lastCheckedTime,omitempty"`
+	Phase            OctoRepositoryPhase `json:"phase,omitempty"`
+	Message          string              `json:"message,omitempty"`
+	Conditions       []metav1.Condition  `json:"conditions,omitempty"`
+	SyncedSecretName string              `json:"syncedSecretName,omitempty"`
+
+	// LastHandledReconcileAt 마지막으로 처리한 reconcile.octovault.it/requestedAt annotation 의 값.
+	// +optional
+	LastHandledReconcileAt string `json:"lastHandledReconcileAt,omitempty"`
 }
 
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Cluster,shortName=orepo;or
-// +kubebuilder:metadata:annotations="octovault.it/schema-revision=2"
+// +kubebuilder:metadata:annotations="octovault.it/schema-revision=3"
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Owner",type=string,JSONPath=`.spec.organization`
 // +kubebuilder:printcolumn:name="Secret",type=string,JSONPath=`.spec.credentialsRef.name`
@@ -190,9 +203,4 @@ type OctoRepositoryList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []OctoRepository `json:"items"`
-}
-
-func init() {
-
-	SchemeBuilder.Register(&OctoRepository{}, &OctoRepositoryList{})
 }

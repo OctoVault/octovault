@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -14,6 +13,8 @@ import (
 
 	"github.com/octovault/octovault/internal/lru"
 	ovmetrics "github.com/octovault/octovault/internal/metrics"
+
+	"github.com/octovault/octovault/internal/apierr"
 )
 
 const (
@@ -38,20 +39,20 @@ const (
 )
 
 type AccessOptions struct {
-	BaseURL      string
-	HTTPClient   *http.Client
-	UserAgent    string
+	BaseURL      string       // 비우면 DefaultBaseURL
+	HTTPClient   *http.Client // nil 이면 probeTimeout 을 건 클라이언트
+	UserAgent    string       // 비우면 DefaultUserAgent
 	TTL          time.Duration
 	NegativeTTL  time.Duration
 	TransientTTL time.Duration
 	CacheEntries int
 
-	// RateLimitGate 토큰별 rate limit 기억. Fetcher 와 같은 값을 넘기면 한쪽이 받은 제한을 함께 지킨다.
+	// TokenGate 토큰별 rate limit 기억. Fetcher 와 같은 값을 넘기면 한쪽이 받은 제한을 함께 지킨다.
 	// nil 이면 실제 시계를 쓰는 이 검증기 전용 게이트를 만든다.
 	//
 	// 검증기의 시계(캐시 TTL)도 이 게이트의 시계다. 시계를 따로 받으면 캐시 만료와 rate limit 해제가
-	// 서로 다른 시계로 계산된다. 테스트는 NewRateLimitGate(가짜 시계)를 넘긴다.
-	RateLimitGate *RateLimitGate
+	// 서로 다른 시계로 계산된다. 테스트는 NewTokenGate(가짜 시계)를 넘긴다.
+	TokenGate *TokenGate
 }
 
 // AccessChecker 조직/사용자 접근 권한 검증기.
@@ -126,7 +127,7 @@ type TransientAccessError struct {
 	// 재시도할 때마다 status 를 다시 쓰고 이벤트를 새로 남긴다.
 	Cause string
 
-	// Err 원본 에러. 로그용이며 HTTP 상태 코드로 실패한 경우 nil 이다.
+	// Err 원본 에러(apierr.Error). 원본 전송 에러는 apierr.Detail 로 꺼내 로그에 남긴다.
 	Err error
 
 	// RetryAfter 다음 검증까지 기다릴 시간. 캐시에서 꺼낼 때 남은 시간으로 다시 계산한다.
@@ -139,13 +140,10 @@ func (e *TransientAccessError) Summary() string {
 	return fmt.Sprintf("cannot verify %s %q: %s", e.Subject, e.Owner, e.Cause)
 }
 
+// Error 요약과 같다. 원본 에러는 Unwrap 과 apierr.Detail 로 꺼낸다.
 func (e *TransientAccessError) Error() string {
-	if e.Err == nil {
 
-		return e.Summary()
-	}
-
-	return e.Summary() + ": " + e.Err.Error()
+	return e.Summary()
 }
 
 func (e *TransientAccessError) Unwrap() error {
@@ -165,24 +163,14 @@ func AsTransientAccessError(err error) (*TransientAccessError, bool) {
 	return nil, false
 }
 
-// statusCause 상태 코드로 실패한 경우의 Cause. resp.Status 는 서버가 보낸 사유 문구를 그대로 담으므로 쓰지 않는다.
-func statusCause(code int) string {
+// transientAccess 일시적 실패(apierr.IsTemporary)를 이 owner 의 검증 실패로 감싼다. 그 밖의 에러는 그대로 돌려준다.
+func transientAccess(spec probeSpec, err error) error {
+	if ae, ok := apierr.As(err); ok && ae.Temporary {
 
-	return fmt.Sprintf("%d %s", code, http.StatusText(code))
-}
-
-// transportFailure 요청을 보내지 못했거나 응답을 받지 못한 에러를 일시적 실패로 분류한다.
-func transportFailure(spec probeSpec, err error) error {
-
-	cause := "network error"
-
-	var netErr net.Error
-	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
-
-		cause = "timeout"
+		return &TransientAccessError{Subject: spec.subject, Owner: spec.owner, Cause: ae.Msg, Err: err}
 	}
 
-	return &TransientAccessError{Subject: spec.subject, Owner: spec.owner, Cause: cause, Err: err}
+	return err
 }
 
 type accessEntry struct {
@@ -197,23 +185,10 @@ type accessEntry struct {
 
 func NewAccessChecker(opts AccessOptions) *AccessChecker {
 
-	base := strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/")
-	if base == "" {
-
-		base = "https://api.github.com"
-	}
-
-	hc := opts.HTTPClient
-	if hc == nil {
-
-		hc = &http.Client{Timeout: probeTimeout}
-	}
-
-	ua := opts.UserAgent
-	if ua == "" {
-
-		ua = "octovault-operator"
-	}
+	base, hc, gate := apiClientOptions{
+		BaseURL: opts.BaseURL, HTTPClient: opts.HTTPClient, UserAgent: opts.UserAgent,
+		TokenGate: opts.TokenGate, Timeout: probeTimeout,
+	}.build()
 
 	ttl := opts.TTL
 	if ttl <= 0 {
@@ -233,29 +208,15 @@ func NewAccessChecker(opts AccessOptions) *AccessChecker {
 		transientTTL = DefaultAccessTransientTTL
 	}
 
-	gate := opts.RateLimitGate
-	if gate == nil {
-
-		gate = NewRateLimitGate(nil)
-	}
-
 	return &AccessChecker{
 		baseURL:      base,
-		httpClient:   newAPIClient(hc, base, ua, gate),
+		httpClient:   hc,
 		ttl:          ttl,
 		negativeTTL:  negTTL,
 		transientTTL: transientTTL,
 		cache:        lru.New[accessEntry](opts.CacheEntries),
 		now:          gate.now,
 	}
-}
-
-// Check 접근 가능 여부만 필요한 호출자를 위한 래퍼.
-func (a *AccessChecker) Check(ctx context.Context, org, token string) error {
-
-	_, err := a.CheckAccess(ctx, org, token)
-
-	return err
 }
 
 // CheckAccess controller.OrgAccessChecker 를 만족한다.
@@ -350,7 +311,7 @@ func (a *AccessChecker) refresh(ctx context.Context, key, owner, token string) a
 	})
 
 	// 만료 시각은 응답을 받은 뒤의 시각으로 잡는다. 프로브가 오래 걸려도 캐시 기간이 줄지 않는다.
-	// rate limit 은 TTL 0 으로 넣는다. RateLimitGate 가 리셋 시각까지 요청 없이 거절한다. 항목은 남겨 두어야
+	// rate limit 은 TTL 0 으로 넣는다. TokenGate 가 리셋 시각까지 요청 없이 거절한다. 항목은 남겨 두어야
 	// preferUser 기억이 사라지지 않는다.
 	entry := accessEntry{
 		err:        err,
@@ -376,7 +337,7 @@ type probeOutcome struct {
 
 // cachedError 캐시된 실패를 돌려준다. 일시적 실패는 RetryAfter 를 지금 기준으로 다시 계산한다. 처음 계산한
 // 값을 그대로 돌려주면 캐시에 오래 머물수록 호출자가 만료 시각을 넘겨서까지 기다린다. rate limit 은 캐시하지
-// 않는다(RateLimitGate 가 남은 시간으로 다시 계산해 준다).
+// 않는다(TokenGate 가 남은 시간으로 다시 계산해 준다).
 func cachedError(e accessEntry, now time.Time) error {
 	if te, ok := AsTransientAccessError(e.err); ok {
 
@@ -461,7 +422,7 @@ func (a *AccessChecker) probe(ctx context.Context, target probeTarget) (probeOut
 }
 
 // cacheTTLFor 성공은 TTL, 확정적인 거절은 negative TTL, 일시적 실패는 transient TTL 동안 캐시한다. rate limit 은
-// 캐시하지 않는다. 리셋 시각은 RateLimitGate 가 토큰 단위로 한 곳에서 기억하고, 남은 시간으로 RetryAfter 를
+// 캐시하지 않는다. 리셋 시각은 TokenGate 가 토큰 단위로 한 곳에서 기억하고, 남은 시간으로 RetryAfter 를
 // 다시 계산해 준다. 그 밖의 실패(요청을 만들지 못함)도 캐시하지 않는다.
 func (a *AccessChecker) cacheTTLFor(err error) time.Duration {
 	if err == nil {
@@ -504,13 +465,8 @@ func (a *AccessChecker) probeList(ctx context.Context, spec probeSpec) (bool, er
 
 	resp, err := do(a.httpClient, req)
 	if err != nil {
-		// RateLimitGate 가 보내기 전에, 또는 403/429 를 받고 거절한 것이다. 전송 실패가 아니다.
-		if _, limited := AsRateLimitError(err); limited {
 
-			return false, err
-		}
-
-		return false, transportFailure(spec, err)
+		return false, transientAccess(spec, err)
 	}
 	defer drainAndClose(resp)
 
@@ -520,18 +476,12 @@ func (a *AccessChecker) probeList(ctx context.Context, spec probeSpec) (bool, er
 	}
 
 	err = responseError(resp)
+	if errors.Is(err, errNotFound) {
 
-	var transient *transientStatusError
-	switch {
-	case errors.Is(err, errNotFound):
 		return false, fmt.Errorf("%w: no access to the %s %q or it does not exist", err, spec.subject, spec.owner)
-
-	case errors.As(err, &transient):
-		return false, &TransientAccessError{Subject: spec.subject, Owner: spec.owner, Cause: statusCause(transient.StatusCode)}
-
-	default:
-		return false, err
 	}
+
+	return false, transientAccess(spec, err)
 }
 
 // limitedToPublic 클래식 PAT/OAuth 토큰은 X-OAuth-Scopes 로 스코프를 알려준다.

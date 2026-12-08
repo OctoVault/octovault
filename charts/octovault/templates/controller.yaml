@@ -1,3 +1,7 @@
+{{- /* 리더 선출 없이 둘 이상 띄우면 모든 replica 가 같은 객체를 동시에 reconcile 하고 대상을 서로 덮어쓴다. */}}
+{{- if and (not .Values.leaderElection.enabled) (gt (int .Values.replicaCount) 1) }}
+{{- fail (printf "replicaCount %d needs leaderElection.enabled: without it every replica reconciles the same objects" (int .Values.replicaCount)) }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -39,7 +43,9 @@ spec:
           args:
             {{- /* 사용자 값은 모두 quote 로 렌더링한다. "..." 안에 그대로 넣으면 값에 든 " 나 \ 가 YAML 을 깨거나 구조를 바꾼다. */}}
             - {{ include "octovault.flag" (list "--leader-elect" .Values.leaderElection.enabled "leaderElection.enabled") }}
-            - {{ include "octovault.flag" (list "--health-probe-bind-address" .Values.controller.probes.healthz "controller.probes.healthz") }}
+            - {{ printf "--health-probe-bind-address=:%s" (include "octovault.probePort" .) | quote }}
+            - {{ printf "--zap-log-level=%s" (include "octovault.logLevel" .) | quote }}
+            - {{ printf "--zap-encoder=%s" (include "octovault.logFormat" .) | quote }}
             {{- if .Values.controller.metrics.enabled }}
             - {{ include "octovault.flag" (list "--metrics-secure" .Values.controller.metrics.secure "controller.metrics.secure") }}
             - {{ include "octovault.flag" (list "--metrics-bind-address" (printf ":%v" (required "controller.metrics.port must be set" .Values.controller.metrics.port)) "controller.metrics.port") }}
@@ -59,7 +65,7 @@ spec:
             {{- include "octovault.env" . | nindent 12 }}
           ports:
             - name: healthz
-              containerPort: {{ (trimPrefix ":" (.Values.controller.probes.healthz | default ":8081") | int) }}
+              containerPort: {{ include "octovault.probePort" . }}
             {{- if .Values.controller.metrics.enabled }}
             - name: {{ ternary "https-metrics" "http-metrics" .Values.controller.metrics.secure }}
               containerPort: {{ .Values.controller.metrics.port }}
@@ -103,6 +109,8 @@ spec:
         {{- with .Values.controller.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
+      {{- /* GracefulShutdownTimeout(25s, cmd/main.go) 보다 길어야 진행 중인 reconcile 을 기다린 뒤 lease 를 놓고 끝난다. */}}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds | default 30 }}
       {{- with .Values.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}
       {{- end }}

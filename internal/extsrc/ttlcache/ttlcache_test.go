@@ -346,3 +346,52 @@ func TestDelete(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 2, v)
 }
+
+// Delete 전에 시작한 load 는 같은 틀린 값을 읽었을 수 있다. 그 결과는 저장하지 않고, Delete 뒤의 Get 은
+// 그 load 에 합류하지 않고 새로 읽는다.
+func TestDelete_InvalidatesInFlightLoad(t *testing.T) {
+
+	c := New[string](time.Minute)
+	ctx := context.Background()
+
+	started, release := make(chan struct{}), make(chan struct{})
+	staleDone := make(chan string, 1)
+	go func() {
+
+		v, _ := c.Get(ctx, "k", func(context.Context) (string, error) {
+
+			close(started)
+			<-release
+
+			return "stale", nil
+		})
+		staleDone <- v
+	}()
+	<-started
+
+	c.Delete("k")
+
+	v, err := c.Get(ctx, "k", func(context.Context) (string, error) { return "fresh", nil })
+	require.NoError(t, err)
+	assert.Equal(t, "fresh", v, "a Get after Delete must not join the earlier load")
+
+	close(release)
+	assert.Equal(t, "stale", <-staleDone, "callers already waiting still get their result")
+
+	v, err = c.Get(ctx, "k", func(context.Context) (string, error) { return "reloaded", nil })
+	require.NoError(t, err)
+	assert.Equal(t, "fresh", v, "the earlier load must not overwrite the value read after Delete")
+	assert.Equal(t, 1, c.Len())
+}
+
+// Delete 가 없으면 load 결과는 평소대로 저장되고, 진행 중 기록도 남지 않는다.
+func TestCache_FlightsAreForgottenAfterLoad(t *testing.T) {
+
+	c := New[string](time.Minute)
+	_, err := c.Get(context.Background(), "k", func(context.Context) (string, error) { return "v", nil })
+	require.NoError(t, err)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	assert.Empty(t, c.flights)
+}

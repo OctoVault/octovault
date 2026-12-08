@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
@@ -44,24 +43,13 @@ func TestIndex_FindOreposBySecretName(t *testing.T) {
 	cl := fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithObjects(orepo1, orepo2).
-		// ★ 인덱스 등록: spec.credentialsRef.index  (값: "<ns>/<name>")
-		WithIndex(&octovaultv1alpha1.OctoRepository{}, "spec.credentialsRef.index",
-			func(obj client.Object) []string {
-				o := obj.(*octovaultv1alpha1.OctoRepository)
-				ns := strings.TrimSpace(o.Spec.CredentialsRef.Namespace)
-				name := strings.TrimSpace(o.Spec.CredentialsRef.Name)
-				if ns == "" || name == "" {
-					return nil
-				}
-				return []string{ns + "/" + name}
-			},
-		).
+		WithIndex(&octovaultv1alpha1.OctoRepository{}, IndexCredentialsRef, credentialsRefKey).
 		Build()
 
 	// "ns/sec-b" 를 참조하는 OctoRepository만 조회
 	var list octovaultv1alpha1.OctoRepositoryList
 	err := cl.List(ctx, &list,
-		client.MatchingFields{"spec.credentialsRef.index": "ns/sec-b"},
+		client.MatchingFields{IndexCredentialsRef: "ns/sec-b"},
 	)
 	require.NoError(t, err)
 	require.Len(t, list.Items, 1)
@@ -70,7 +58,7 @@ func TestIndex_FindOreposBySecretName(t *testing.T) {
 	// 존재하지 않는 Secret 키 조회 → 0
 	list = octovaultv1alpha1.OctoRepositoryList{}
 	err = cl.List(ctx, &list,
-		client.MatchingFields{"spec.credentialsRef.index": "nsX/sec-x"},
+		client.MatchingFields{IndexCredentialsRef: "nsX/sec-x"},
 	)
 	require.NoError(t, err)
 	require.Len(t, list.Items, 0)

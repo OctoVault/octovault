@@ -265,13 +265,13 @@ numbers as float64, and toString would render 2000000 as 2e+06), else its string
 
 {{/*
 octovault.env renders the manager container's env as a YAML list, each name exactly once:
-1. The chart-managed variables (controller.env, controller.ncp), then controller.extraEnv in its order.
+1. The chart-managed variables (controller.env: the documented keys first, then any other key in name order;
+   controller.ncp; controller.tenancy), then controller.extraEnv in its order.
 2. A name that is already in the list is replaced where it is (the first position wins, the last value wins), so an
    extraEnv override stays where the chart put the variable and earlier references to it keep seeing it.
 3. Kubernetes expands $(VAR) only from variables defined earlier in the list. The list is ordered so that every
    reference to a variable in the list comes after that variable (a stable topological sort: without references the
    order of steps 1-2 is kept). A reference cycle fails rendering. $$(VAR) is an escape and is not a reference.
-GIT_SCHEMA_FILE is rendered only when set (as before); the controller treats empty and unset the same.
 A missing controller.env key (helm upgrade --reuse-values from a release that predates it) renders the chart
 default for integer settings and "" for the others, as before.
 */}}
@@ -281,17 +281,26 @@ default for integer settings and "" for the others, as before.
 {{- $vars := list
   (dict "name" "MAX_WORKERS" "value" (include "octovault.intEnvFrom" (list $env "MAX_WORKERS" 1)))
 -}}
-{{- range list "GIT_CRED_TTL" "GIT_API_URL" "GIT_REF" "GIT_REVISION_FROM_COMMIT" "GIT_SCHEMA_FILE" "AWS_REGION" "AWS_SM_TTL" "AWS_PS_TTL" -}}
+{{- range list "GIT_CRED_TTL" "GIT_API_URL" "GIT_REF" "GIT_REVISION_FROM_COMMIT" "AWS_REGION" "AWS_SM_TTL" "AWS_PS_TTL" -}}
 {{- $value := include "octovault.envValue" (index $env .) -}}
 {{- if eq . "GIT_REVISION_FROM_COMMIT" -}}
 {{- /* 컨트롤러는 "true" 외에는 모두 꺼짐으로 읽으므로, 오타("yes")가 조용히 꺼지지 않게 엄격하게 읽는다. */ -}}
 {{- $value = ternary "true" "false" (eq (include "octovault.bool" (list (index $env .) "controller.env.GIT_REVISION_FROM_COMMIT")) "true") -}}
 {{- end -}}
-{{- if or $value (ne . "GIT_SCHEMA_FILE") -}}
 {{- $vars = append $vars (dict "name" . "value" $value) -}}
 {{- end -}}
-{{- end -}}
 {{- $vars = append $vars (dict "name" "AWS_CACHE_MAX_ENTRIES" "value" (include "octovault.intEnvFrom" (list $env "AWS_CACHE_MAX_ENTRIES" 1024))) -}}
+{{- /* 그 밖의 controller.env 키도 그대로 렌더링한다. 예전에는 위 목록에 없는 키(REQUIRE_ALLOWED_NAMESPACES 등)를
+       조용히 버려, 켰다고 믿은 설정이 꺼진 채 배포됐다. 값의 형식은 컨트롤러가 시작할 때 검사한다(잘못되면 시작하지 않는다). */ -}}
+{{- $known := list "MAX_WORKERS" "GIT_CRED_TTL" "GIT_API_URL" "GIT_REF" "GIT_REVISION_FROM_COMMIT" "AWS_REGION" "AWS_SM_TTL" "AWS_PS_TTL" "AWS_CACHE_MAX_ENTRIES" -}}
+{{- range $name := keys $env | sortAlpha -}}
+{{- if not (has $name $known) -}}
+{{- if not (regexMatch "^[-._a-zA-Z][-._a-zA-Z0-9]*$" $name) -}}
+{{- fail (printf "controller.env has the key %q, which is not a valid environment variable name" $name) -}}
+{{- end -}}
+{{- $vars = append $vars (dict "name" $name "value" (include "octovault.envValue" (index $env $name))) -}}
+{{- end -}}
+{{- end -}}
 {{- /* NCP off: no NCP variable at all (the controller's default is off too). */ -}}
 {{- with (include "octovault.ncp" .) | fromYaml -}}
 {{- $vars = append $vars (dict "name" "NCP_SM_ENABLED" "value" "true") -}}
@@ -379,4 +388,67 @@ default for integer settings and "" for the others, as before.
 {{- $out = append $out (index $byName $name) -}}
 {{- end -}}
 {{- toYaml $out -}}
+{{- end }}
+
+{{/*
+octovault.probePort the port of the health probe endpoint (/healthz, /readyz).
+
+controller.probes.port is an integer. Earlier charts took controller.probes.healthz as a bind address (":8081") and
+derived the container port by stripping the colon, which turned any other form ("0.0.0.0:8081") into port 0. That key
+is still accepted in the ":<port>" form, since helm upgrade --reuse-values keeps it, but it may not disagree with
+controller.probes.port.
+*/}}
+{{- define "octovault.probePort" -}}
+{{- $probes := .Values.controller.probes | default dict -}}
+{{- $legacy := "" -}}
+{{- if $probes.healthz -}}
+{{- $legacy = toString $probes.healthz -}}
+{{- if not (regexMatch "^:[0-9]+$" $legacy) -}}
+{{- fail (printf "controller.probes.healthz %q is not supported; set controller.probes.port (an integer) instead" $legacy) -}}
+{{- end -}}
+{{- end -}}
+{{- $port := 8081 -}}
+{{- if hasKey $probes "port" -}}
+{{- $port = $probes.port -}}
+{{- if kindIs "invalid" $port -}}
+{{- fail "controller.probes.port must be set" -}}
+{{- end -}}
+{{- if not (or (kindIs "int" $port) (kindIs "int64" $port) (and (kindIs "float64" $port) (eq (float64 $port) (float64 (int64 $port))))) -}}
+{{- fail (printf "controller.probes.port must be an integer, got %v" $port) -}}
+{{- end -}}
+{{- $port = int64 $port -}}
+{{- if $legacy -}}
+{{- if ne $legacy (printf ":%d" $port) -}}
+{{- fail (printf "controller.probes.healthz %q is replaced by controller.probes.port (%d); set only controller.probes.port" $legacy $port) -}}
+{{- end -}}
+{{- end -}}
+{{- else if $legacy -}}
+{{- $port = int64 (trimPrefix ":" $legacy) -}}
+{{- end -}}
+{{- if or (lt (int64 $port) 1) (gt (int64 $port) 65535) -}}
+{{- fail (printf "controller.probes.port must be between 1 and 65535, got %d" (int64 $port)) -}}
+{{- end -}}
+{{- int64 $port -}}
+{{- end }}
+
+{{/*
+octovault.logging the controller's log level and format (zap). Missing keys (helm upgrade --reuse-values from an
+earlier chart) fall back to the controller's defaults, info and json.
+*/}}
+{{- define "octovault.logLevel" -}}
+{{- $logging := .Values.controller.logging | default dict -}}
+{{- $level := toString ($logging.level | default "info") -}}
+{{- if not (or (has $level (list "debug" "info" "error")) (regexMatch "^[1-9][0-9]*$" $level)) -}}
+{{- fail (printf "controller.logging.level must be debug, info, error or a positive integer, got %q" $level) -}}
+{{- end -}}
+{{- $level -}}
+{{- end }}
+
+{{- define "octovault.logFormat" -}}
+{{- $logging := .Values.controller.logging | default dict -}}
+{{- $format := toString ($logging.format | default "json") -}}
+{{- if not (has $format (list "json" "console")) -}}
+{{- fail (printf "controller.logging.format must be json or console, got %q" $format) -}}
+{{- end -}}
+{{- $format -}}
 {{- end }}

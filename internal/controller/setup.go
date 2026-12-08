@@ -2,10 +2,10 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -13,24 +13,31 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 )
 
 func (r *OctoVaultReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if err := indexField(mgr, &octovaultv1alpha1.OctoVault{}, IndexOctoRepositoryRef, octoRepositoryRefKey); err != nil {
+
+		return fmt.Errorf("index %s: %w", IndexOctoRepositoryRef, err)
+	}
 
 	// 핫루프 방지
 	b := ctrl.NewControllerManagedBy(mgr).
 		WithOptions(r.controllerOptions()).
-		For(&octovaultv1alpha1.OctoVault{}, builder.WithPredicates(predicate.GenerationChangedPredicate{}))
+		For(&octovaultv1alpha1.OctoVault{}, builder.WithPredicates(specOrRequestChanged()))
 
 	// OctoRepository -> OctoVault Requeue ( 인덱서: octoRepositoryRef.name )
 	mapOrepoToOV := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
 		var list octovaultv1alpha1.OctoVaultList
-		if err := r.List(ctx, &list,
-			client.MatchingFields{"spec.octoRepositoryRef.name": obj.GetName()}); err != nil {
+		if err := r.List(ctx, &list, client.MatchingFields{IndexOctoRepositoryRef: obj.GetName()}); err != nil {
 
+			// 캐시 목록은 거의 실패하지 않지만, 실패하면 이 변경은 각 OctoVault 의 다음 poll 에야 반영된다.
+			logf.FromContext(ctx).Error(err, "failed to list OctoVaults for an OctoRepository event; they will see it at their next poll",
+				"octoRepository", obj.GetName())
 			return nil
 		}
 
@@ -58,19 +65,19 @@ func (r *OctoVaultReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// 대상이 지워지거나 컨트롤러가 책임지는 부분이 손으로 바뀌면 poll 주기를 기다리지 않고 바로
 	// 되돌린다. 어떤 변경에 반응하는지는 targetEventFilter 를 본다.
 	// 컨트롤러 자신의 갱신도 이벤트가 되지만, 다음 reconcile 에서 바뀐 것이 없어 끝난다.
-	b = b.Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.mapTargetToOctoVault),
-		builder.WithPredicates(targetEventFilter[client.Object]()))
+	//
+	// 대상은 OctoVault 가 만든 것(managed-by 라벨)의 메타데이터만 watch 한다. ConfigMap 을 기본 캐시로 watch 하면
+	// 클러스터의 모든 ConfigMap 이 data 까지 메모리에 올라간다.
+	if r.TargetMetadata != nil {
+		for _, kind := range targetKinds {
 
-	if r.TargetSecrets != nil {
-
-		secretMeta := &metav1.PartialObjectMetadata{}
-		secretMeta.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
-
-		b = b.WatchesRawSource(source.Kind(r.TargetSecrets, secretMeta,
-			handler.TypedEnqueueRequestsFromMapFunc(func(ctx context.Context, obj *metav1.PartialObjectMetadata) []reconcile.Request {
-				return r.mapTargetToOctoVault(ctx, obj)
-			}),
-			targetEventFilter[*metav1.PartialObjectMetadata]()))
+			meta := newMetadata(kind)
+			b = b.WatchesRawSource(source.Kind(r.TargetMetadata, meta,
+				handler.TypedEnqueueRequestsFromMapFunc(func(ctx context.Context, obj *metav1.PartialObjectMetadata) []reconcile.Request {
+					return r.mapTargetToOctoVault(ctx, obj)
+				}),
+				targetEventFilter[*metav1.PartialObjectMetadata]()))
+		}
 	}
 
 	return b.Complete(r)

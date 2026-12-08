@@ -458,33 +458,6 @@ func TestNew_RejectsUnsafeEndpoints(t *testing.T) {
 	require.Equal(t, "/secretmanager", p.endpoint.Path)
 }
 
-func TestExtractJSONKey(t *testing.T) {
-
-	cases := []struct {
-		name, value, key, want string
-	}{
-		{"flat key with dash (실측 형태)", testSecretValue, "test-key", "test-value"},
-		{"flat key containing a dot wins over path", `{"db.password":"flat","db":{"password":"nested"}}`, "db.password", "flat"},
-		{"dot path fallback", `{"db":{"password":"nested"}}`, "db.password", "nested"},
-		{"non-string value is JSON", `{"n":{"a":1}}`, "n", `{"a":1}`},
-		{"number keeps notation", `{"port":5432}`, "port", "5432"},
-	}
-	for _, tc := range cases {
-		got, err := ExtractJSONKey([]byte(tc.value), tc.key)
-		require.NoError(t, err, tc.name)
-		require.Equal(t, tc.want, string(got), tc.name)
-	}
-
-	_, err := ExtractJSONKey([]byte(testSecretValue), "missing")
-	require.Error(t, err)
-
-	// 빈 jsonKey 는 최상위 "" 키와 매칭하지 않고 거부한다(다른 provider 와 같은 동작).
-	for _, k := range []string{"", "  "} {
-		_, err = ExtractJSONKey([]byte(`{"":"x","a":"b"}`), k)
-		require.ErrorContains(t, err, "jsonKey required")
-	}
-}
-
 // 게이트웨이가 키를 거절하면(인증 실패) 그 키를 버리게 하고, 권한 없음은 키를 바꿔도 같으므로 버리지 않는다.
 func TestFetch_InvalidatesKeyOnlyOnAuthenticationFailure(t *testing.T) {
 

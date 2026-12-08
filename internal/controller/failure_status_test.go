@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -193,13 +193,13 @@ func TestOctoVault_OrphanFailure_KeepsFinalizer(t *testing.T) {
 	require.NoError(t, err)
 
 	rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
-		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 			if _, ok := obj.(*corev1.ConfigMap); ok {
 
 				return errors.New("apiserver unavailable")
 			}
 
-			return c.Update(ctx, obj, opts...)
+			return c.Patch(ctx, obj, patch, opts...)
 		},
 	})
 
@@ -213,7 +213,7 @@ func TestOctoVault_OrphanFailure_KeepsFinalizer(t *testing.T) {
 	require.NoError(t, cl.Get(ctx, key, &current), "the OctoVault must still exist")
 	assert.Contains(t, current.Finalizers, FinalizerOV)
 
-	recorder := rec.Recorder.(*record.FakeRecorder)
+	recorder := rec.Recorder.(*events.FakeRecorder)
 	found := false
 	for len(recorder.Events) > 0 {
 		if e := <-recorder.Events; strings.HasPrefix(e, "Warning ReleaseTargetsFailed") {
@@ -228,7 +228,7 @@ func TestOctoVault_OrphanFailure_KeepsFinalizer(t *testing.T) {
 	assert.NotEmpty(t, cm.Annotations[AnnoOVOwnerUID], "nothing was released yet")
 }
 
-// 놓아주는 사이 대상이 지워져 Update 가 NotFound 로 끝나면, 실패로 보지 않고 파이널라이저를 지운다.
+// 놓아주는 사이 대상이 지워져 patch 가 NotFound 로 끝나면, 실패로 보지 않고 파이널라이저를 지운다.
 func TestOctoVault_OrphanNotFound_DoesNotBlockDeletion(t *testing.T) {
 
 	ctx := context.Background()
@@ -241,13 +241,13 @@ func TestOctoVault_OrphanNotFound_DoesNotBlockDeletion(t *testing.T) {
 	require.NoError(t, err)
 
 	rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
-		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 			if _, ok := obj.(*corev1.ConfigMap); ok {
 
 				return apierrors.NewNotFound(schema.GroupResource{Resource: "configmaps"}, obj.GetName())
 			}
 
-			return c.Update(ctx, obj, opts...)
+			return c.Patch(ctx, obj, patch, opts...)
 		},
 	})
 
@@ -298,4 +298,60 @@ func assertReleased(t *testing.T, obj client.Object) {
 	assert.Empty(t, obj.GetOwnerReferences(), "%s: no ownerReference may remain", obj.GetName())
 	assert.NotContains(t, obj.GetAnnotations(), AnnoOVOwnerUID, "%s: owner-uid must be removed", obj.GetName())
 	assert.NotEmpty(t, obj.GetAnnotations()[AnnoOVRetainedBy], "%s: retained-from must be set", obj.GetName())
+}
+
+// 삭제 처리는 캐시가 아니라 API 서버에서 대상을 찾는다. 캐시가 방금 만든 대상을 아직 받지 못했어도 놓아준다.
+// 놓아주기는 바뀐 메타데이터만 patch 로 보낸다(객체 전체를 다시 쓰지 않는다).
+func TestOctoVault_Orphan_ReadsTheAPIServerAndPatches(t *testing.T) {
+
+	ctx := context.Background()
+	const path = "values/failure.yaml"
+
+	rec, cl, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"})
+	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
+
+	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	require.NoError(t, err)
+
+	// 대상을 아직 받지 못한 캐시.
+	rec.APIReader = cl
+	rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*corev1.ConfigMap); ok {
+
+				return apierrors.NewNotFound(schema.GroupResource{Resource: "configmaps"}, k.Name)
+			}
+
+			return c.Get(ctx, k, obj, opts...)
+		},
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*corev1.ConfigMapList); ok {
+
+				return nil
+			}
+
+			return c.List(ctx, list, opts...)
+		},
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if _, ok := obj.(*corev1.ConfigMap); ok {
+
+				return errors.New("targets are patched, not updated")
+			}
+
+			return c.Update(ctx, obj, opts...)
+		},
+	})
+
+	var current octovaultv1alpha1.OctoVault
+	require.NoError(t, cl.Get(ctx, key, &current))
+	require.NoError(t, cl.Delete(ctx, &current))
+
+	_, err = rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	require.NoError(t, err)
+	assert.True(t, apierrors.IsNotFound(cl.Get(ctx, key, &current)), "the finalizer must be removed")
+
+	var cm corev1.ConfigMap
+	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: ov.Spec.TargetName, Namespace: ov.Namespace}, &cm))
+	assert.NotContains(t, cm.Annotations, AnnoOVOwnerUID)
+	assert.Equal(t, ov.Namespace+"/"+ov.Name, cm.Annotations[AnnoOVRetainedBy])
 }

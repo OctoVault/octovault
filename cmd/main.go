@@ -21,14 +21,11 @@ import (
 	"crypto/tls"
 	"flag"
 	"os"
-	"path/filepath"
-	"strconv"
-	"strings"
+	goruntime "runtime"
 	"time"
 
 	awsps "github.com/octovault/octovault/internal/aws/parameter_store"
 	awssm "github.com/octovault/octovault/internal/aws/secret_manager"
-	"github.com/octovault/octovault/internal/extsrc/ttlcache"
 	"github.com/octovault/octovault/internal/github"
 
 	corev1 "k8s.io/api/core/v1"
@@ -44,13 +41,11 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/certwatcher"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
-	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 	"github.com/octovault/octovault/internal/controller"
@@ -60,6 +55,9 @@ import (
 var (
 	scheme   = runtime.NewScheme()
 	setupLog = ctrl.Log.WithName("setup")
+
+	// version 빌드한 버전. 이미지 빌드가 -ldflags "-X main.version=..." 로 넣는다(Dockerfile 의 VERSION).
+	version = "dev"
 )
 
 func init() {
@@ -74,7 +72,6 @@ func main() {
 
 	var metricsAddr string
 	var metricsCertPath, metricsCertName, metricsCertKey string
-	var webhookCertPath, webhookCertName, webhookCertKey string
 	var enableLeaderElection bool
 	var probeAddr string
 	var secureMetrics bool
@@ -92,15 +89,12 @@ func main() {
 			"Enabling this will ensure there is only one active controller manager.")
 	flag.BoolVar(&secureMetrics, "metrics-secure", true,
 		"If set, the metrics endpoint is served securely via HTTPS. Use --metrics-secure=false to use HTTP instead.")
-	flag.StringVar(&webhookCertPath, "webhook-cert-path", "", "The directory that contains the webhook certificate.")
-	flag.StringVar(&webhookCertName, "webhook-cert-name", "tls.crt", "The name of the webhook certificate file.")
-	flag.StringVar(&webhookCertKey, "webhook-cert-key", "tls.key", "The name of the webhook key file.")
 	flag.StringVar(&metricsCertPath, "metrics-cert-path", "",
 		"The directory that contains the metrics server certificate.")
 	flag.StringVar(&metricsCertName, "metrics-cert-name", "tls.crt", "The name of the metrics server certificate file.")
 	flag.StringVar(&metricsCertKey, "metrics-cert-key", "tls.key", "The name of the metrics server key file.")
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
-		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
+		"If set, HTTP/2 will be enabled for the metrics server")
 	flag.IntVar(&maxWorkers, "max-workers", 1,
 		"Number of workers for each controller.")
 	flag.BoolVar(&requireAllowedNamespaces, "require-allowed-namespaces", false,
@@ -112,8 +106,10 @@ func main() {
 			"(pattern \"**\" allows every name, namespace \"*\" every namespace). Also enabled by "+
 			"REQUIRE_EXTERNAL_SECRET_ALLOWLIST=true.")
 
+	// 운영 기본값: JSON, info 레벨, error 부터 stacktrace. 개발 중에는 --zap-devel 로 사람이 읽는 형식과 debug 로그를
+	// 켠다. 레벨과 형식은 --zap-log-level, --zap-encoder 로 바꾼다(차트의 controller.logging).
 	opts := zap.Options{
-		Development: true,
+		Development: false,
 	}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
@@ -137,54 +133,24 @@ func main() {
 		tlsOpts = append(tlsOpts, disableHTTP2)
 	}
 
-	ovMaxWorkers := resolveWorkers(maxWorkers, "MAX_WORKERS", 1)
-
-	requireNamespaces, err := securityToggle(requireAllowedNamespaces, os.Getenv, "REQUIRE_ALLOWED_NAMESPACES")
+	cfg, err := LoadConfig(os.Getenv)
 	if err != nil {
 
-		setupLog.Error(err, "invalid security setting")
+		setupLog.Error(err, "invalid configuration")
 		os.Exit(1)
 	}
-	requireSecretAllowlist, err := securityToggle(requireExternalSecretAllowlist, os.Getenv,
-		"REQUIRE_EXTERNAL_SECRET_ALLOWLIST")
-	if err != nil {
+	if removed := RemovedEnvSet(os.Getenv); len(removed) > 0 {
 
-		setupLog.Error(err, "invalid security setting")
-		os.Exit(1)
+		setupLog.Info("ignoring environment variables that are no longer used", "names", removed)
 	}
+
+	ovMaxWorkers := workers(cfg.MaxWorkers, maxWorkers)
+
+	// 보안을 강화하는 설정이라 플래그와 환경 변수 중 하나만 켜도 켜지고, 한쪽이 다른 쪽을 끄지 못한다(fail-closed).
+	requireNamespaces := requireAllowedNamespaces || cfg.RequireAllowedNamespaces
+	requireSecretAllowlist := requireExternalSecretAllowlist || cfg.RequireExternalSecretAllowlist
 	setupLog.Info("OctoRepository access policy",
 		"requireAllowedNamespaces", requireNamespaces, "requireExternalSecretAllowlist", requireSecretAllowlist)
-
-	// Create watchers for metrics and webhooks certificates
-	var metricsCertWatcher, webhookCertWatcher *certwatcher.CertWatcher
-
-	// Initial webhook TLS options
-	webhookTLSOpts := tlsOpts
-
-	if len(webhookCertPath) > 0 {
-
-		setupLog.Info("Initializing webhook certificate watcher using provided certificates",
-			"webhook-cert-path", webhookCertPath, "webhook-cert-name", webhookCertName, "webhook-cert-key", webhookCertKey)
-
-		var err error
-		webhookCertWatcher, err = certwatcher.New(
-			filepath.Join(webhookCertPath, webhookCertName),
-			filepath.Join(webhookCertPath, webhookCertKey),
-		)
-		if err != nil {
-
-			setupLog.Error(err, "Failed to initialize webhook certificate watcher")
-			os.Exit(1)
-		}
-
-		webhookTLSOpts = append(webhookTLSOpts, func(config *tls.Config) {
-			config.GetCertificate = webhookCertWatcher.GetCertificate
-		})
-	}
-
-	webhookServer := webhook.NewServer(webhook.Options{
-		TLSOpts: webhookTLSOpts,
-	})
 
 	// Metrics endpoint is enabled in 'config/default/kustomization.yaml'. The Metrics options configure the server.
 	// More info:
@@ -204,55 +170,35 @@ func main() {
 		metricsServerOptions.FilterProvider = filters.WithAuthenticationAndAuthorization
 	}
 
-	// If the certificate is not specified, controller-runtime will automatically
-	// generate self-signed certificates for the metrics server. While convenient for development and testing,
-	// this setup is not recommended for production.
-	//
-	// TODO(user): If you enable certManager, uncomment the following lines:
-	// - [METRICS-WITH-CERTS] at config/default/kustomization.yaml to generate and use certificates
-	// managed by cert-manager for the metrics server.
-	// - [PROMETHEUS-WITH-CERTS] at config/prometheus/kustomization.yaml for TLS certification.
+	// 인증서를 주지 않으면 metrics 서버가 자체 서명 인증서를 만든다(개발용). 주면 metrics 서버가 그 디렉터리의
+	// 인증서를 쓰고, 파일이 바뀌면 다시 읽는다. 감시는 metrics 서버가 함께 시작하므로 리더가 아닌 replica 에서도
+	// 돈다(mgr.Add 로 붙인 watcher 는 리더에서만 돌아, 다른 replica 는 교체된 인증서를 읽지 않았다).
+	// 인증서를 읽지 못하면 metrics 서버가 시작하지 못하고 manager 가 에러로 끝난다.
 	if len(metricsCertPath) > 0 {
 
-		setupLog.Info("Initializing metrics certificate watcher using provided certificates",
+		setupLog.Info("serving metrics with the provided certificate",
 			"metrics-cert-path", metricsCertPath, "metrics-cert-name", metricsCertName, "metrics-cert-key", metricsCertKey)
-
-		var err error
-		metricsCertWatcher, err = certwatcher.New(
-			filepath.Join(metricsCertPath, metricsCertName),
-			filepath.Join(metricsCertPath, metricsCertKey),
-		)
-		if err != nil {
-
-			setupLog.Error(err, "to initialize metrics certificate watcher", "error", err)
-			os.Exit(1)
-		}
-
-		metricsServerOptions.TLSOpts = append(metricsServerOptions.TLSOpts, func(config *tls.Config) {
-			config.GetCertificate = metricsCertWatcher.GetCertificate
-		})
+		metricsServerOptions.CertDir = metricsCertPath
+		metricsServerOptions.CertName = metricsCertName
+		metricsServerOptions.KeyName = metricsCertKey
 	}
+
+	shutdownTimeout := GracefulShutdownTimeout
 
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme:                 scheme,
 		Metrics:                metricsServerOptions,
-		WebhookServer:          webhookServer,
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       "08f842b9.octovault.it",
 		Cache:                  secretCacheOptions(),
-		Client:                 secretClientOptions(),
-		// LeaderElectionReleaseOnCancel defines if the leader should step down voluntarily
-		// when the Manager ends. This requires the binary to immediately end when the
-		// Manager is stopped, otherwise, this setting is unsafe. Setting this significantly
-		// speeds up voluntary leader transitions as the new leader don't have to wait
-		// LeaseDuration time first.
-		//
-		// In the default scaffold provided, the program ends immediately after
-		// the manager stops, so would be fine to enable this option. However,
-		// if you are doing or is intended to do any operation such as perform cleanups
-		// after the manager stops then its usage might be unsafe.
-		// LeaderElectionReleaseOnCancel: true,
+		Client:                 clientOptions(),
+		// 종료할 때 lease 를 놓아 다음 리더가 LeaseDuration(15s)을 기다리지 않고 바로 이어받는다. manager 가 멈추면
+		// main 이 곧바로 끝나므로(멈춘 뒤 하는 일이 없다) 안전하다.
+		LeaderElectionReleaseOnCancel: true,
+		// 진행 중인 reconcile 이 끝나기를 기다리는 시간. Pod 의 terminationGracePeriodSeconds(30s) 보다 짧아야
+		// SIGKILL 전에 lease 를 놓는다.
+		GracefulShutdownTimeout: &shutdownTimeout,
 	})
 	if err != nil {
 
@@ -260,75 +206,29 @@ func main() {
 		os.Exit(1)
 	}
 
-	// OctoRepositoryController Field Indexer
-	ctx := context.Background()
-	if err := mgr.GetFieldIndexer().IndexField(
-		ctx,
-		&octovaultv1alpha1.OctoRepository{},
-		"spec.credentialsRef.index",
-		func(obj client.Object) []string {
+	gitBase, gitRef := cfg.Git.APIURL, cfg.Git.Ref
 
-			o := obj.(*octovaultv1alpha1.OctoRepository)
-			ns := strings.TrimSpace(o.Spec.CredentialsRef.Namespace)
-			name := strings.TrimSpace(o.Spec.CredentialsRef.Name)
-			if ns == "" || name == "" {
-
-				return nil
-			}
-
-			return []string{ns + "/" + name}
-		},
-	); err != nil {
-
-		setupLog.Error(err, "unable to create field indexer for OctoRepository", "field", "spec.credentialsRef.index")
-		os.Exit(1)
-	}
-
-	// OctoVault spec.octoRepositoryRef.name 인덱서 (OctoRepository → OctoVault 재매핑용)
-	if err := mgr.GetFieldIndexer().IndexField(ctx, &octovaultv1alpha1.OctoVault{},
-		"spec.octoRepositoryRef.name",
-		func(obj client.Object) []string {
-
-			ov := obj.(*octovaultv1alpha1.OctoVault)
-			if ov.Spec.OctoRepositoryRef.Name == "" {
-				return nil
-			}
-
-			return []string{ov.Spec.OctoRepositoryRef.Name}
-		},
-	); err != nil {
-
-		setupLog.Error(err, "unable to set up field indexer", "field", "spec.octoRepositoryRef.name")
-		os.Exit(1)
-	}
-
-	gitUA := "octovault-operator"
-
-	gitBase := os.Getenv("GIT_API_URL") // 비우면 자동으로 https://api.github.com
-	gitRef := os.Getenv("GIT_REF")      // 비우면 디폴트 브랜치
-
-	// GIT_CRED_TTL 은 자격증명 검증 결과를 신뢰하는 기간이다.
-	// OctoRepository 컨트롤러의 재검증 주기와 같은 값을 쓰므로, 이 주기당
-	// GitHub 프로브는 최대 1회만 발생한다.
-	credTTL := controller.ParseDurationOr(os.Getenv("GIT_CRED_TTL"), github.DefaultAccessTTL)
+	// GIT_CRED_TTL 은 자격증명 검증 결과를 신뢰하는 기간이다. OctoRepository 컨트롤러의 재검증 주기와 같은 값을
+	// 쓰므로, 이 주기당 GitHub 프로브는 최대 1회만 발생한다.
+	credTTL := cfg.Git.CredTTL
 
 	// GitHub 의 rate limit 은 토큰 단위이고 OctoVault 는 OctoRepository 의 토큰을 그대로 쓴다.
 	// 검증기와 fetcher 가 기억을 공유해야 한쪽이 받은 제한을 다른 쪽도 리셋 전까지 지킨다.
-	rateLimitGate := github.NewRateLimitGate(nil)
+	tokenGate := github.NewTokenGate(nil)
 
 	orgChecker := github.NewAccessChecker(github.AccessOptions{
-		BaseURL:       gitBase,
-		UserAgent:     gitUA,
-		TTL:           credTTL,
-		RateLimitGate: rateLimitGate,
+		BaseURL:   gitBase,
+		TTL:       credTTL,
+		TokenGate: tokenGate,
 	})
 
 	if err := (&controller.OctoRepositoryReconciler{
 		Client:   mgr.GetClient(),
-		Scheme:   mgr.GetScheme(),
-		Recorder: mgr.GetEventRecorderFor("octorepository-controller"),
+		Recorder: mgr.GetEventRecorder("octorepository-controller"),
 		Workers:  ovMaxWorkers,
 		Checker:  orgChecker,
+
+		RecheckInterval: credTTL,
 
 		SecretCache: mgr.GetCache(),
 	}).SetupWithManager(mgr); err != nil {
@@ -337,51 +237,31 @@ func main() {
 		os.Exit(1)
 	}
 
-	// 스키마 검증기가 없으므로 스키마 조회는 기본 비활성이다.
-	// 받아와도 쓰이지 않으므로 폴링마다 요청 1개를 낭비하고, 파일이 없는 레포에서는
-	// 매 폴링마다 404 를 유발한다(404 도 rate limit 에 카운트된다).
-	// 검증기를 붙인 뒤에는 GIT_SCHEMA_FILE 로 파일명을 지정해 다시 켤 수 있다.
-	var validator controller.Validator // TODO: 스키마 검증기 주입 지점
-
-	schemaFileName := strings.TrimSpace(os.Getenv("GIT_SCHEMA_FILE"))
-	if schemaFileName != "" && validator == nil {
-
-		// 쓰지 않을 스키마 때문에 요청을 보내거나, 그 조회가 실패했다고 동기화를 실패시키지 않는다.
-		setupLog.Info("GIT_SCHEMA_FILE is ignored: no schema validator is configured", "file", schemaFileName)
-		schemaFileName = ""
-	}
-
 	// GIT_REVISION_FROM_COMMIT=true 로 두면 revision 을 커밋 SHA 로 기록하되
 	// 폴링마다 /commits 요청이 1개 추가된다. 기본은 contents 응답의 blob SHA 를 쓴다.
-	revisionFromCommit := strings.EqualFold(strings.TrimSpace(os.Getenv("GIT_REVISION_FROM_COMMIT")), "true")
+	revisionFromCommit := cfg.Git.RevisionFromCommit
 
 	gitFetcher := github.NewFetcher(github.Options{
 		BaseURL:            gitBase,
-		HTTPClient:         nil, // 기본 타임아웃 15s
-		SchemaFileName:     schemaFileName,
 		Ref:                gitRef,
-		UserAgent:          gitUA,
 		RevisionFromCommit: revisionFromCommit,
-		RateLimitGate:      rateLimitGate,
+		TokenGate:          tokenGate,
 	})
 
 	setupLog.Info("github fetcher configured",
-		"schemaFetch", schemaFileName != "",
 		"revisionFromCommit", revisionFromCommit,
 		"credentialCheckTTL", credTTL)
 
-	region := os.Getenv("AWS_REGION")
-	AwsSMTtl := controller.ParseDurationOr(os.Getenv("AWS_SM_TTL"), time.Minute)
-	AwsPSTtl := controller.ParseDurationOr(os.Getenv("AWS_PS_TTL"), time.Minute)
-	// 서로 다른 AWS 참조(Parameter Store 는 복호화 여부별로 따로) 수가 이보다 많으면 캐시가 계속
-	// 밀려나 적중률이 떨어진다. octovault_external_cache_evictions_total 이 늘면 올린다.
-	awsCacheMax := cacheMaxEntriesEnv(os.Getenv, "AWS_CACHE_MAX_ENTRIES")
+	region := cfg.AWS.Region
+	// 서로 다른 AWS 참조(Parameter Store 는 복호화 여부별로 따로) 수가 AWS_CACHE_MAX_ENTRIES 보다 많으면 캐시가
+	// 계속 밀려나 적중률이 떨어진다. octovault_external_cache_evictions_total 이 늘면 올린다.
+	awsCacheMax := cfg.AWS.CacheMaxEntries
 
 	// provider 변수는 인터페이스 타입으로 두고 성공했을 때만 넣는다. 실패한 *Provider(nil 포인터)를
 	// 인터페이스에 넣으면 nil 이 아닌 인터페이스가 되어, 컨트롤러의 "설정되지 않음" 확인을 지나쳐
 	// nil 포인터로 호출하다 panic 난다.
 	var awsSMProv controller.AwsSecretsProvider
-	smOpts := awssm.CacheOptions{TTL: AwsSMTtl, MaxEntries: awsCacheMax}
+	smOpts := awssm.CacheOptions{TTL: cfg.AWS.SMTTL, MaxEntries: awsCacheMax}
 	if p, err := awssm.New(context.Background(), region, smOpts); err != nil {
 
 		setupLog.Error(err, "AWS Secrets Manager provider init failed; AwsSecretManager type will be unavailable")
@@ -391,7 +271,7 @@ func main() {
 	}
 
 	var awsPSProv controller.AwsParamProvider
-	psOpts := awsps.CacheOptions{TTL: AwsPSTtl, MaxEntries: awsCacheMax}
+	psOpts := awsps.CacheOptions{TTL: cfg.AWS.PSTTL, MaxEntries: awsCacheMax}
 	if p, err := awsps.New(context.Background(), region, psOpts); err != nil {
 
 		setupLog.Error(err, "AWS Parameter Store provider init failed; AwsParameterStore type will be unavailable")
@@ -401,8 +281,8 @@ func main() {
 	}
 
 	// NCP Secret Manager 는 NCP_SM_ENABLED=true 일 때만 켠다. 꺼져 있으면 NCP 로 가는 요청이 전혀 없다.
-	ncpSMProv, ncpSource, err := ncpSecretManagerFromEnv(os.Getenv)
-	// NCP 는 NCP_SM_ENABLED=true 로 직접 켜는 기능이다. 켰는데 설정(자격 증명 없음, 잘못된 bool 값 등)이
+	ncpSMProv, ncpSource, err := newNcpSecretManager(cfg.NCP, os.Getenv)
+	// NCP 는 NCP_SM_ENABLED=true 로 직접 켜는 기능이다. 켰는데 설정(자격 증명 없음 등)이
 	// 틀렸으면 시작하지 않는다. 계속 돌면 로그 한 줄만 남고 모든 NcpSecretManager 항목이 NcpNotConfigured 로
 	// 실패해, 원인을 찾기 어렵다. (AWS 는 켜고 끄는 설정이 없어 실패해도 계속 돈다.)
 	switch {
@@ -413,7 +293,7 @@ func main() {
 		setupLog.Info("NCP Secret Manager configured", "credentials", ncpSource)
 	}
 
-	targetSecrets, err := newTargetSecretCache(mgr)
+	targetMetadata, err := newTargetMetadataCache(mgr)
 	if err != nil {
 
 		setupLog.Error(err, "unable to create target Secret cache")
@@ -421,16 +301,15 @@ func main() {
 	}
 
 	if err := (&controller.OctoVaultReconciler{
-		Client:   mgr.GetClient(),
-		Scheme:   mgr.GetScheme(),
-		Recorder: mgr.GetEventRecorderFor("octovault"),
-		Git:      gitFetcher,
-		Workers:  ovMaxWorkers,
-		AwsSM:    awsSMProv,
-		AwsPS:    awsPSProv,
-		NcpSM:    ncpSMProv,
+		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
+		Recorder:  mgr.GetEventRecorder("octovault"),
+		Git:       gitFetcher,
+		Workers:   ovMaxWorkers,
+		AwsSM:     awsSMProv,
+		AwsPS:     awsPSProv,
+		NcpSM:     ncpSMProv,
 
-		Validator:  validator,
 		DefaultRef: gitRef,
 
 		RequireAllowedNamespaces:       requireNamespaces,
@@ -438,33 +317,13 @@ func main() {
 
 		SecretCache: mgr.GetCache(),
 
-		TargetSecrets: targetSecrets,
+		TargetMetadata: targetMetadata,
 	}).SetupWithManager(mgr); err != nil {
 
 		setupLog.Error(err, "unable to create controller", "controller", "OctoVault")
 		os.Exit(1)
 	}
 	// +kubebuilder:scaffold:builder
-
-	if metricsCertWatcher != nil {
-
-		setupLog.Info("Adding metrics certificate watcher to manager")
-		if err := mgr.Add(metricsCertWatcher); err != nil {
-
-			setupLog.Error(err, "unable to add metrics certificate watcher to manager")
-			os.Exit(1)
-		}
-	}
-
-	if webhookCertWatcher != nil {
-
-		setupLog.Info("Adding webhook certificate watcher to manager")
-		if err := mgr.Add(webhookCertWatcher); err != nil {
-
-			setupLog.Error(err, "unable to add webhook certificate watcher to manager")
-			os.Exit(1)
-		}
-	}
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 
@@ -492,7 +351,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	setupLog.Info("starting manager")
+	setupLog.Info("starting manager", "version", version, "go", goruntime.Version())
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 
 		setupLog.Error(err, "problem running manager")
@@ -514,29 +373,29 @@ func secretCacheOptions() cache.Options {
 	}
 }
 
-// secretClientOptions Secret 조회는 캐시를 거치지 않고 API 서버로 보낸다.
+// clientOptions Secret 과 ConfigMap 조회는 캐시를 거치지 않고 API 서버로 보낸다.
 //
-// 캐시가 라벨로 제한되므로, 라벨 없는 자격증명 Secret 이나 OctoVault 가 만든 대상 Secret 을
-// 캐시에서 읽으면 NotFound 가 된다.
-func secretClientOptions() client.Options {
+//   - Secret 캐시는 자격증명 라벨로 제한되므로, 라벨 없는 Secret(대상 등)을 캐시에서 읽으면 NotFound 가 된다.
+//   - ConfigMap 은 대상으로만 읽는다. 캐시로 읽으면 클러스터의 모든 ConfigMap 을 data 까지 메모리에 올려 두게 된다.
+//     대상 변경은 메타데이터 캐시(newTargetMetadataCache)로 받는다.
+func clientOptions() client.Options {
 	return client.Options{
 		Cache: &client.CacheOptions{
-			DisableFor: []client.Object{&corev1.Secret{}},
+			DisableFor: []client.Object{&corev1.Secret{}, &corev1.ConfigMap{}},
 		},
 	}
 }
 
-// newTargetSecretCache OctoVault 가 만든 Secret 의 메타데이터만 담는 캐시를 만들어 manager 에 붙인다.
+// newTargetMetadataCache OctoVault 가 만든 대상(ConfigMap, Secret)의 메타데이터만 담는 캐시를 만들어 manager 에 붙인다.
 //
-// 기본 Secret 캐시는 자격증명 라벨로 제한돼 있어 대상 Secret 을 볼 수 없다. 라벨 셀렉터는
-// OR 를 지원하지 않으므로 managed-by 라벨로 제한한 캐시를 따로 둔다. 메타데이터만 쓰므로
-// Secret 데이터는 메모리에 올라가지 않는다.
-func newTargetSecretCache(mgr ctrl.Manager) (cache.Cache, error) {
+// 기본 Secret 캐시는 자격증명 라벨로 제한돼 있어 대상 Secret 을 볼 수 없다. 라벨 셀렉터는 OR 를 지원하지 않으므로
+// managed-by 라벨로 제한한 캐시를 따로 둔다. 메타데이터만 쓰므로 대상의 data 는 메모리에 올라가지 않는다.
+func newTargetMetadataCache(mgr ctrl.Manager) (cache.Cache, error) {
 
 	c, err := cache.New(mgr.GetConfig(), cache.Options{
 		Scheme:               mgr.GetScheme(),
 		Mapper:               mgr.GetRESTMapper(),
-		DefaultLabelSelector: labels.SelectorFromSet(labels.Set{controller.LabelManagedBy: "octovault"}),
+		DefaultLabelSelector: labels.SelectorFromSet(labels.Set{controller.LabelManagedBy: controller.ManagedByValue}),
 	})
 	if err != nil {
 
@@ -551,78 +410,16 @@ func newTargetSecretCache(mgr ctrl.Manager) (cache.Cache, error) {
 	return c, nil
 }
 
-// maxExternalCacheEntries 외부 소스 캐시 크기(AWS_CACHE_MAX_ENTRIES, NCP_CACHE_MAX_ENTRIES)의 상한
-// (provider 마다). 항목마다 조회한 시크릿/파라미터 값이 메모리에 남으므로, 실수로 큰 값을 넣어도
-// 컨트롤러가 메모리를 다 쓰지 않게 막는다.
-const maxExternalCacheEntries = 100_000
+// GracefulShutdownTimeout 종료 신호를 받은 뒤 진행 중인 reconcile 을 기다리는 시간. 차트와 config/manager 의
+// terminationGracePeriodSeconds(30s) 보다 짧게 두어, 기다린 뒤 lease 를 놓고 끝날 시간을 남긴다.
+const GracefulShutdownTimeout = 25 * time.Second
 
-// cacheMaxEntriesEnv 외부 소스 캐시 크기. 양의 정수가 아니면 기본값, 상한을 넘으면 상한으로 쓰고 로그를 남긴다.
-func cacheMaxEntriesEnv(getenv func(string) string, key string) int {
+// workers 컨트롤러마다의 reconcile 동시 실행 수. MAX_WORKERS 가 --max-workers 보다 앞서고, 둘 다 없으면 1.
+func workers(env, flagVal int) int {
+	if env > 0 {
 
-	n, ok := positiveIntEnv(getenv, key, ttlcache.DefaultMaxEntries)
-	if !ok {
-
-		setupLog.Info(key+" is not a positive integer; using the default",
-			"value", getenv(key), "default", ttlcache.DefaultMaxEntries)
-	}
-	if n > maxExternalCacheEntries {
-
-		setupLog.Info(key+" is too large; capping it", "value", n, "max", maxExternalCacheEntries)
-		n = maxExternalCacheEntries
+		return env
 	}
 
-	return n
-}
-
-// positiveIntEnv 환경 변수가 양의 정수면 그 값, 비어 있으면 def. 값이 있는데 양의 정수가 아니면
-// def 와 false 를 돌려 호출자가 알릴 수 있게 한다(예: 차트가 큰 숫자를 2e+06 으로 렌더링한 경우).
-func positiveIntEnv(getenv func(string) string, key string, def int) (int, bool) {
-
-	v := strings.TrimSpace(getenv(key))
-	if v == "" {
-
-		return def, true
-	}
-
-	if n, err := strconv.Atoi(v); err == nil && n > 0 {
-
-		return n, true
-	}
-
-	return def, false
-}
-
-// securityToggle 플래그나 환경 변수 중 하나라도 true 면 켜진다. 보안을 강화하는 설정이라, 한쪽에서 켠 것을
-// 다른 쪽이 끄지 못하게 한다(fail-closed). 환경 변수가 bool 이 아니면 에러다(boolEnv): 오타로 조용히 꺼지면 안 된다.
-func securityToggle(flagVal bool, getenv func(string) string, envKey string) (bool, error) {
-
-	envVal, err := boolEnv(getenv, envKey)
-	if err != nil {
-
-		return false, err
-	}
-
-	return flagVal || envVal, nil
-}
-
-// resolveWorkers: env(>0) flag(>0) > def
-func resolveWorkers(flagVal int, envKey string, def int) int {
-	if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-
-			return n
-		}
-	}
-
-	if flagVal > 0 {
-
-		return flagVal
-	}
-
-	if def <= 0 {
-
-		return 1
-	}
-
-	return def
+	return max(flagVal, 1)
 }

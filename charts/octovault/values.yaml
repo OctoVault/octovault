@@ -10,6 +10,8 @@ nameOverride: "octovault"
 fullnameOverride: "octovault"
 
 replicaCount: 1
+# 종료 신호 뒤 컨트롤러가 진행 중인 reconcile 을 기다리는 시간(25s)보다 길어야 한다.
+terminationGracePeriodSeconds: 30
 leaderElection:
   enabled: true
 
@@ -65,7 +67,11 @@ controller:
     secure: true           # true -> :8443(HTTPS), false -> :8080(HTTP)
     port: 8443
   probes:
-    healthz: ":8081"
+    port: 8081             # /healthz, /readyz
+  # zap 로그. level: debug | info | error | 양의 정수(자세할수록 큼). format: json | console.
+  logging:
+    level: info
+    format: json
   enableHTTP2: false
   extraArgs: []            # 추가 플래그
   env:
@@ -83,10 +89,6 @@ controller:
     # 그대로면 이전 revision 을 유지하고, 바뀌었으면 revision 을 "unresolved" 로 기록했다가
     # 다음 조회가 성공하면 커밋 SHA 로 바꾼다. 그동안 Ready reason 은 RevisionUnresolved.
     GIT_REVISION_FROM_COMMIT: "false"
-    # values.yaml 과 함께 조회할 스키마 파일명. 비우면 요청하지 않는다.
-    # 스키마 검증기가 주입되기 전까지는 비워 둘 것. 현재 빌드에는 검증기가 없어 값을 넣어도
-    # 무시된다(시작 로그에 안내). 검증기를 붙인 뒤 지정하면 폴링마다 요청이 1개 추가된다.
-    GIT_SCHEMA_FILE: ""
     # Aws Secret Manager Configuration
     AWS_REGION: ""    # if empty, will use default region from aws sdk by itself (recommended)
     AWS_SM_TTL: "3m"

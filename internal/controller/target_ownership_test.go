@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -34,7 +34,7 @@ func newOwnershipReconciler(t *testing.T, values []byte, existing client.Object)
 	scheme := newScheme(t)
 
 	cred := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "cred-ownership", Namespace: ownershipNS},
+		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: "cred-ownership", Namespace: ownershipNS},
 		Data:       map[string][]byte{"password": []byte("dummy")},
 	}
 	orepo := &octovaultv1alpha1.OctoRepository{
@@ -59,8 +59,7 @@ func newOwnershipReconciler(t *testing.T, values []byte, existing client.Object)
 	cl := newFakeClient(t, scheme, cred, orepo, ov, existing)
 	rec := &OctoVaultReconciler{
 		Client:   cl,
-		Scheme:   scheme,
-		Recorder: record.NewFakeRecorder(64),
+		Recorder: events.NewFakeRecorder(64),
 		Git: &staticFetcher{
 			files: map[string][]byte{ownershipPath: values},
 			rev:   "rev1",
@@ -97,7 +96,7 @@ func TestOctoVault_ExistingUnownedConfigMap_IsNotOverwritten(t *testing.T) {
 
 	assert.Equal(t, octovaultv1alpha1.OVPhaseFailed, updated.Status.Phase)
 	assert.Equal(t, "TargetNotOwned", updated.Status.Conditions[0].Reason)
-	assert.Equal(t, DefaultPollInterval, res.RequeueAfter, "must back off to poll interval, not hot-loop")
+	assertRequeueAfter(t, DefaultPollInterval, res.RequeueAfter, "must back off to poll interval, not hot-loop")
 
 	var cm corev1.ConfigMap
 	require.NoError(t, cl.Get(context.Background(), client.ObjectKey{Name: ownershipTarget, Namespace: ownershipNS}, &cm))

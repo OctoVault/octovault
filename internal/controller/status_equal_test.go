@@ -31,7 +31,7 @@ func TestSortedCopy(t *testing.T) {
 	assert.Nil(t, sortedCopy(nil))
 }
 
-// 시각(LastSyncedTime, LastCheckedTime, LastTransitionTime)만 다르면 같은 상태다. 그 밖의 필드가 다르면 다르다.
+// 시각(LastSyncedTime, LastTransitionTime)만 다르면 같은 상태다. 그 밖의 필드가 다르면 다르다.
 func TestStatusEqual_IgnoresOnlyTimestamps(t *testing.T) {
 
 	now, later := metav1.Now(), metav1.NewTime(time.Now().Add(time.Hour))
@@ -49,9 +49,8 @@ func TestStatusEqual_IgnoresOnlyTimestamps(t *testing.T) {
 	changed.ResolvedType = string(octovaultv1alpha1.OutputSecret)
 	assert.False(t, statusEqualOV(ov, changed))
 
-	repo := octovaultv1alpha1.OctoRepositoryStatus{Phase: "Synced", SyncedSecretName: "s", LastCheckedTime: &now, Conditions: ready(now)}
+	repo := octovaultv1alpha1.OctoRepositoryStatus{Phase: "Synced", SyncedSecretName: "s", Conditions: ready(now)}
 	repoLater := repo
-	repoLater.LastCheckedTime = &later
 	repoLater.Conditions = ready(later)
 	assert.True(t, statusEqual(repo, repoLater))
 

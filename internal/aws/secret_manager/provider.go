@@ -1,6 +1,7 @@
 package awssm
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -14,15 +15,13 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	sm "github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
+
+	"github.com/octovault/octovault/internal/aws/awserr"
 )
 
 type Meta struct {
 	VersionID     string
 	VersionStages []string
-}
-
-type AWSSecretsProvider interface {
-	GetSecret(ctx context.Context, name string) (value []byte, meta Meta, err error)
 }
 
 type Provider struct {
@@ -42,6 +41,9 @@ type CacheOptions struct {
 
 	// MaxEntries 0 이하면 ttlcache.DefaultMaxEntries.
 	MaxEntries int
+
+	// Now 만료 판단에 쓰는 시계. nil 이면 time.Now(테스트에서 시간을 직접 움직일 때 쓴다).
+	Now func() time.Time
 }
 
 func New(ctx context.Context, region string, cache CacheOptions, optFns ...func(*config.LoadOptions) error) (*Provider, error) {
@@ -75,10 +77,23 @@ func newProvider(client *sm.Client, cache CacheOptions) *Provider {
 
 	return &Provider{
 		client: client,
-		cache: ttlcache.New(ttl,
-			ttlcache.WithMaxEntries[cacheEntry](cache.MaxEntries),
-			ttlcache.WithEvictHook[cacheEntry](ovmetrics.CacheEvictHook(extsrc.ProviderAwsSecretsManager))),
+		cache:  newCache(ttl, cache),
 	}
+}
+
+// newCache 조회 결과 캐시. 크기 한도와 eviction 지표를 여기서만 구성한다.
+func newCache(ttl time.Duration, o CacheOptions) *ttlcache.Cache[cacheEntry] {
+
+	opts := []ttlcache.Option[cacheEntry]{
+		ttlcache.WithMaxEntries[cacheEntry](o.MaxEntries),
+		ttlcache.WithEvictHook[cacheEntry](ovmetrics.CacheEvictHook(extsrc.ProviderAwsSecretsManager)),
+	}
+	if o.Now != nil {
+
+		opts = append(opts, ttlcache.WithClock[cacheEntry](o.Now))
+	}
+
+	return ttlcache.New(ttl, opts...)
 }
 
 func (p *Provider) GetSecret(ctx context.Context, name string) ([]byte, Meta, error) {
@@ -96,7 +111,8 @@ func (p *Provider) GetSecret(ctx context.Context, name string) ([]byte, Meta, er
 		return nil, ent.meta, err
 	}
 
-	return ent.value, ent.meta, nil
+	// 캐시가 가진 슬라이스를 그대로 넘기면 호출자가 고친 내용이 다음 호출자에게 그대로 보인다.
+	return bytes.Clone(ent.value), ent.meta, nil
 }
 
 func (p *Provider) fetch(ctx context.Context, name string) (cacheEntry, error) {
@@ -111,11 +127,11 @@ func (p *Provider) fetch(ctx context.Context, name string) (cacheEntry, error) {
 		case errors.As(err, &rnfe):
 			return cacheEntry{}, fmt.Errorf("aws sm: secret %q not found", name)
 		case errors.As(err, &ne):
-			return cacheEntry{}, fmt.Errorf("aws sm: decryption failure for %q: %v", name, err)
+			return cacheEntry{}, fmt.Errorf("aws sm: decryption failure for %q: %w", name, awserr.Classify(err))
 		case errors.As(err, &pe):
-			return cacheEntry{}, fmt.Errorf("aws sm: invalid request for %q: %v", name, err)
+			return cacheEntry{}, fmt.Errorf("aws sm: invalid request for %q: %w", name, awserr.Classify(err))
 		default:
-			return cacheEntry{}, fmt.Errorf("aws sm: get secret value: %w", err)
+			return cacheEntry{}, fmt.Errorf("aws sm: get secret value: %w", awserr.Classify(err))
 		}
 	}
 

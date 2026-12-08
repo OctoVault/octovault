@@ -67,9 +67,7 @@ jobs:
             type=ref,event=tag
             type=raw,value=latest,enable=${{ steps.latest.outputs.is_latest == 'true' }}
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
-
+      # QEMU 는 필요 없다. Dockerfile 이 빌드 호스트의 플랫폼에서 교차 컴파일하고, 마지막 단계에는 RUN 이 없다.
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
@@ -80,7 +78,33 @@ jobs:
           username: ${{ github.repository_owner }}
           password: ${{ github.token }}
 
+      # 한 번 빌드한 이미지를 승격한다. prerelease 로 만든 이미지가 정식 릴리스가 될 때 다시 빌드하면 검증한
+      # 바이트와 다른 이미지가 나갈 수 있다(베이스 이미지나 의존성이 그사이 바뀜). 이 태그의 이미지가 이미 있으면
+      # 그 digest 에 latest 만 더한다.
+      - name: Find an image already built for this tag
+        id: existing
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          if out="$(docker buildx imagetools inspect "${IMAGE_REPO}:${TAG}" --format '{{.Manifest.Digest}}' 2>&1)"; then
+            echo "Reusing ${IMAGE_REPO}:${TAG} (${out})"
+            echo "digest=${out}" >> "$GITHUB_OUTPUT"
+          elif printf '%s' "${out}" | grep -qi 'not found'; then
+            echo "No image for ${TAG} yet; building it."
+          else
+            echo "::error::cannot inspect ${IMAGE_REPO}:${TAG}: ${out}"
+            exit 1
+          fi
+
+      - name: Promote the existing image to latest
+        if: steps.existing.outputs.digest != '' && steps.latest.outputs.is_latest == 'true'
+        env:
+          DIGEST: ${{ steps.existing.outputs.digest }}
+        run: docker buildx imagetools create --tag "${IMAGE_REPO}:latest" "${IMAGE_REPO}@${DIGEST}"
+
       - name: Build & Push (multi-arch)
+        if: steps.existing.outputs.digest == ''
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
@@ -89,6 +113,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
           build-args: |
             TARGETOS=linux
+            VERSION=${{ github.event.release.tag_name }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=registry,ref=${{ env.IMAGE_REPO }}:buildcache

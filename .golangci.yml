@@ -36,6 +36,10 @@ linters:
           - dupl
           - lll
         path: internal/*
+      # Tests read best with their literals inline; goconst is for production code.
+      - linters:
+          - goconst
+        path: (_test\.go$|^test/|^internal/github/reftest/)
     paths:
       - third_party$
       - builtin$

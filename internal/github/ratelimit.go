@@ -20,6 +20,11 @@ const (
 
 	// FallbackRateLimitBackoff 헤더가 전혀 없을 때 사용
 	FallbackRateLimitBackoff = time.Minute
+
+	// SecondaryRateLimitBackoff Retry-After 없이 secondary rate limit 을 받았을 때의 첫 대기 시간. GitHub 는 이때
+	// 최소 1분을 기다리고, 계속 걸리면 대기 시간을 지수적으로 늘리라고 안내한다. 연속으로 걸릴 때마다 두 배로
+	// 늘리고 MaxRateLimitBackoff 를 넘지 않는다. 같은 토큰의 요청이 한 번이라도 통과하면 처음부터 센다.
+	SecondaryRateLimitBackoff = time.Minute
 )
 
 // LimitKind primary(시간당 할당량) 와 secondary(순간 버스트 제한) 를 구분한다.
@@ -128,13 +133,23 @@ func parseRateLimit(h http.Header) RateLimit {
 	return out
 }
 
-// retryAfterFrom Retry-After(초) 헤더가 우선이고, 없으면 리셋 시각까지의 잔여 시간을 쓴다.
-func retryAfterFrom(h http.Header, snap RateLimit, now time.Time) time.Duration {
+// retryAfterFrom GitHub 의 안내("Handling rate limit errors") 순서를 따른다.
+//  1. Retry-After(초) 헤더가 있으면 그만큼.
+//  2. secondary 면 SecondaryRateLimitBackoff 부터 연속 횟수(streak, 1 부터)만큼 두 배씩. secondary 응답에도
+//     X-RateLimit-Reset 이 오지만 그것은 primary 할당량의 리셋 시각이라 secondary 와 상관이 없다. 그 시각이
+//     몇 초 뒤면 같은 토큰이 곧바로 다시 걸리고, 한 시간 뒤면 쓸데없이 오래 기다린다.
+//  3. primary 면 리셋 시각까지.
+func retryAfterFrom(h http.Header, snap RateLimit, kind LimitKind, streak int, now time.Time) time.Duration {
 	if v := strings.TrimSpace(h.Get("Retry-After")); v != "" {
 		if secs, err := strconv.Atoi(v); err == nil && secs > 0 {
 
 			return clampBackoff(time.Duration(secs) * time.Second)
 		}
+	}
+
+	if kind == LimitSecondary {
+
+		return secondaryBackoff(streak)
 	}
 
 	if !snap.Reset.IsZero() {
@@ -143,6 +158,17 @@ func retryAfterFrom(h http.Header, snap RateLimit, now time.Time) time.Duration 
 	}
 
 	return FallbackRateLimitBackoff
+}
+
+// secondaryBackoff streak 번째 연속 secondary rate limit 의 대기 시간.
+func secondaryBackoff(streak int) time.Duration {
+
+	d := SecondaryRateLimitBackoff
+	for i := 1; i < streak && d < MaxRateLimitBackoff; i++ {
+		d *= 2
+	}
+
+	return clampBackoff(d)
 }
 
 func clampBackoff(d time.Duration) time.Duration {
@@ -225,7 +251,8 @@ func observeUsage(cred string, resp *http.Response) {
 
 // rateLimitErrorFrom 403/429 응답을 rate limit 에러로 변환한다.
 // rate limit 이 아니면 (nil, false) 를 반환한다. 호출 전에 바디를 peek 해서 넘겨야 한다.
-func rateLimitErrorFrom(kind string, resp *http.Response, body []byte, now time.Time) (*RateLimitError, bool) {
+// streak 이 응답이 secondary 라면 같은 토큰이 연속으로 secondary 에 걸린 횟수(이번 포함)다.
+func rateLimitErrorFrom(kind string, resp *http.Response, body []byte, streak int, now time.Time) (*RateLimitError, bool) {
 
 	snap := parseRateLimit(resp.Header)
 
@@ -237,7 +264,7 @@ func rateLimitErrorFrom(kind string, resp *http.Response, body []byte, now time.
 
 	ovmetrics.RateLimitedTotal.WithLabelValues(kind).Inc()
 
-	retryAfter := retryAfterFrom(resp.Header, snap, now)
+	retryAfter := retryAfterFrom(resp.Header, snap, limitKind, streak, now)
 
 	return &RateLimitError{
 		StatusCode: resp.StatusCode,

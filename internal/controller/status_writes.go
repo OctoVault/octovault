@@ -4,16 +4,24 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"sync"
 	"time"
 
 	"golang.org/x/time/rate"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/workqueue"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	ctrl "sigs.k8s.io/controller-runtime"
+
+	"github.com/octovault/octovault/internal/apierr"
+	"k8s.io/apimachinery/pkg/util/wait"
+
+	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 )
 
 // ErrorRetryBaseInterval reconcile 이 에러를 돌려줬을 때 처음 다시 시도하기까지의 시간.
@@ -96,15 +104,39 @@ type syncFailure struct {
 
 	// err 실패의 원인. 일시적 실패에서 errors.Is/As 로 원인을 볼 수 있게 한다.
 	err error
+
+	// temporary 다시 시도하면 풀릴 수 있는 실패(rate limit, 네트워크, 5xx, 클러스터 상태). 대상은 마지막으로
+	// 동기화한 그대로이고 지금 확인하지 못했을 뿐이므로 Ready=Unknown 으로 남기고 phase 는 바꾸지 않는다.
+	// 그 밖의 실패는 사용자가 고쳐야 하므로 Ready=False, phase Failed 다.
+	temporary bool
 }
 
-func (f *syncFailure) Error() string {
-	if f.err != nil {
+// readyStatus 이 실패를 Ready condition 에 남길 값.
+func (f *syncFailure) readyStatus() metav1.ConditionStatus {
+	if f.temporary {
 
-		return fmt.Sprintf("%s: %s: %v", f.reason, f.msg, f.err)
+		return metav1.ConditionUnknown
 	}
 
-	return f.reason + ": " + f.msg
+	return metav1.ConditionFalse
+}
+
+// Error 로그용 문자열. status 에는 msg 만 쓴다. 외부 API 실패의 원본(접속 주소, RequestID 등)은 status 문구에서
+// 빠지므로(apierr) 여기서 덧붙여 로그로 원인을 찾을 수 있게 한다.
+func (f *syncFailure) Error() string {
+
+	s := f.reason + ": " + f.msg
+	if f.err != nil {
+
+		s += ": " + f.err.Error()
+	}
+
+	if detail := apierr.Detail(f.err); detail != "" {
+
+		s += " (cause: " + detail + ")"
+	}
+
+	return s
 }
 
 func (f *syncFailure) Unwrap() error { return f.err }
@@ -115,8 +147,34 @@ func permanentFailure(reason, msg string) error {
 	return reconcile.TerminalError(&syncFailure{reason: reason, msg: msg})
 }
 
-// settle reconcile 의 결과를 controller-runtime 에 돌려줄 결과로 바꾼다. err 에 syncFailure 가 있으면
-// record 로 상태에 남긴다.
+// silentRetry 상태를 바꾸지 않고 다시 시도할 에러(tolerateTargetConflict). settle 이 기록하지 않는다.
+type silentRetry struct{ err error }
+
+func (s silentRetry) Error() string { return s.err.Error() }
+func (s silentRetry) Unwrap() error { return s.err }
+
+// unclassifiedFailure syncFailure 가 아닌 에러를 상태에 남길 실패로 바꾼다. 남기지 않으면 status 는 이전
+// 결과(예: Ready=True)를 그대로 보여 주고, 실패는 로그에만 남는다.
+//
+// 메시지는 시도마다 같아야 한다(같으면 status 를 다시 쓰지 않는다). API 서버가 돌려준 에러(APIStatus)는
+// 객체 이름과 사유만 담으므로 그대로 쓰고, 요청을 보내지 못한 에러는 접속 주소가 들어 있으므로 요약만 쓴다.
+func unclassifiedFailure(err error) *syncFailure {
+
+	msg := err.Error()
+
+	var status apierrors.APIStatus
+	var netErr net.Error
+	if !errors.As(err, &status) && (errors.As(err, &netErr) || errors.Is(err, context.DeadlineExceeded)) {
+
+		msg = "kubernetes API request failed: " + apierr.Transport(err).Error()
+	}
+
+	return &syncFailure{reason: octovaultv1alpha1.ReasonReconcileError, msg: msg, temporary: true, err: err}
+}
+
+// settle reconcile 의 결과를 controller-runtime 에 돌려줄 결과로 바꾼다. 실패는 record 로 상태에 남긴다.
+// syncFailure 가 아닌 에러도 일시적 실패(unclassifiedFailure)로 남긴다. 조용히 다시 시도할 에러(silentRetry)와
+// 취소(종료 중)만 남기지 않는다.
 //
 // 실패는 시도마다 한 번 로그로 남긴다. 일시적 실패는 err 로 돌려주므로 controller-runtime 이 남기고,
 // TerminalError 는 err 를 돌려주지 않으므로 여기서 남긴다. 그 밖의 곳(헬퍼, sync)에서는 실패를 로그로
@@ -126,15 +184,23 @@ func permanentFailure(reason, msg string) error {
 // 바뀌기 전에는 다시 보지 않는다. 이 실패들은 대부분 Git 의 values.yaml, 외부 시크릿, RBAC 처럼 객체 밖에서
 // 고쳐지므로 poll 주기로 다시 봐야 한다. 그래서 TerminalError 는 "백오프로 재시도하지 않는다"는 표시로만 쓰고
 // 여기서 poll 요청으로 바꾼다.
-func settle(ctx context.Context, res ctrl.Result, err error, poll time.Duration, record func(reason, msg string)) (ctrl.Result, error) {
+func settle(ctx context.Context, res ctrl.Result, err error, poll time.Duration, record func(*syncFailure)) (ctrl.Result, error) {
 
 	var f *syncFailure
-	if errors.As(err, &f) {
-
-		record(f.reason, f.msg)
+	var silent silentRetry
+	switch {
+	case err == nil, errors.As(err, &silent), errors.Is(err, context.Canceled):
+	case errors.As(err, &f):
+		record(f)
+	default:
+		record(unclassifiedFailure(err))
 	}
 
 	if !errors.Is(err, reconcile.TerminalError(nil)) {
+		if err == nil {
+
+			res.RequeueAfter = jittered(res.RequeueAfter)
+		}
 
 		return res, err
 	}
@@ -145,9 +211,29 @@ func settle(ctx context.Context, res ctrl.Result, err error, poll time.Duration,
 		retryAfter = f.retryAfter
 	}
 
+	retryAfter = jittered(retryAfter)
+
 	logf.FromContext(ctx).Error(err, "sync failed; retrying later", "retryAfter", retryAfter)
 
 	return ctrl.Result{RequeueAfter: retryAfter}, nil
+}
+
+// PollJitterFactor 다음 reconcile 까지의 시간에 더하는 무작위 비율의 상한(0~10%).
+//
+// 재시작이나 리더 교체 직후에는 모든 객체를 몇 초 안에 한꺼번에 reconcile 한다. 그 뒤로 정확히 같은 주기로
+// 다시 보면 같은 PAT 를 쓰는 OctoVault 들이 매 주기 같은 순간에 GitHub 와 외부 소스를 부르고, 그 버스트가
+// GitHub 의 secondary rate limit 을 부른다. 주기마다 조금씩 어긋나게 해 호출을 퍼뜨린다(Flux 의 interval jitter 와
+// 같은 방법). 더하기만 하므로 rate limit 리셋 시각보다 일찍 다시 부르지 않는다.
+const PollJitterFactor = 0.1
+
+// jittered d 에 0 이상 PollJitterFactor*d 미만의 무작위 시간을 더한다. 0 이하는 그대로 둔다(다시 보지 않음).
+func jittered(d time.Duration) time.Duration {
+	if d <= 0 {
+
+		return d
+	}
+
+	return wait.Jitter(d, PollJitterFactor)
 }
 
 // patchStatus status 서브리소스에 before 와의 차이만 merge patch 로 쓴다. resourceVersion 을 함께 보내

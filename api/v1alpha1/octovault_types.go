@@ -23,10 +23,17 @@ import (
 // EDIT THIS FILE!  THIS IS SCAFFOLDING FOR YOU TO OWN!
 // NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
 
+// OctoVaultPhase OctoVault 동기화의 요약. 자세한 상태는 Ready condition 에 있다.
+// +kubebuilder:validation:Enum=Pending;Synced;Failed
+type OctoVaultPhase string
+
 const (
-	OVPhasePending string = "Pending"
-	OVPhaseSynced  string = "Synced"
-	OVPhaseFailed  string = "Failed"
+	// OVPhasePending 아직 동기화 결과가 없다.
+	OVPhasePending OctoVaultPhase = "Pending"
+	// OVPhaseSynced 마지막 결과가 성공이다. 이후의 일시적 실패(Ready=Unknown)에도 유지된다.
+	OVPhaseSynced OctoVaultPhase = "Synced"
+	// OVPhaseFailed 고쳐야 하는 실패(Ready=False).
+	OVPhaseFailed OctoVaultPhase = "Failed"
 )
 
 type OutputType string
@@ -86,6 +93,9 @@ type OctoVaultSpec struct {
 	// 적용 대상 리소스 이름/네임스페이스
 	// +kubebuilder:validation:MinLength=1
 	TargetName string `json:"targetName"`
+
+	// TargetNamespace Deprecated: 대상은 언제나 OctoVault 의 네임스페이스에 만든다. 호환을 위해 비었거나 그
+	// 네임스페이스와 같은 값만 받고, 다른 값이면 InvalidTargetNamespace 로 실패한다. 지우는 것을 권한다.
 	// +optional
 	TargetNamespace string `json:"targetNamespace,omitempty"`
 
@@ -108,7 +118,7 @@ type OctoVaultStatus struct {
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
 	// +optional
-	Phase string `json:"phase,omitempty"`
+	Phase OctoVaultPhase `json:"phase,omitempty"`
 
 	// +optional
 	Message string `json:"message,omitempty"`
@@ -116,8 +126,14 @@ type OctoVaultStatus struct {
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
+	// LastSyncedTime 지금의 동기화 결과(리비전, 대상, 외부 참조, Ready)를 처음 기록한 시각. 같은 결과를
+	// 다시 확인한 poll 에서는 바뀌지 않는다. 실패해도 지우지 않는다(마지막으로 성공한 결과의 시각).
 	// +optional
 	LastSyncedTime *metav1.Time `json:"lastSyncedTime,omitempty"`
+
+	// LastHandledReconcileAt 마지막으로 처리한 reconcile.octovault.it/requestedAt annotation 의 값.
+	// +optional
+	LastHandledReconcileAt string `json:"lastHandledReconcileAt,omitempty"`
 
 	// +optional
 	ObservedRevision string `json:"observedRevision,omitempty"`
@@ -147,7 +163,7 @@ type OctoVaultStatus struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Namespaced,shortName=ov;ovl
-// +kubebuilder:metadata:annotations="octovault.it/schema-revision=2"
+// +kubebuilder:metadata:annotations="octovault.it/schema-revision=3"
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="OctoRepositoryRef",type=string,JSONPath=`.spec.octoRepositoryRef.name`
 // +kubebuilder:printcolumn:name="Repo",type=string,JSONPath=`.spec.repository`
@@ -180,9 +196,4 @@ type OctoVaultList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []OctoVault `json:"items"`
-}
-
-func init() {
-
-	SchemeBuilder.Register(&OctoVault{}, &OctoVaultList{})
 }

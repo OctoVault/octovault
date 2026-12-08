@@ -15,8 +15,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
@@ -30,13 +32,31 @@ type mapFetcher struct {
 	calls atomic.Int32
 }
 
-func (m *mapFetcher) Fetch(ctx context.Context, src ghclient.ContentRef, token string) ([]byte, []byte, string, error) {
+func (m *mapFetcher) Fetch(ctx context.Context, src ghclient.ContentRef, token string) ([]byte, string, error) {
 
 	m.calls.Add(1)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	return m.files[src.Path()], nil, "rev1", nil
+	return m.files[src.Path()], "rev1", nil
+}
+
+// waitIdle quiet 동안 조회가 없을 때까지 기다리고, 그때의 조회 수를 돌려준다.
+func (m *mapFetcher) waitIdle(t *testing.T, quiet time.Duration) int32 {
+
+	t.Helper()
+
+	last, since := m.calls.Load(), time.Now()
+	require.Eventually(t, func() bool {
+		if n := m.calls.Load(); n != last {
+
+			last, since = n, time.Now()
+		}
+
+		return time.Since(since) >= quiet
+	}, 20*time.Second, 50*time.Millisecond, "reconciles did not settle")
+
+	return last
 }
 
 func (m *mapFetcher) set(path string, b []byte) {
@@ -67,11 +87,12 @@ func TestDeletedTargetsAreRestoredByWatch(t *testing.T) {
 		Metrics:                metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: "0",
 		Cache:                  secretCacheOptions(),
-		Client:                 secretClientOptions(),
+		Client:                 clientOptions(),
+		Controller:             config.Controller{SkipNameValidation: ptr.To(true)},
 	})
 	require.NoError(t, err)
 
-	targetSecrets, err := newTargetSecretCache(mgr)
+	targetMetadata, err := newTargetMetadataCache(mgr)
 	require.NoError(t, err)
 
 	fetcher := &mapFetcher{files: map[string][]byte{
@@ -80,11 +101,10 @@ func TestDeletedTargetsAreRestoredByWatch(t *testing.T) {
 	}}
 
 	require.NoError(t, (&controller.OctoVaultReconciler{
-		Client:        mgr.GetClient(),
-		Scheme:        mgr.GetScheme(),
-		Recorder:      mgr.GetEventRecorderFor("octovault"),
-		Git:           fetcher,
-		TargetSecrets: targetSecrets,
+		Client:         mgr.GetClient(),
+		Recorder:       mgr.GetEventRecorder("octovault"),
+		Git:            fetcher,
+		TargetMetadata: targetMetadata,
 	}).SetupWithManager(mgr))
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -95,8 +115,11 @@ func TestDeletedTargetsAreRestoredByWatch(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, direct.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "cred", Namespace: "default"},
-		Data:       map[string][]byte{"password": []byte("tok")},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "cred", Namespace: "default",
+			Labels: map[string]string{controller.LabelRepo: controller.LabelRepoTrue},
+		},
+		Data: map[string][]byte{"password": []byte("tok")},
 	}))
 	require.NoError(t, direct.Create(ctx, &octovaultv1alpha1.OctoRepository{
 		ObjectMeta: metav1.ObjectMeta{Name: "org"},
@@ -147,13 +170,14 @@ func TestDeletedTargetsAreRestoredByWatch(t *testing.T) {
 	cmKey := client.ObjectKey{Name: "out-cm", Namespace: "default"}
 	var cm corev1.ConfigMap
 	require.Eventually(t, func() bool { return direct.Get(ctx, cmKey, &cm) == nil }, 20*time.Second, 100*time.Millisecond)
-	time.Sleep(time.Second) // 앞선 재생성으로 인한 reconcile 이 끝나기를 기다린다
-	before := fetcher.calls.Load()
+	// 앞선 재생성으로 인한 reconcile 이 끝나 조회 수가 멈출 때까지 기다린다.
+	before := fetcher.waitIdle(t, 500*time.Millisecond)
 
 	cm.Labels["injected-by-webhook"] = "yes"
 	require.NoError(t, direct.Update(ctx, &cm))
-	time.Sleep(2 * time.Second)
-	require.Equal(t, before, fetcher.calls.Load(), "a foreign label must not trigger a reconcile")
+	// 일어나지 않아야 하는 일이므로 시간 창을 두고 본다(watch 이벤트는 보통 수십 ms 안에 도착한다).
+	require.Never(t, func() bool { return fetcher.calls.Load() != before }, 2*time.Second, 50*time.Millisecond,
+		"a foreign label must not trigger a reconcile")
 
 	// 데이터를 손으로 바꾸면 바로 되돌린다.
 	require.NoError(t, direct.Get(ctx, cmKey, &cm))

@@ -4,8 +4,12 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"strings"
+	"unicode"
 
 	corev1 "k8s.io/api/core/v1"
+
+	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 )
 
 // 자격증명 Secret 에서 GitHub 토큰을 읽는 규칙. OctoRepository 와 OctoVault 가 같은 규칙을 써야
@@ -14,6 +18,10 @@ import (
 var (
 	errMissingPassword         = errors.New("missing 'password' key")
 	errInvalidPasswordEncoding = errors.New("invalid base64 in 'password' key")
+
+	// errInvalidToken 앞뒤 공백을 지운 뒤에도 HTTP 헤더에 넣을 수 없는 문자(제어 문자)가 남았다.
+	// 그대로 보내면 net/http 가 요청을 만들지 않고 거절해, 원인이 토큰인데도 네트워크 오류처럼 보인다.
+	errInvalidToken = errors.New("'password' contains control characters")
 
 	// errLegacyPasswordEncoding 토큰은 data 로 옮겼지만 base64 표시(passwordEncoding=base64)는 이전 버전의 어노테이션에만 남은 상태.
 	// 그대로 쓰면 base64 문자열을 토큰으로 보내 401 만 받으므로, 원인을 알려 주고 멈춘다.
@@ -40,29 +48,44 @@ func tokenFromSecret(s *corev1.Secret) (string, error) {
 		return "", errLegacyPasswordEncoding
 	}
 
-	if secretValue(s, "passwordEncoding") != "base64" {
+	if secretValue(s, "passwordEncoding") == "base64" {
 
-		return token, nil
+		dec, err := base64.StdEncoding.DecodeString(strings.TrimSpace(token))
+		if err != nil {
+
+			return "", fmt.Errorf("%w: %v", errInvalidPasswordEncoding, err)
+		}
+
+		token = string(dec)
 	}
 
-	dec, err := base64.StdEncoding.DecodeString(token)
-	if err != nil {
+	// 파일로 만든 Secret(kubectl create secret --from-file, echo | base64)은 끝에 줄바꿈이 붙는다.
+	// 토큰에는 공백이 들어가지 않으므로 앞뒤 공백을 지운다.
+	token = strings.TrimSpace(token)
+	if token == "" {
 
-		return "", fmt.Errorf("%w: %v", errInvalidPasswordEncoding, err)
+		return "", errMissingPassword
 	}
 
-	return string(dec), nil
+	if strings.ContainsFunc(token, unicode.IsControl) {
+
+		return "", errInvalidToken
+	}
+
+	return token, nil
 }
 
 // tokenFailureReason tokenFromSecret 실패를 condition reason 으로 바꾼다.
 func tokenFailureReason(err error) string {
 	switch {
 	case errors.Is(err, errMissingPassword):
-		return "SecretMissingPassword"
+		return octovaultv1alpha1.ReasonSecretMissingPassword
 	case errors.Is(err, errLegacyPasswordEncoding):
-		return "SecretLegacyAnnotation"
+		return octovaultv1alpha1.ReasonSecretLegacyAnnotation
+	case errors.Is(err, errInvalidToken):
+		return octovaultv1alpha1.ReasonSecretInvalidPassword
 	default:
-		return "SecretInvalidPasswordEncoding"
+		return octovaultv1alpha1.ReasonSecretInvalidPasswordEncoding
 	}
 }
 

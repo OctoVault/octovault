@@ -11,7 +11,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -65,7 +65,7 @@ func TestOctoRepository_ObservedGeneration(t *testing.T) {
 	ctx := context.Background()
 	scheme := schemeForRepoTests(t)
 	sec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "creds", Namespace: "devops"},
+		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: "creds", Namespace: "devops"},
 		Data:       map[string][]byte{"password": []byte("dummy")},
 	}
 	orepo := &octovaultv1alpha1.OctoRepository{
@@ -76,7 +76,7 @@ func TestOctoRepository_ObservedGeneration(t *testing.T) {
 		},
 	}
 	cl := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(orepo).WithObjects(sec, orepo).Build()
-	r := &OctoRepositoryReconciler{Client: cl, Scheme: scheme, Recorder: record.NewFakeRecorder(64), Checker: fixedChecker{}}
+	r := &OctoRepositoryReconciler{Client: cl, Recorder: events.NewFakeRecorder(64), Checker: fixedChecker{}}
 
 	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}})
 	require.NoError(t, err)
@@ -90,9 +90,9 @@ func TestOctoRepository_ObservedGeneration(t *testing.T) {
 }
 
 // drainEvents 지금까지 쌓인 이벤트를 꺼낸다.
-func drainEvents(rec record.EventRecorder) []string {
+func drainEvents(rec events.EventRecorder) []string {
 
-	fr := rec.(*record.FakeRecorder)
+	fr := rec.(*events.FakeRecorder)
 	var out []string
 	for {
 		select {
@@ -105,11 +105,17 @@ func drainEvents(rec record.EventRecorder) []string {
 }
 
 // countSynced events 중 Synced 이벤트 수.
-func countSynced(events []string) int {
+func countSynced(got []string) int {
+
+	return countEvents(got, "Normal Synced")
+}
+
+// countEvents prefix("타입 reason")로 시작하는 이벤트 수.
+func countEvents(got []string, prefix string) int {
 
 	n := 0
-	for _, e := range events {
-		if strings.HasPrefix(e, "Normal Synced") {
+	for _, e := range got {
+		if strings.HasPrefix(e, prefix) {
 
 			n++
 		}
@@ -196,7 +202,7 @@ func TestOctoRepository_ObservedGeneration_TransientAndGenerationOnly(t *testing
 	ctx := context.Background()
 	scheme := schemeForRepoTests(t)
 	sec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "creds", Namespace: "devops"},
+		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: "creds", Namespace: "devops"},
 		Data:       map[string][]byte{"password": []byte("dummy")},
 	}
 	orepo := &octovaultv1alpha1.OctoRepository{
@@ -218,12 +224,12 @@ func TestOctoRepository_ObservedGeneration_TransientAndGenerationOnly(t *testing
 			return c.Get(ctx, key, obj, opts...)
 		},
 	})
-	r := &OctoRepositoryReconciler{Client: cl, Scheme: scheme, Recorder: record.NewFakeRecorder(64), Checker: fixedChecker{}}
+	r := &OctoRepositoryReconciler{Client: cl, Recorder: events.NewFakeRecorder(64), Checker: fixedChecker{}}
 	req := reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}}
 
 	_, err := r.Reconcile(ctx, req)
 	require.NoError(t, err)
-	require.NotZero(t, countSynced(drainEvents(r.Recorder)))
+	require.NotZero(t, countEvents(drainEvents(r.Recorder), "Normal Accessible"))
 
 	bumpGeneration := func() int64 {
 
@@ -244,12 +250,17 @@ func TestOctoRepository_ObservedGeneration_TransientAndGenerationOnly(t *testing
 	var got octovaultv1alpha1.OctoRepository
 	require.NoError(t, base.Get(ctx, req.NamespacedName, &got))
 	assert.Equal(t, gen-1, got.Status.ObservedGeneration, "a transient Secret read failure must not claim the new generation")
-	assert.Empty(t, drainEvents(r.Recorder))
+	ready := getReady(got.Status.Conditions)
+	require.NotNil(t, ready)
+	assert.Equal(t, metav1.ConditionUnknown, ready.Status, "the failure is visible in the status, not only in the logs")
+	assert.Equal(t, octovaultv1alpha1.ReasonReconcileError, ready.Reason)
+	assert.Equal(t, gen-1, ready.ObservedGeneration)
+	assert.Equal(t, 1, countEvents(drainEvents(r.Recorder), "Warning "+octovaultv1alpha1.ReasonReconcileError))
 
 	failSecret = false
 	_, err = r.Reconcile(ctx, req)
 	require.NoError(t, err)
 	require.NoError(t, base.Get(ctx, req.NamespacedName, &got))
 	assert.Equal(t, gen, got.Status.ObservedGeneration)
-	assert.Empty(t, drainEvents(r.Recorder), "only observedGeneration changed: no events")
+	assert.Equal(t, 1, countEvents(drainEvents(r.Recorder), "Normal Accessible"), "recovering from the failure is a new result")
 }

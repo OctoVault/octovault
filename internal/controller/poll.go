@@ -41,7 +41,7 @@ func (r *OctoVaultReconciler) warnUnparsablePollInterval(ctx context.Context, ov
 
 	logf.FromContext(ctx).Info("spec.pollInterval cannot be parsed; using the default",
 		"pollInterval", v, "default", DefaultPollInterval, "error", err.Error())
-	r.Recorder.Eventf(ov, corev1.EventTypeWarning, "InvalidPollInterval",
+	r.Recorder.Eventf(ov, nil, corev1.EventTypeWarning, "InvalidPollInterval", ActionSync,
 		"spec.pollInterval %q cannot be used (%v); polling every %s instead", v, err, DefaultPollInterval)
 }
 
@@ -59,21 +59,4 @@ func pollIntervalOf(ov *octovaultv1alpha1.OctoVault) time.Duration {
 	}
 
 	return max(v, MinPollInterval)
-}
-
-// ParseDurationOr 비었거나, 파싱에 실패하거나, 0 이하면 기본값을 쓴다.
-func ParseDurationOr(s string, d time.Duration) time.Duration {
-
-	s = strings.TrimSpace(s)
-	if s == "" {
-
-		return d
-	}
-
-	if v, err := time.ParseDuration(s); err == nil && v > 0 {
-
-		return v
-	}
-
-	return d
 }

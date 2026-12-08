@@ -14,17 +14,43 @@ const MaxStatusMessageLen = 32768
 
 const truncatedSuffix = " ... (truncated)"
 
+// 이벤트의 action(events.k8s.io/v1 에서 필수). 이벤트가 어떤 동작에서 나왔는지 나타낸다.
+const (
+	// ActionSync OctoVault 동기화(values.yaml 을 받아 대상에 적용).
+	ActionSync = "Sync"
+	// ActionCheckAccess OctoRepository 자격증명 검증.
+	ActionCheckAccess = "CheckAccess"
+	// ActionDelete 삭제 처리(대상 놓아주기).
+	ActionDelete = "Delete"
+)
+
+// MaxEventMessageLen 이벤트 메시지의 상한(문자 수). events.k8s.io/v1 의 note 상한(1KB)에 맞춘다. 실패 메시지는
+// status 에 온전히 남으므로 이벤트에는 앞부분만 싣는다.
+const MaxEventMessageLen = 1024
+
+// eventMessage 이벤트에 넣을 메시지. 상한을 넘으면 앞부분만 남기고 잘렸다고 표시한다.
+func eventMessage(msg string) string {
+
+	return truncate(msg, MaxEventMessageLen)
+}
+
 // statusMessage status 에 넣을 메시지. 상한을 넘으면 앞부분만 남기고 잘렸다고 표시한다. 메시지는 외부 응답,
 // values.yaml 파싱 오류처럼 길이를 알 수 없는 곳에서 오므로 status 에 넣는 길목에서 자른다.
 func statusMessage(msg string) string {
-	if utf8.RuneCountInString(msg) <= MaxStatusMessageLen {
+
+	return truncate(msg, MaxStatusMessageLen)
+}
+
+// truncate msg 가 limit 문자를 넘으면 앞부분과 truncatedSuffix 를 합쳐 limit 문자로 만든다.
+func truncate(msg string, limit int) string {
+	if utf8.RuneCountInString(msg) <= limit {
 
 		return msg
 	}
 
 	r := []rune(msg)
 
-	return string(r[:MaxStatusMessageLen-utf8.RuneCountInString(truncatedSuffix)]) + truncatedSuffix
+	return string(r[:limit-utf8.RuneCountInString(truncatedSuffix)]) + truncatedSuffix
 }
 
 // upsertReadyCondition Ready condition 을 넣거나 갱신한 새 슬라이스를 반환한다. msg 는 statusMessage 로 자른다.
