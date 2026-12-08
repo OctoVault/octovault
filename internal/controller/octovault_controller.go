@@ -26,7 +26,6 @@ import (
 	"time"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
-	"github.com/octovault/octovault/internal/apierr"
 	awsps "github.com/octovault/octovault/internal/aws/parameter_store"
 	awssm "github.com/octovault/octovault/internal/aws/secret_manager"
 	"github.com/octovault/octovault/internal/extsrc"
@@ -187,7 +186,7 @@ func (r *OctoVaultReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	return settle(ctx, res, err, poll, func(f *syncFailure) {
-		ov.Status = fail(ov.Status, ov.Generation, f)
+		ov.Status = ovStatus.failed(ov.Status, ov.Generation, f)
 	})
 }
 
@@ -324,16 +323,18 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 	for _, stale := range otherTargetKinds(kind) {
 		if err := r.deleteStaleTarget(ctx, ov, stale); err != nil {
 
-			staleErrs = append(staleErrs, err)
-			staleMsgs = append(staleMsgs, fmt.Sprintf("the previous %s %s/%s: %s", stale.name(), targetNS, ov.Spec.TargetName, kubeErrorSummary(err)))
+			cause := kubeCause(err)
+			staleErrs = append(staleErrs, cause)
+			staleMsgs = append(staleMsgs, fmt.Sprintf("the previous %s %s/%s: %v", stale.name(), targetNS, ov.Spec.TargetName, cause))
 		}
 	}
 
 	// 6) targetName 을 바꾸기 전 이름으로 남은 대상을 놓아준다. 위와 같은 이유로 매번 확인한다.
 	if err := r.releaseRenamedTargets(ctx, ov); err != nil {
 
-		staleErrs = append(staleErrs, err)
-		staleMsgs = append(staleMsgs, "release targets left under a previous targetName: "+kubeErrorSummary(err))
+		cause := kubeCause(err)
+		staleErrs = append(staleErrs, cause)
+		staleMsgs = append(staleMsgs, "release targets left under a previous targetName: "+cause.Error())
 	}
 
 	ov.Status = r.syncedStatus(ov, applied)
@@ -445,16 +446,11 @@ func (r *OctoVaultReconciler) tryFetch(ctx context.Context, access repoAccess) (
 		// poll 주기로 계속 찔러보면 secondary rate limit 까지 유발한다.
 		if retryAfter, limited := ghclient.RetryAfterFor(err); limited {
 
-			return nil, gitRevision{}, reconcile.TerminalError(&syncFailure{reason: octovaultv1alpha1.ReasonRateLimited, msg: fmt.Sprintf("github rate limit: %v", err), retryAfter: retryAfter, temporary: true})
+			return nil, gitRevision{}, rateLimited(fmt.Sprintf("github rate limit: %v", err), err, retryAfter)
 		}
 
 		// 네트워크 오류, 타임아웃, 5xx 는 Ready=Unknown 으로 남긴다. 어느 쪽이든 poll 주기에 다시 본다.
-		return nil, gitRevision{}, reconcile.TerminalError(&syncFailure{
-			reason:    octovaultv1alpha1.ReasonFetchFailed,
-			msg:       fmt.Sprintf("failed to fetch values: %v", err),
-			err:       err,
-			temporary: apierr.IsTemporary(err),
-		})
+		return nil, gitRevision{}, reconcile.TerminalError(externalFailure(octovaultv1alpha1.ReasonFetchFailed, fmt.Sprintf("failed to fetch values: %v", err), err))
 	}
 
 	return valuesYAML, gitRevision{value: rev}, nil

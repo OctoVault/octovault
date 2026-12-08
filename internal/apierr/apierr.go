@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 )
 
 // Error 외부 API 호출의 실패.
@@ -59,10 +60,29 @@ func IsTemporary(err error) bool {
 }
 
 // Detail 로그에 남길 원본 에러 문자열. 체인에 원본을 가진 *Error 가 없으면 빈 문자열이다.
+// 여러 에러를 묶은 것(errors.Join)은 갈래마다 찾아 "; " 로 잇는다. 첫 갈래만 보면 나머지 실패의 원본이 로그에서
+// 사라진다.
 func Detail(err error) string {
-	if e, ok := errors.AsType[*Error](err); ok && e.Err != nil {
+	switch e := err.(type) {
+	case *Error:
+		if e.Err != nil {
 
-		return e.Err.Error()
+			return e.Err.Error()
+		}
+	case interface{ Unwrap() []error }:
+
+		var details []string
+		for _, branch := range e.Unwrap() {
+			if d := Detail(branch); d != "" {
+
+				details = append(details, d)
+			}
+		}
+
+		return strings.Join(details, "; ")
+	case interface{ Unwrap() error }:
+
+		return Detail(e.Unwrap())
 	}
 
 	return ""

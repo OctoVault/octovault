@@ -24,7 +24,6 @@ import (
 
 	ghclient "github.com/octovault/octovault/internal/github"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
@@ -123,7 +122,7 @@ func (r *OctoRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	res, err := r.sync(ctx, &orepo)
 
 	return settle(ctx, res, err, r.recheckInterval(), func(f *syncFailure) {
-		r.setFailed(&orepo, f)
+		orepo.Status = orepoStatus.failed(orepo.Status, orepo.Generation, f)
 	})
 }
 
@@ -190,7 +189,7 @@ func (r *OctoRepositoryReconciler) checkAccess(ctx context.Context, o *octovault
 	// GitHub 이 알려준 리셋 시각까지 기다린다.
 	if retryAfter, limited := ghclient.RetryAfterFor(err); limited {
 
-		return access, reconcile.TerminalError(&syncFailure{reason: octovaultv1alpha1.ReasonRateLimited, msg: err.Error(), retryAfter: retryAfter, temporary: true})
+		return access, rateLimited(err.Error(), err, retryAfter)
 	}
 
 	if _, ok := errors.AsType[*ghclient.AccessDeniedError](err); ok {
@@ -250,56 +249,20 @@ func (r *OctoRepositoryReconciler) setSynced(o *octovaultv1alpha1.OctoRepository
 	o.Status.Conditions = upsertReadyCondition(o.Status.Conditions, o.Generation, metav1.ConditionTrue, reason, o.Status.Message)
 }
 
-// setFailed 실패를 상태에 반영한다. 마지막으로 검증에 성공한 Secret 이름은 남긴다. 일시적 실패는 phase 를
-// 바꾸지 않고 Ready=Unknown 으로 남긴다(syncFailure.temporary).
-func (r *OctoRepositoryReconciler) setFailed(o *octovaultv1alpha1.OctoRepository, f *syncFailure) {
-
-	msg := statusMessage(f.msg)
-	o.Status.Message = msg
-
-	// 일시적 실패는 새 spec 을 처리했다는 뜻이 아니므로 observedGeneration 을 올리지 않는다.
-	if !f.temporary {
-
-		o.Status.ObservedGeneration = o.Generation
-		o.Status.Phase = octovaultv1alpha1.OctoRepoPhaseFailed
-	}
-
-	o.Status.Conditions = upsertReadyCondition(o.Status.Conditions, o.Status.ObservedGeneration, f.readyStatus(), f.reason, msg)
-}
-
-// writeStatus reconcile 이 계산한 상태가 before 와 다르면 한 번 기록하고, 검증 결과가 바뀌었으면 이벤트를 남긴다.
-// 기록하지 못한 상태를 이벤트로 알리면 상태와 이벤트가 서로 다른 말을 하게 되므로, 기록에 실패하면
-// 이벤트를 남기지 않는다.
-//
-// status.observedGeneration 은 상태를 계산한 곳(setSynced, setFailed)이 올린다. 일시적 에러로 상태를 계산하지
-// 못했으면 올리지 않는다. observedGeneration 만 바뀐 기록(검증 결과가 같은 spec 변경, 업그레이드 뒤 첫 기록)은
-// 이벤트를 남기지 않는다.
+// writeStatus reconcile 이 계산한 상태가 before 와 다르면 한 번 기록하고(statusRules.write), 검증 결과가
+// 바뀌었으면 이벤트를 남긴다.
 func (r *OctoRepositoryReconciler) writeStatus(ctx context.Context, before, o *octovaultv1alpha1.OctoRepository) error {
-	if statusEqual(before.Status, o.Status) {
 
-		return nil
-	}
+	return orepoStatus.write(ctx, r.Client, before, o, before.Status, o.Status, func(ready *metav1.Condition) {
 
-	if err := patchStatus(ctx, r.Client, before, o); err != nil {
-
-		return err
-	}
-
-	ready := meta.FindStatusCondition(o.Status.Conditions, CondReady)
-	if ready == nil || statusEqual(checkResult(before.Status), checkResult(o.Status)) {
-
-		return nil
-	}
-
-	// 결과마다 이벤트 하나. 실패(Ready=False/Unknown)와 public 저장소만 읽을 수 있는 토큰은 Warning 이다.
-	switch {
-	case ready.Status != metav1.ConditionTrue, ready.Reason == octovaultv1alpha1.ReasonAccessibleLimitedToPublic:
-		r.Recorder.Eventf(o, nil, corev1.EventTypeWarning, ready.Reason, ActionCheckAccess, "%s", ready.Message)
-	default:
-		r.Recorder.Eventf(o, nil, corev1.EventTypeNormal, octovaultv1alpha1.ReasonAccessible, ActionCheckAccess, "organization %s is accessible; secret=%s", ownerOf(o), o.Status.SyncedSecretName)
-	}
-
-	return nil
+		// 결과마다 이벤트 하나. 실패(Ready=False/Unknown)와 public 저장소만 읽을 수 있는 토큰은 Warning 이다.
+		switch {
+		case ready.Status != metav1.ConditionTrue, ready.Reason == octovaultv1alpha1.ReasonAccessibleLimitedToPublic:
+			r.Recorder.Eventf(o, nil, corev1.EventTypeWarning, ready.Reason, ActionCheckAccess, "%s", ready.Message)
+		default:
+			r.Recorder.Eventf(o, nil, corev1.EventTypeNormal, octovaultv1alpha1.ReasonAccessible, ActionCheckAccess, "organization %s is accessible; secret=%s", ownerOf(o), o.Status.SyncedSecretName)
+		}
+	})
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -344,36 +307,7 @@ func (r *OctoRepositoryReconciler) SetupWithManager(mgr ctrl.Manager) error {
 func (r *OctoRepositoryReconciler) controllerOptions() controller.Options {
 
 	return controller.Options{
-		MaxConcurrentReconciles: r.maxWorkers(),
+		MaxConcurrentReconciles: workers(r.Workers),
 		RateLimiter:             newRateLimiter(func(reconcile.Request) time.Duration { return r.recheckInterval() }),
 	}
-}
-
-func (r *OctoRepositoryReconciler) maxWorkers() int {
-	if r.Workers > 0 {
-
-		return r.Workers
-	}
-
-	return 1
-}
-
-// checkResult s 에서 검증 결과가 아닌 기록(observedGeneration, 처리한 수동 요청 값)을 지운 사본. 결과가 바뀌었을 때만
-// 이벤트를 남기는 데 쓴다(syncResult 와 같은 규칙).
-func checkResult(s octovaultv1alpha1.OctoRepositoryStatus) octovaultv1alpha1.OctoRepositoryStatus {
-
-	s.ObservedGeneration = 0
-	s.LastHandledReconcileAt = ""
-	s.Conditions = conditionsWithoutGeneration(s.Conditions)
-
-	return s
-}
-
-// statusEqual 기록할 만큼 바뀌었는지 본다(sameStatus).
-func statusEqual(a, b octovaultv1alpha1.OctoRepositoryStatus) bool {
-
-	return sameStatus(a, b, func(s *octovaultv1alpha1.OctoRepositoryStatus) *[]metav1.Condition {
-
-		return &s.Conditions
-	})
 }

@@ -124,22 +124,12 @@ type OctoVaultStatus struct {
 	// +optional
 	Phase OctoVaultPhase `json:"phase,omitempty"`
 
-	// +optional
-	Message string `json:"message,omitempty"`
-
-	// +optional
-	// +listType=map
-	// +listMapKey=type
-	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	ReconcileStatus `json:",inline"`
 
 	// LastSyncedTime 지금의 동기화 결과(리비전, 대상, 외부 참조, Ready)를 처음 기록한 시각. 같은 결과를
 	// 다시 확인한 poll 에서는 바뀌지 않는다. 실패해도 지우지 않는다(마지막으로 성공한 결과의 시각).
 	// +optional
 	LastSyncedTime *metav1.Time `json:"lastSyncedTime,omitempty"`
-
-	// LastHandledReconcileAt 마지막으로 처리한 reconcile.octovault.it/requestedAt annotation 의 값.
-	// +optional
-	LastHandledReconcileAt string `json:"lastHandledReconcileAt,omitempty"`
 
 	// +optional
 	ObservedRevision string `json:"observedRevision,omitempty"`

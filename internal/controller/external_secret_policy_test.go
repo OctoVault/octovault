@@ -152,8 +152,8 @@ func TestExternalSecretAllowlist(t *testing.T) {
 
 		require.NotNil(t, f, tc.name)
 		assert.Equal(t, octovaultv1alpha1.ReasonExternalSecretNotAllowed, f.reason, tc.name)
-		assert.Contains(t, f.message, tc.msg, tc.name)
-		assert.NotContains(t, f.message, tc.secret, "%s: the message must not echo the reference", tc.name)
+		assert.Contains(t, f.msg, tc.msg, tc.name)
+		assert.NotContains(t, f.msg, tc.secret, "%s: the message must not echo the reference", tc.name)
 		assert.Empty(t, sm.calls, "%s: a denied item must not reach the provider", tc.name)
 	}
 }
@@ -298,7 +298,7 @@ func TestExternalSecretAllowlist_ParameterStoreSecretsManagerReference(t *testin
 
 		require.NotNil(t, f, tc.name)
 		assert.Equal(t, octovaultv1alpha1.ReasonExternalSecretNotAllowed, f.reason, tc.name)
-		assert.Contains(t, f.message, "spec.externalSecrets.awsSecretsManager", tc.name)
+		assert.Contains(t, f.msg, "spec.externalSecrets.awsSecretsManager", tc.name)
 		assert.Empty(t, ps.last.name, "%s: a denied item must not reach the provider", tc.name)
 	}
 }
@@ -412,8 +412,8 @@ func TestExternalSecretAllowlist_Namespaces(t *testing.T) {
 
 		require.NotNil(t, f, tc.name)
 		assert.Equal(t, octovaultv1alpha1.ReasonExternalSecretNotAllowed, f.reason, tc.name)
-		assert.Contains(t, f.message, tc.msg, tc.name)
-		assert.NotContains(t, f.message, "team-a/", "%s: the message must not echo the reference or the patterns", tc.name)
+		assert.Contains(t, f.msg, tc.msg, tc.name)
+		assert.NotContains(t, f.msg, "team-a/", "%s: the message must not echo the reference or the patterns", tc.name)
 		assert.Empty(t, sm.calls, "%s: a denied item must not reach the provider", tc.name)
 	}
 }
@@ -475,6 +475,6 @@ func TestExternalSecretAllowlist_ParameterARNKeepsTheAccount(t *testing.T) {
 		}
 
 		require.NotNil(t, f, tc.pattern)
-		assert.Contains(t, f.message, `only by a pattern that starts with "arn:"`, tc.pattern)
+		assert.Contains(t, f.msg, `only by a pattern that starts with "arn:"`, tc.pattern)
 	}
 }

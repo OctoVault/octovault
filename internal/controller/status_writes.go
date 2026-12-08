@@ -43,6 +43,16 @@ func newRateLimiter(maxDelayOf func(reconcile.Request) time.Duration) workqueue.
 	)
 }
 
+// workers 컨트롤러의 동시 reconcile 수(MaxConcurrentReconciles). 0 이하(설정하지 않음)면 1 이다.
+func workers(n int) int {
+	if n > 0 {
+
+		return n
+	}
+
+	return 1
+}
+
 // perItemCappedBackoff workqueue 의 지수 백오프와 같지만 상한을 객체마다 maxDelayOf 로 정한다.
 type perItemCappedBackoff struct {
 	base       time.Duration
@@ -95,6 +105,10 @@ func (b *perItemCappedBackoff) NumRequeues(item reconcile.Request) int {
 //   - reconcile.TerminalError 로 감싸면(permanentFailure): 다시 시도해도 결과가 같다. 백오프로 다시 시도하지
 //     않고 poll 주기(retryAfter 가 있으면 그 시간) 뒤에 다시 본다.
 //   - 그대로 돌려주면: 일시적 실패다. rate limiter 가 정한 간격으로 다시 시도한다.
+//
+// msg 와 err 의 규칙: msg 는 status 문구 그대로다. 원인을 알리면 status 에 써도 되는 형태(apierr 요약, API 서버의
+// 거부 사유, kubeCause)로 msg 에 이미 담는다. err 는 그 원인이고, status 에서 뺀 원본(접속 주소, RequestID 등)은
+// apierr.Error 로 감싸 둔다. Error() 는 msg 에 그 원본(apierr.Detail)만 한 번 덧붙인다.
 type syncFailure struct {
 	reason string
 	msg    string
@@ -102,7 +116,7 @@ type syncFailure struct {
 	// retryAfter 0 보다 크면 poll 주기 대신 이 시간 뒤에 다시 본다(예: GitHub rate limit 리셋 시각).
 	retryAfter time.Duration
 
-	// err 실패의 원인. 일시적 실패에서 errors.Is/As 로 원인을 볼 수 있게 한다.
+	// err 실패의 원인. errors.Is/As 로 원인을 볼 수 있게 하고, status 에서 뺀 원본(apierr.Detail)을 로그에 남긴다.
 	err error
 
 	// temporary 다시 시도하면 풀릴 수 있는 실패(rate limit, 네트워크, 5xx, 클러스터 상태). 대상은 마지막으로
@@ -121,16 +135,11 @@ func (f *syncFailure) readyStatus() metav1.ConditionStatus {
 	return metav1.ConditionFalse
 }
 
-// Error 로그용 문자열. status 에는 msg 만 쓴다. 외부 API 실패의 원본(접속 주소, RequestID 등)은 status 문구에서
-// 빠지므로(apierr) 여기서 덧붙여 로그로 원인을 찾을 수 있게 한다.
+// Error 로그용 문자열 "reason: msg (cause: 원본)". msg 가 원인을 이미 담으므로 err 를 다시 붙이지 않는다. status
+// 문구에서 빠진 원본(접속 주소, RequestID 등, apierr.Detail)만 덧붙여 로그로 원인을 찾을 수 있게 한다.
 func (f *syncFailure) Error() string {
 
 	s := f.reason + ": " + f.msg
-	if f.err != nil {
-
-		s += ": " + f.err.Error()
-	}
-
 	if detail := apierr.Detail(f.err); detail != "" {
 
 		s += " (cause: " + detail + ")"
@@ -147,6 +156,21 @@ func permanentFailure(reason, msg string) error {
 	return reconcile.TerminalError(&syncFailure{reason: reason, msg: msg})
 }
 
+// rateLimited GitHub rate limit. 권한이나 입력의 문제가 아니고, 다시 찔러보면 한도만 더 쓰고 secondary rate limit
+// 까지 부르므로 백오프로 재시도하지 않고 GitHub 이 알려준 리셋 시각(after)에 다시 본다. 대상은 마지막으로
+// 동기화한 그대로이므로 일시적 실패다(Ready=Unknown).
+func rateLimited(msg string, err error, after time.Duration) error {
+
+	return reconcile.TerminalError(&syncFailure{reason: octovaultv1alpha1.ReasonRateLimited, msg: msg, retryAfter: after, err: err, temporary: true})
+}
+
+// externalFailure 외부 API(GitHub, AWS, NCP) 조회의 실패. apierr 가 일시적이라고 분류한 것(네트워크, 타임아웃,
+// 408, 429, 5xx, throttling)만 일시적 실패다. 그 밖의 것(없는 시크릿, 권한, 잘못된 응답)은 고쳐야 풀린다.
+func externalFailure(reason, msg string, err error) *syncFailure {
+
+	return &syncFailure{reason: reason, msg: msg, err: err, temporary: apierr.IsTemporary(err)}
+}
+
 // silentRetry 상태를 바꾸지 않고 다시 시도할 에러(tolerateTargetConflict). settle 이 기록하지 않는다.
 type silentRetry struct{ err error }
 
@@ -157,7 +181,9 @@ func (s silentRetry) Unwrap() error { return s.err }
 // 결과(예: Ready=True)를 그대로 보여 주고, 실패는 로그에만 남는다.
 func unclassifiedFailure(err error) *syncFailure {
 
-	return &syncFailure{reason: octovaultv1alpha1.ReasonReconcileError, msg: kubeErrorSummary(err), temporary: true, err: err}
+	cause := kubeCause(err)
+
+	return &syncFailure{reason: octovaultv1alpha1.ReasonReconcileError, msg: cause.Error(), temporary: true, err: cause}
 }
 
 // kubeFailure Kubernetes API 호출의 실패를 분류한다. 대상 쓰기와 이전 대상 정리가 같은 규칙을 쓴다.
@@ -165,7 +191,7 @@ func unclassifiedFailure(err error) *syncFailure {
 // poll 주기에 다시 본다. 그 밖의 것(conflict, 403, 429, 5xx, timeout)은 일시적 실패다. Ready=Unknown 으로 남기고
 // 백오프로 다시 시도한다.
 //
-// msg 는 호출자가 kubeErrorSummary 로 만든 요약이다. err 는 로그와 errors.Is/As 를 위해 그대로 둔다.
+// msg 는 호출자가 kubeCause(err) 의 문구로 만든다. err 는 kubeCause 를 거친 원인이다(원본은 apierr.Detail 로 로그에 남는다).
 func kubeFailure(reason, msg string, err error) error {
 
 	f := &syncFailure{reason: reason, msg: msg, err: err}
@@ -179,19 +205,20 @@ func kubeFailure(reason, msg string, err error) error {
 	return f
 }
 
-// kubeErrorSummary Kubernetes API 에러의 status 요약. 시도마다 같아야 한다(같으면 status 를 다시 쓰지 않는다).
-// API 서버가 돌려준 에러(APIStatus)는 객체 이름과 사유만 담으므로 그대로 쓰고, 요청을 보내지 못한 에러는 접속
-// 주소가 들어 있으므로 요약만 쓴다.
-func kubeErrorSummary(err error) string {
+// kubeCause Kubernetes API 에러를 status 에 써도 되는 에러로 바꾼다. 문구(Error())는 시도마다 같아야 한다(같으면
+// status 를 다시 쓰지 않는다). API 서버가 돌려준 에러(APIStatus)는 객체 이름과 사유만 담으므로 그대로 둔다. 요청을
+// 보내지 못한 에러는 접속 주소가 들어 있으므로 요약으로 바꾸고, 다른 외부 API 처럼 원본을 apierr.Error 에 담아
+// 로그(apierr.Detail)와 errors.Is/As 에 남긴다.
+func kubeCause(err error) error {
 
 	var status apierrors.APIStatus
 	var netErr net.Error
 	if !errors.As(err, &status) && (errors.As(err, &netErr) || errors.Is(err, context.DeadlineExceeded)) {
 
-		return "kubernetes API request failed: " + apierr.Transport(err).Error()
+		return apierr.Temporary("kubernetes API request failed: "+apierr.Transport(err).Error(), err)
 	}
 
-	return err.Error()
+	return err
 }
 
 // settle reconcile 의 결과를 controller-runtime 에 돌려줄 결과로 바꾼다. 실패는 record 로 상태에 남긴다.

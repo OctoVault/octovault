@@ -296,7 +296,7 @@ func TestResolveSecretItem(t *testing.T) {
 
 			require.NotNil(t, f, tc.name)
 			assert.Equal(t, tc.wantReason, f.reason, tc.name)
-			assert.Contains(t, f.message, tc.wantMsg, tc.name)
+			assert.Contains(t, f.msg, tc.wantMsg, tc.name)
 			if tc.noCall {
 
 				assert.Empty(t, tc.rec.NcpSM.(*fakeNcpProvider).calls, tc.name)

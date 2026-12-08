@@ -8,27 +8,15 @@ import (
 	"strings"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
-	"github.com/octovault/octovault/internal/apierr"
 	"github.com/octovault/octovault/internal/extsrc"
 	"github.com/octovault/octovault/internal/extsrc/jsonkey"
 	ncpsm "github.com/octovault/octovault/internal/ncp/secretmanager"
 )
 
-// itemFailure values.yaml 의 Secret 항목 하나를 풀지 못한 이유. status 의 Ready 조건 reason 과 message 로 나간다.
-type itemFailure struct {
-	reason  string
-	message string
+// invalidData values.yaml 항목이 잘못됐다. 다시 읽어도 결과가 같으므로 영구 실패다.
+func invalidData(format string, args ...any) *syncFailure {
 
-	// temporary 외부 소스의 일시적 실패(throttling, 네트워크, 5xx). Ready=Unknown 으로 남긴다(syncFailure.temporary).
-	temporary bool
-
-	// err 조회 실패의 원본. status 에는 message 만 쓰고, 이것은 syncFailure.err 로 넘겨 로그(apierr.Detail)와
-	// errors.Is/As 에 쓴다. 문자열로만 넘기면 AWS RequestID 나 SDK 가 준 원인이 어디에도 남지 않는다.
-	err error
-}
-
-func invalidData(format string, args ...any) *itemFailure {
-	return &itemFailure{reason: octovaultv1alpha1.ReasonInvalidData, message: fmt.Sprintf(format, args...)}
+	return &syncFailure{reason: octovaultv1alpha1.ReasonInvalidData, msg: fmt.Sprintf(format, args...)}
 }
 
 // itemField values.yaml 항목의 필드 하나와, 항목에 그 필드가 쓰였는지.
@@ -57,7 +45,7 @@ var itemFields = []itemField{
 //
 // 받지 않는 필드를 조용히 무시하면 작성자가 의도한 동작(예: Text 항목의 jsonKey, Secrets Manager 항목의
 // withDecryption: false)이 일어나지 않은 채 동기화가 성공한다. 그래서 잘못된 입력(InvalidData)으로 알린다.
-func unsupportedField(key string, it valuesItem, accepts func(field string) bool) *itemFailure {
+func unsupportedField(key string, it valuesItem, accepts func(field string) bool) *syncFailure {
 	for _, f := range itemFields {
 		if f.set(it) && !accepts(f.name) {
 
@@ -89,11 +77,11 @@ func isTextType(typ string) bool {
 
 // resolveConfigMapItem ConfigMap 항목 하나의 값. ConfigMap 은 평문으로 저장되고 누구나 읽기 쉬우므로
 // 외부 시크릿 소스는 받지 않는다. 예전에는 type 을 보지 않아 외부 소스 항목이 빈 값으로 조용히 써졌다.
-func resolveConfigMapItem(key string, it valuesItem) (string, *itemFailure) {
+func resolveConfigMapItem(key string, it valuesItem) (string, *syncFailure) {
 	if !isTextType(it.Type) {
 
-		return "", &itemFailure{reason: octovaultv1alpha1.ReasonUnsupportedDataType,
-			message: fmt.Sprintf("data.type %q for key %q is only supported when metadata.type is Secret", it.Type, key)}
+		return "", &syncFailure{reason: octovaultv1alpha1.ReasonUnsupportedDataType,
+			msg: fmt.Sprintf("data.type %q for key %q is only supported when metadata.type is Secret", it.Type, key)}
 	}
 	if f := unsupportedField(key, it, textField); f != nil {
 
@@ -105,7 +93,7 @@ func resolveConfigMapItem(key string, it valuesItem) (string, *itemFailure) {
 
 // resolveSecretItem Secret 항목 하나의 값을 정한다. Text 는 values.yaml 의 값을 그대로 쓰고, 외부 소스
 // 타입은 resolveExternalItem 으로 가져온다. 외부 소스가 아니면 ref 는 nil 이다.
-func (r *OctoVaultReconciler) resolveSecretItem(ctx context.Context, key string, it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *itemFailure) {
+func (r *OctoVaultReconciler) resolveSecretItem(ctx context.Context, key string, it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *syncFailure) {
 
 	if isTextType(it.Type) {
 		if f := unsupportedField(key, it, textField); f != nil {
@@ -120,7 +108,7 @@ func (r *OctoVaultReconciler) resolveSecretItem(ctx context.Context, key string,
 }
 
 // resolveExternalItem 외부 소스 항목을 컨트롤러의 Registry 로 푼다(resolveExternal).
-func (r *OctoVaultReconciler) resolveExternalItem(ctx context.Context, key string, it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *itemFailure) {
+func (r *OctoVaultReconciler) resolveExternalItem(ctx context.Context, key string, it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *syncFailure) {
 
 	return resolveExternal(ctx, r.externalSources(), key, it)
 }
@@ -130,12 +118,12 @@ func (r *OctoVaultReconciler) resolveExternalItem(ctx context.Context, key strin
 // → status.externalRefs 항목. 입력 검사는 모두 middleware 와 조회보다 먼저 한다. 그래서 정책은 정규화한 값을
 // 보고, 잘못된 입력은 정책 거부나 조회 실패가 아니라 InvalidData 로 알린다.
 // provider 마다 다른 것(reason, 메시지, stage/jsonKey 규칙, 조회)은 extsrc.Spec 과 extsrc.Source 에만 있다.
-func resolveExternal(ctx context.Context, sources *extsrc.Registry, key string, it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *itemFailure) {
+func resolveExternal(ctx context.Context, sources *extsrc.Registry, key string, it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *syncFailure) {
 
 	spec, src, ok := sources.Lookup(it.Type)
 	if !ok {
 
-		return nil, nil, &itemFailure{reason: octovaultv1alpha1.ReasonUnsupportedDataType, message: fmt.Sprintf("unsupported data.type %q for key %q", it.Type, key)}
+		return nil, nil, &syncFailure{reason: octovaultv1alpha1.ReasonUnsupportedDataType, msg: fmt.Sprintf("unsupported data.type %q for key %q", it.Type, key)}
 	}
 	accepts := func(field string) bool { return field == fieldName || spec.Accepts(extsrc.Field(field)) }
 	if f := unsupportedField(key, it, accepts); f != nil {
@@ -144,7 +132,7 @@ func resolveExternal(ctx context.Context, sources *extsrc.Registry, key string, 
 	}
 	if src == nil {
 
-		return nil, nil, &itemFailure{reason: spec.Reasons.NotConfigured, message: spec.NotConfiguredMessage(key)}
+		return nil, nil, &syncFailure{reason: spec.Reasons.NotConfigured, msg: spec.NotConfiguredMessage(key)}
 	}
 
 	name := strings.TrimSpace(it.Name)
@@ -174,12 +162,11 @@ func resolveExternal(ctx context.Context, sources *extsrc.Registry, key string, 
 	if errors.As(err, &denied) {
 
 		// 정책이 막았다. provider 는 불리지 않았다.
-		return nil, nil, &itemFailure{reason: denied.Reason, message: denied.Message}
+		return nil, nil, &syncFailure{reason: denied.Reason, msg: denied.Message}
 	}
 	if err != nil {
 
-		return nil, nil, &itemFailure{reason: spec.Reasons.FetchFailed, message: fmt.Sprintf("failed to fetch from %s %q: %v", spec.FetchSubject, name, err),
-			temporary: apierr.IsTemporary(err), err: err}
+		return nil, nil, externalFailure(spec.Reasons.FetchFailed, fmt.Sprintf("failed to fetch from %s %q: %v", spec.FetchSubject, name, err), err)
 	}
 
 	val := v.Data
@@ -187,7 +174,7 @@ func resolveExternal(ctx context.Context, sources *extsrc.Registry, key string, 
 
 		if val, err = jsonkey.Extract(val, jk); err != nil {
 
-			return nil, nil, &itemFailure{reason: spec.Reasons.JSONKeyFailed, message: fmt.Sprintf("%s %q jsonKey=%q: %v", spec.JSONKeySubject, name, jk, err)}
+			return nil, nil, &syncFailure{reason: spec.Reasons.JSONKeyFailed, msg: fmt.Sprintf("%s %q jsonKey=%q: %v", spec.JSONKeySubject, name, jk, err)}
 		}
 	}
 

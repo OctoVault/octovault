@@ -65,7 +65,7 @@ func TestResolveExternalItem_ReasonsAndMessagesAreUnchanged(t *testing.T) {
 		_, _, f := tc.rec.resolveSecretItem(ctx, "K", tc.it)
 		require.NotNil(t, f, tc.name)
 		assert.Equal(t, tc.reason, f.reason, tc.name)
-		assert.Equal(t, tc.msg, f.message, tc.name)
+		assert.Equal(t, tc.msg, f.msg, tc.name)
 	}
 }
 
@@ -152,7 +152,7 @@ func TestResolveExternal_MiddlewareRunsBeforeFetch(t *testing.T) {
 	_, _, f := resolveExternal(context.Background(), reg, "K", valuesItem{Type: "NcpSecretManager", Name: "denied"})
 	require.NotNil(t, f)
 	assert.Equal(t, "NotAllowed", f.reason, "a policy denial is not reported as a provider outage")
-	assert.Equal(t, "data item K is not allowed", f.message)
+	assert.Equal(t, "data item K is not allowed", f.msg)
 
 	_, _, f = resolveExternal(context.Background(), reg, "K", valuesItem{Type: "NcpSecretManager", Name: "other"})
 	require.NotNil(t, f)

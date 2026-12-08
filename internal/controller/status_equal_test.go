@@ -19,8 +19,8 @@ func TestStatusEqualOV_ExternalRefsNilAndEmptyStagesAreEqual(t *testing.T) {
 		}
 	}
 
-	assert.True(t, statusEqualOV(ref(nil), ref([]string{})))
-	assert.False(t, statusEqualOV(ref([]string{"AWSCURRENT"}), ref([]string{"AWSPREVIOUS"})))
+	assert.True(t, ovStatus.equal(ref(nil), ref([]string{})))
+	assert.False(t, ovStatus.equal(ref([]string{"AWSCURRENT"}), ref([]string{"AWSPREVIOUS"})))
 }
 
 func TestSortedCopy(t *testing.T) {
@@ -39,24 +39,26 @@ func TestStatusEqual_IgnoresOnlyTimestamps(t *testing.T) {
 		return []metav1.Condition{{Type: CondReady, Status: metav1.ConditionTrue, Reason: "Synced", Message: "ok", LastTransitionTime: at}}
 	}
 
-	ov := octovaultv1alpha1.OctoVaultStatus{Phase: "Synced", ObservedRevision: "r1", LastSyncedTime: &now, Conditions: ready(now)}
+	ov := octovaultv1alpha1.OctoVaultStatus{Phase: "Synced", ObservedRevision: "r1", LastSyncedTime: &now,
+		ReconcileStatus: octovaultv1alpha1.ReconcileStatus{Conditions: ready(now)}}
 	ovLater := ov
 	ovLater.LastSyncedTime = &later
 	ovLater.Conditions = ready(later)
-	assert.True(t, statusEqualOV(ov, ovLater))
+	assert.True(t, ovStatus.equal(ov, ovLater))
 
 	changed := ov
 	changed.ResolvedType = string(octovaultv1alpha1.OutputSecret)
-	assert.False(t, statusEqualOV(ov, changed))
+	assert.False(t, ovStatus.equal(ov, changed))
 
-	repo := octovaultv1alpha1.OctoRepositoryStatus{Phase: "Synced", SyncedSecretName: "s", Conditions: ready(now)}
+	repo := octovaultv1alpha1.OctoRepositoryStatus{Phase: "Synced", SyncedSecretName: "s",
+		ReconcileStatus: octovaultv1alpha1.ReconcileStatus{Conditions: ready(now)}}
 	repoLater := repo
 	repoLater.Conditions = ready(later)
-	assert.True(t, statusEqual(repo, repoLater))
+	assert.True(t, orepoStatus.equal(repo, repoLater))
 
 	repoChanged := repo
 	repoChanged.SyncedSecretName = "other"
-	assert.False(t, statusEqual(repo, repoChanged))
+	assert.False(t, orepoStatus.equal(repo, repoChanged))
 
 	assert.Equal(t, &now, ov.LastSyncedTime, "the inputs are not modified")
 }

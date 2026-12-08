@@ -117,7 +117,7 @@ func (r *OctoVaultReconciler) octoVaultsOfSecret(ctx context.Context, secret typ
 func (r *OctoVaultReconciler) controllerOptions() controller.Options {
 
 	return controller.Options{
-		MaxConcurrentReconciles: r.maxWorkers(),
+		MaxConcurrentReconciles: workers(r.Workers),
 		RateLimiter:             newRateLimiter(r.retryDelayCap),
 	}
 }
@@ -131,13 +131,4 @@ func (r *OctoVaultReconciler) retryDelayCap(req reconcile.Request) time.Duration
 	}
 
 	return DefaultPollInterval
-}
-
-func (r *OctoVaultReconciler) maxWorkers() int {
-	if r.Workers > 0 {
-
-		return r.Workers
-	}
-
-	return 1
 }

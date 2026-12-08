@@ -27,7 +27,7 @@ type targetKind interface {
 	newList() client.ObjectList
 
 	// resolve values.yaml 항목 하나의 값. 외부 소스면 status.externalRefs 항목도 돌려준다.
-	resolve(ctx context.Context, r *OctoVaultReconciler, key string, it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *itemFailure)
+	resolve(ctx context.Context, r *OctoVaultReconciler, key string, it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *syncFailure)
 
 	// build 새로 만들 대상.
 	build(meta metav1.ObjectMeta, data map[string][]byte) client.Object
@@ -84,7 +84,7 @@ func (configMapKind) newObject() client.Object { return &corev1.ConfigMap{} }
 
 func (configMapKind) newList() client.ObjectList { return &corev1.ConfigMapList{} }
 
-func (configMapKind) resolve(_ context.Context, _ *OctoVaultReconciler, key string, it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *itemFailure) {
+func (configMapKind) resolve(_ context.Context, _ *OctoVaultReconciler, key string, it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *syncFailure) {
 
 	v, f := resolveConfigMapItem(key, it)
 	if f != nil {
@@ -130,7 +130,7 @@ func (secretKind) newObject() client.Object { return &corev1.Secret{} }
 
 func (secretKind) newList() client.ObjectList { return &corev1.SecretList{} }
 
-func (secretKind) resolve(ctx context.Context, r *OctoVaultReconciler, key string, it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *itemFailure) {
+func (secretKind) resolve(ctx context.Context, r *OctoVaultReconciler, key string, it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *syncFailure) {
 
 	return r.resolveSecretItem(ctx, key, it)
 }

@@ -171,19 +171,11 @@ type OctoRepositoryStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
-	Phase   OctoRepositoryPhase `json:"phase,omitempty"`
-	Message string              `json:"message,omitempty"`
+	Phase OctoRepositoryPhase `json:"phase,omitempty"`
 
-	// +optional
-	// +listType=map
-	// +listMapKey=type
-	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	ReconcileStatus `json:",inline"`
 
 	SyncedSecretName string `json:"syncedSecretName,omitempty"`
-
-	// LastHandledReconcileAt 마지막으로 처리한 reconcile.octovault.it/requestedAt annotation 의 값.
-	// +optional
-	LastHandledReconcileAt string `json:"lastHandledReconcileAt,omitempty"`
 }
 
 // +kubebuilder:object:root=true
