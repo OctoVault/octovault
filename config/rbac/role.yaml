@@ -28,6 +28,7 @@ rules:
   - apiextensions.k8s.io
   resourceNames:
   - octorepositories.octovault.it
+  - octovaults.octovault.it
   resources:
   - customresourcedefinitions
   verbs:
