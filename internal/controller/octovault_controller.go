@@ -104,7 +104,8 @@ type OctoVaultReconciler struct {
 
 	// TargetMetadata OctoVault 가 만든 대상(ConfigMap, Secret)의 메타데이터만 담는 캐시(managed-by 라벨로 제한).
 	// 대상 변경은 여기서 받고, 남은 대상을 찾을 때도 먼저 여기서 찾는다. 대상의 전체 객체는 캐시하지 않는다
-	// (Client 가 API 서버에서 읽는다). nil 이면 대상을 watch 하지 않고 poll 주기에만 맞춘다.
+	// (Client 가 API 서버에서 읽는다). Setup 은 이것 없이 시작하지 않는다. nil 이면(Setup 을 거치지 않고 만든
+	// reconciler) 남은 대상을 API 서버에서 찾는다.
 	TargetMetadata cache.Cache
 
 	// DefaultRef spec.gitRef 가 비었을 때 Git 이 쓰는 ref(GIT_REF). status.observedRef 표시에만 쓴다.
@@ -428,7 +429,7 @@ func contentRefFailure(orepo *octovaultv1alpha1.OctoRepository, err error) error
 // 에러를 돌려 백오프로 재시도하면 실패할 때마다 GitHub 을 다시 부른다.
 func (r *OctoVaultReconciler) tryFetch(ctx context.Context, access repoAccess) ([]byte, gitRevision, error) {
 
-	valuesYAML, rev, err := r.fetch(ctx, access.content, access.token)
+	valuesYAML, rev, err := r.Git.Fetch(ctx, access.content, access.token)
 
 	// 내용은 받았고 커밋 revision 만 알아내지 못했다. 동기화는 그대로 진행한다. 커밋 조회가 rate limit 에
 	// 걸렸어도 마찬가지다. 다음 조회는 Fetcher 가 리셋 시각까지 막고, 그때 아래의 RateLimited 로 물러난다.
@@ -493,15 +494,6 @@ func (r *OctoVaultReconciler) effectiveRef(ov *octovaultv1alpha1.OctoVault) stri
 	}
 
 	return strings.TrimSpace(r.DefaultRef)
-}
-
-func (r *OctoVaultReconciler) fetch(ctx context.Context, src ghclient.ContentRef, token string) ([]byte, string, error) {
-	if r.Git == nil {
-
-		return nil, "", fmt.Errorf("git fetcher not configured")
-	}
-
-	return r.Git.Fetch(ctx, src, token)
 }
 
 // state ov 의 objectState 를 fn 으로 읽거나 고친다.

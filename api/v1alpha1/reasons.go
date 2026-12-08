@@ -34,6 +34,9 @@ const (
 	// ReasonInvalidOrganization spec.organization 이 github.com/<owner> 형식이 아니다.
 	ReasonInvalidOrganization = "InvalidOrganization"
 	// ReasonCheckerNotConfigured 컨트롤러가 접근 검증기 없이 시작됐다.
+	//
+	// Deprecated: 컨트롤러는 접근 검증기 없이 시작하지 않으므로(controller.Setup) 더는 쓰지 않는다. 이 reason 을
+	// 보던 도구가 깨지지 않게 이름만 남긴다.
 	ReasonCheckerNotConfigured = "CheckerNotConfigured"
 	// ReasonAccessDenied 토큰이 거부됐거나 organization 이 보이지 않는다.
 	ReasonAccessDenied = "AccessDenied"

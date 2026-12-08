@@ -29,15 +29,16 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/prometheus/client_golang/prometheus"
 
 	awsps "github.com/octovault/octovault/internal/aws/parameter_store"
 	awssm "github.com/octovault/octovault/internal/aws/secret_manager"
 	"github.com/octovault/octovault/internal/config"
 	"github.com/octovault/octovault/internal/github"
-	"github.com/octovault/octovault/internal/ttlcache"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -79,15 +80,16 @@ func init() {
 // nolint:gocyclo
 func main() {
 
+	// 종료 신호는 시작하자마자 받는다. 시작 단계(AWS 설정, CRD 확인)도 이 ctx 로 돌아, 시작하는 중에 받은 SIGTERM 으로
+	// 멈춘다.
+	ctx := ctrl.SetupSignalHandler()
+
 	var metricsAddr string
 	var metricsCertPath, metricsCertName, metricsCertKey string
 	var enableLeaderElection bool
 	var probeAddr string
 	var secureMetrics bool
 	var enableHTTP2 bool
-	var maxWorkers int
-	var requireAllowedNamespaces bool
-	var requireExternalSecretAllowlist bool
 	var tlsOpts []func(*tls.Config)
 
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
@@ -104,16 +106,8 @@ func main() {
 	flag.StringVar(&metricsCertKey, "metrics-cert-key", "tls.key", "The name of the metrics server key file.")
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics server")
-	flag.IntVar(&maxWorkers, "max-workers", 1,
-		"Number of workers for each controller. Takes precedence over MAX_WORKERS when given.")
-	flag.BoolVar(&requireAllowedNamespaces, "require-allowed-namespaces", false,
-		"If set, an OctoRepository with an empty spec.allowedNamespaces may not be used from any namespace "+
-			"(list \"*\" to allow every namespace). Also enabled by REQUIRE_ALLOWED_NAMESPACES=true.")
-	flag.BoolVar(&requireExternalSecretAllowlist, "require-external-secret-allowlist", false,
-		"If set, an external secret is fetched only if the OctoRepository's spec.externalSecrets has an entry for its "+
-			"provider whose pattern matches the name and whose namespaces include the OctoVault's namespace "+
-			"(pattern \"**\" allows every name, namespace \"*\" every namespace). Also enabled by "+
-			"REQUIRE_EXTERNAL_SECRET_ALLOWLIST=true.")
+	// 환경 변수와 함께 정하는 플래그(--max-workers, --require-*)는 internal/config 가 등록하고 합친다(Flags.Resolve).
+	configFlags := config.BindFlags(flag.CommandLine)
 
 	// 운영 기본값: JSON, info 레벨, error 부터 stacktrace. 개발 중에는 --zap-devel 로 사람이 읽는 형식과 debug 로그를
 	// 켠다. 레벨과 형식은 --zap-log-level, --zap-encoder 로 바꾼다(차트의 controller.logging).
@@ -142,7 +136,7 @@ func main() {
 		tlsOpts = append(tlsOpts, disableHTTP2)
 	}
 
-	cfg, err := config.Load(os.Getenv)
+	envCfg, err := config.Load(os.Getenv)
 	if err != nil {
 
 		setupLog.Error(err, "invalid configuration")
@@ -153,18 +147,16 @@ func main() {
 		setupLog.Info("ignoring environment variables that are no longer used", "names", removed)
 	}
 
-	ovMaxWorkers, err := workers(cfg.MaxWorkers, maxWorkers, isFlagSet(flag.CommandLine, "max-workers"))
+	cfg, err := configFlags.Resolve(envCfg)
 	if err != nil {
 
 		setupLog.Error(err, "invalid configuration")
 		os.Exit(1)
 	}
 
-	// 보안을 강화하는 설정이라 플래그와 환경 변수 중 하나만 켜도 켜지고, 한쪽이 다른 쪽을 끄지 못한다(fail-closed).
-	requireNamespaces := requireAllowedNamespaces || cfg.RequireAllowedNamespaces
-	requireSecretAllowlist := requireExternalSecretAllowlist || cfg.RequireExternalSecretAllowlist
 	setupLog.Info("OctoRepository access policy",
-		"requireAllowedNamespaces", requireNamespaces, "requireExternalSecretAllowlist", requireSecretAllowlist)
+		"requireAllowedNamespaces", cfg.RequireAllowedNamespaces,
+		"requireExternalSecretAllowlist", cfg.RequireExternalSecretAllowlist)
 
 	// Metrics endpoint is enabled in 'config/default/kustomization.yaml'. The Metrics options configure the server.
 	// More info:
@@ -205,15 +197,32 @@ func main() {
 		metricsServerOptions.KeyName = metricsCertKey
 	}
 
+	mgrOpts := managerOptions(metricsServerOptions, probeAddr, enableLeaderElection)
+	if err := run(ctx, ctrl.GetConfigOrDie(), mgrOpts, cfg, ctrlmetrics.Registry); err != nil {
+		// 시작하는 중에 종료 신호를 받아 멈춘 것은 실패가 아니다(롤아웃, 축출, 노드 drain). 0 으로 끝낸다.
+		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+
+			setupLog.Info("stopped during start-up by a termination signal")
+
+			return
+		}
+
+		os.Exit(1)
+	}
+}
+
+// managerOptions main 의 manager 설정. 테스트도 이것으로 manager 를 만든다.
+func managerOptions(metrics metricsserver.Options, probeAddr string, leaderElection bool) ctrl.Options {
+
 	shutdownTimeout := GracefulShutdownTimeout
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+	return ctrl.Options{
 		Scheme:                 scheme,
-		Metrics:                metricsServerOptions,
+		Metrics:                metrics,
 		HealthProbeBindAddress: probeAddr,
-		LeaderElection:         enableLeaderElection,
+		LeaderElection:         leaderElection,
 		LeaderElectionID:       "08f842b9.octovault.it",
-		Cache:                  secretCacheOptions(),
+		Cache:                  cacheOptions(),
 		Client:                 clientOptions(),
 		// 종료할 때 lease 를 놓아 다음 리더가 LeaseDuration(15s)을 기다리지 않고 바로 이어받는다. manager 가 멈추면
 		// main 이 곧바로 끝나므로(멈춘 뒤 하는 일이 없다) 안전하다.
@@ -221,65 +230,72 @@ func main() {
 		// 진행 중인 reconcile 이 끝나기를 기다리는 시간. Pod 의 terminationGracePeriodSeconds(30s) 보다 짧아야
 		// SIGKILL 전에 lease 를 놓는다.
 		GracefulShutdownTimeout: &shutdownTimeout,
-	})
-	if err != nil {
+	}
+}
 
-		setupLog.Error(err, "unable to start manager")
-		os.Exit(1)
+// run manager 를 만들고 컨트롤러를 붙인 뒤 ctx 가 끝날 때까지 돌린다. 실패하면 그 단계의 메시지로 로그를 남기고
+// 에러를 돌려준다(main 은 이 에러로 끝나기만 한다). 시작하는 중에 ctx 가 끝나면 실패 로그 없이 ctx 의 에러
+// (context.Canceled)를 돌려준다.
+//
+// OctoVault 의 메트릭은 metrics 에 등록한다. main 은 manager 의 metrics 서버가 내보내는 ctrlmetrics.Registry 를
+// 넘긴다. run 이 그 전역 registry 에 직접 등록하면 한 프로세스에서 run 을 한 번만 부를 수 있다(두 번째 등록은
+// 실패한다).
+func run(ctx context.Context, restCfg *rest.Config, opts ctrl.Options, cfg config.Config,
+	metrics prometheus.Registerer) error {
+
+	// 로그는 ctx 의 logger 로 남긴다. main 은 ctx 에 logger 를 넣지 않으므로 ctrl.Log(setupLog 와 같다)로 간다.
+	log := ctrl.LoggerFrom(ctx).WithName("setup")
+
+	// 시작 단계가 실패하면 그 단계의 메시지로 로그를 남기고 에러를 돌려준다. 단, 그사이 ctx 가 끝났으면(종료 신호)
+	// 그 단계가 실패한 것이 아니라 멈춘 것이므로 로그 없이 ctx 의 에러를 돌려준다. 실패 로그를 남기면 롤아웃 중에
+	// 시작하던 Pod 가 CRD 나 RBAC 문제로 끝난 것처럼 보인다. main 은 이 에러를 정상 종료로 본다.
+	fail := func(err error, msg string) error {
+
+		if ctx.Err() != nil {
+
+			return ctx.Err()
+		}
+
+		log.Error(err, msg)
+
+		return err
 	}
 
-	gitBase, gitRef := cfg.Git.APIURL, cfg.Git.Ref
+	mgr, err := ctrl.NewManager(restCfg, opts)
+	if err != nil {
 
-	// GIT_CRED_TTL 은 자격증명 검증 결과를 신뢰하는 기간이다. OctoRepository 컨트롤러의 재검증 주기와 같은 값을
-	// 쓰므로, 이 주기당 GitHub 프로브는 최대 1회만 발생한다.
-	credTTL := cfg.Git.CredTTL
+		return fail(err, "unable to start manager")
+	}
 
 	// GitHub 의 rate limit 은 토큰 단위이고 OctoVault 는 OctoRepository 의 토큰을 그대로 쓴다.
 	// 검증기와 fetcher 가 기억을 공유해야 한쪽이 받은 제한을 다른 쪽도 리셋 전까지 지킨다.
 	// 토큰별 사용량 게이지는 게이트가 수집할 때 만든다(교체된 토큰의 값이 남지 않게).
 	tokenGate := github.NewTokenGate(nil)
-	ctrlmetrics.Registry.MustRegister(tokenGate)
+	if err := metrics.Register(tokenGate); err != nil {
 
+		return fail(err, "unable to register the GitHub token metrics")
+	}
+
+	// GIT_CRED_TTL 은 자격증명 검증 결과를 신뢰하는 기간이다. OctoRepository 컨트롤러의 재검증 주기와 같은 값을
+	// 쓰므로(controller.Deps.RecheckInterval), 이 주기당 GitHub 프로브는 최대 1회만 발생한다.
 	orgChecker := github.NewAccessChecker(github.AccessOptions{
-		BaseURL:   gitBase,
-		TTL:       credTTL,
+		BaseURL:   cfg.Git.APIURL,
+		TTL:       cfg.Git.CredTTL,
 		TokenGate: tokenGate,
 	})
 
-	if err := (&controller.OctoRepositoryReconciler{
-		Client:   mgr.GetClient(),
-		Recorder: mgr.GetEventRecorder("octorepository-controller"),
-		Workers:  ovMaxWorkers,
-		Checker:  orgChecker,
-
-		RecheckInterval: credTTL,
-
-		SecretCache: mgr.GetCache(),
-	}).SetupWithManager(mgr); err != nil {
-
-		setupLog.Error(err, "unable to create controller", "controller", "OctoRepository")
-		os.Exit(1)
-	}
-
 	// GIT_REVISION_FROM_COMMIT=true 로 두면 revision 을 커밋 SHA 로 기록하되
 	// 폴링마다 /commits 요청이 1개 추가된다. 기본은 contents 응답의 blob SHA 를 쓴다.
-	revisionFromCommit := cfg.Git.RevisionFromCommit
-
 	gitFetcher := github.NewFetcher(github.Options{
-		BaseURL:            gitBase,
-		Ref:                gitRef,
-		RevisionFromCommit: revisionFromCommit,
+		BaseURL:            cfg.Git.APIURL,
+		Ref:                cfg.Git.Ref,
+		RevisionFromCommit: cfg.Git.RevisionFromCommit,
 		TokenGate:          tokenGate,
 	})
 
-	setupLog.Info("github fetcher configured",
-		"revisionFromCommit", revisionFromCommit,
-		"credentialCheckTTL", credTTL)
-
-	region := cfg.AWS.Region
-	// 서로 다른 AWS 참조(Parameter Store 는 복호화 여부별로 따로) 수가 AWS_CACHE_MAX_ENTRIES 보다 많으면 캐시가
-	// 계속 밀려나 적중률이 떨어진다. octovault_external_cache_evictions_total 이 늘면 올린다.
-	awsCacheMax := cfg.AWS.CacheMaxEntries
+	log.Info("github fetcher configured",
+		"revisionFromCommit", cfg.Git.RevisionFromCommit,
+		"credentialCheckTTL", cfg.Git.CredTTL)
 
 	// provider 변수는 인터페이스 타입으로 두고 성공했을 때만 넣는다. 실패한 *Provider(nil 포인터)를
 	// 인터페이스에 넣으면 nil 이 아닌 인터페이스가 되어, 컨트롤러의 "설정되지 않음" 확인을 지나쳐
@@ -287,16 +303,25 @@ func main() {
 	//
 	// AWS 설정(자격 증명 체인, 리전)은 한 번만 읽어 두 provider 가 함께 쓴다. provider 마다 읽으면 공유 설정 파일과
 	// 자격 증명 체인을 두 번 해석하고, 그사이 바뀐 환경을 서로 다르게 볼 수 있다.
+	//
+	// 서로 다른 AWS 참조(Parameter Store 는 복호화 여부별로 따로) 수가 AWS_CACHE_MAX_ENTRIES 보다 많으면 캐시가
+	// 계속 밀려나 적중률이 떨어진다. octovault_external_cache_evictions_total 이 늘면 올린다.
 	var awsSMProv controller.AwsSecretsProvider
 	var awsPSProv controller.AwsParamProvider
-	if awsCfg, err := loadAWSConfig(context.Background(), region); err != nil {
+	if awsCfg, err := loadAWSConfig(ctx, cfg.AWS.Region); err != nil {
 
-		setupLog.Error(err, "AWS config could not be loaded; "+
+		// AWS 설정을 읽지 못해도 시작은 계속하지만, 종료 신호로 멈춘 것이면 시작을 멈춘다(fail 과 같다).
+		if ctx.Err() != nil {
+
+			return ctx.Err()
+		}
+
+		log.Error(err, "AWS config could not be loaded; "+
 			"AwsSecretManager and AwsParameterStore types will be unavailable")
 	} else {
 
-		awsSMProv = awssm.New(awsCfg, ttlcache.Config{TTL: cfg.AWS.SMTTL, MaxEntries: awsCacheMax})
-		awsPSProv = awsps.New(awsCfg, ttlcache.Config{TTL: cfg.AWS.PSTTL, MaxEntries: awsCacheMax})
+		awsSMProv = awssm.New(awsCfg, cfg.AWS.SMCache())
+		awsPSProv = awsps.New(awsCfg, cfg.AWS.PSCache())
 	}
 
 	// NCP Secret Manager 는 NCP_SM_ENABLED=true 일 때만 켠다. 꺼져 있으면 NCP 로 가는 요청이 전혀 없다.
@@ -306,87 +331,86 @@ func main() {
 	// 실패해, 원인을 찾기 어렵다. (AWS 는 켜고 끄는 설정이 없어 실패해도 계속 돈다.)
 	switch {
 	case err != nil:
-		setupLog.Error(err, "NCP_SM_ENABLED is true but the NCP Secret Manager configuration is invalid")
-		os.Exit(1)
+		return fail(err, "NCP_SM_ENABLED is true but the NCP Secret Manager configuration is invalid")
 	case ncpSMProv != nil:
-		setupLog.Info("NCP Secret Manager configured", "credentials", ncpSource)
+		log.Info("NCP Secret Manager configured", "credentials", ncpSource)
 	}
 
 	targetMetadata, err := newTargetMetadataCache(mgr)
 	if err != nil {
 
-		setupLog.Error(err, "unable to create target Secret cache")
-		os.Exit(1)
+		return fail(err, "unable to create target Secret cache")
 	}
 
-	if err := (&controller.OctoVaultReconciler{
-		Client:    mgr.GetClient(),
-		APIReader: mgr.GetAPIReader(),
-		Recorder:  mgr.GetEventRecorder("octovault"),
-		Git:       gitFetcher,
-		Workers:   ovMaxWorkers,
-		AwsSM:     awsSMProv,
-		AwsPS:     awsPSProv,
-		NcpSM:     ncpSMProv,
-
-		DefaultRef: gitRef,
-
-		RequireAllowedNamespaces:       requireNamespaces,
-		RequireExternalSecretAllowlist: requireSecretAllowlist,
-
-		SecretCache: mgr.GetCache(),
-
+	if err := controller.Setup(mgr, controller.Deps{
+		Git:            gitFetcher,
+		Checker:        orgChecker,
 		TargetMetadata: targetMetadata,
-	}).SetupWithManager(mgr); err != nil {
+		AwsSM:          awsSMProv,
+		AwsPS:          awsPSProv,
+		NcpSM:          ncpSMProv,
 
-		setupLog.Error(err, "unable to create controller", "controller", "OctoVault")
-		os.Exit(1)
+		Workers:         cfg.MaxWorkers,
+		RecheckInterval: cfg.Git.CredTTL,
+		DefaultRef:      cfg.Git.Ref,
+
+		RequireAllowedNamespaces:       cfg.RequireAllowedNamespaces,
+		RequireExternalSecretAllowlist: cfg.RequireExternalSecretAllowlist,
+	}); err != nil {
+
+		return fail(err, "unable to create controllers")
 	}
 	// +kubebuilder:scaffold:builder
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 
-		setupLog.Error(err, "unable to set up health check")
-		os.Exit(1)
+		return fail(err, "unable to set up health check")
 	}
 	// 준비됨은 informer 캐시(기본 캐시와 대상 메타데이터 캐시)가 처음 동기화된 뒤다. Ping 만 보면 시작하자마자
 	// 준비됨이 되어, 롤링 업데이트가 아직 아무것도 보지 못한 새 Pod 로 넘어가고 옛 Pod 를 내린다. 리더가 아닌
 	// 복제본도 캐시는 채우므로 같은 기준으로 준비된다.
 	if err := mgr.AddReadyzCheck("readyz", cachesSynced(mgr.GetCache(), targetMetadata)); err != nil {
 
-		setupLog.Error(err, "unable to set up ready check")
-		os.Exit(1)
+		return fail(err, "unable to set up ready check")
 	}
 
 	// 옛 CRD 로는 allowedNamespaces 가 조용히 무시되므로(제한 해제) 시작하지 않는다. CRD 를 읽지 못해
 	// 확인할 수 없는 경우(권한 없음 등)도 같다. 그 상태로 시작하면 옛 CRD 인지 알 수 없어 제한이 풀린 채
 	// 돌 수 있다. 일시적인 오류라면 재시작하면서 다시 확인한다.
-	if err := verifyCRDs(context.Background(), mgr.GetAPIReader()); err != nil {
+	if err := verifyCRDs(ctx, mgr.GetAPIReader()); err != nil {
 
-		setupLog.Error(err, "refusing to start: the installed CRDs could not be confirmed to be current")
-		os.Exit(1)
+		return fail(err, "refusing to start: the installed CRDs could not be confirmed to be current")
 	}
 
 	if err := mgr.Add(manager.RunnableFunc(watchCRDs(mgr.GetAPIReader(), crdRecheckInterval))); err != nil {
 
-		setupLog.Error(err, "unable to set up the CRD re-check")
-		os.Exit(1)
+		return fail(err, "unable to set up the CRD re-check")
 	}
 
-	setupLog.Info("starting manager", "version", version, "go", goruntime.Version())
-	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
+	log.Info("starting manager", "version", version, "go", goruntime.Version())
+	// manager 가 돌기 시작한 뒤의 에러(종료할 때 reconcile 을 기다리다 GracefulShutdownTimeout 을 넘긴 경우 등)는
+	// ctx 가 끝난 뒤에 나와도 실패다. 시작 단계가 아니므로 fail 을 거치지 않고 그대로 남긴다.
+	if err := mgr.Start(ctx); err != nil {
 
-		setupLog.Error(err, "problem running manager")
-		os.Exit(1)
+		log.Error(err, "problem running manager")
+
+		return err
 	}
+
+	return nil
 }
 
-// secretCacheOptions Secret informer 가 자격증명 라벨이 붙은 Secret 만 담도록 제한한다.
+// cacheOptions manager 의 기본 캐시(OctoVault, OctoRepository, 자격증명 Secret) 설정.
 //
-// 제한이 없으면 OctoRepository 의 Secret watch 때문에 클러스터의 모든 Secret 이
-// 컨트롤러 메모리에 올라간다. watch 가 실제로 반응하는 것은 라벨이 붙은 Secret 뿐이다.
-func secretCacheOptions() cache.Options {
+//   - Secret informer 는 자격증명 라벨이 붙은 Secret 만 담는다. 제한이 없으면 OctoRepository 의 Secret watch 때문에
+//     클러스터의 모든 Secret 이 컨트롤러 메모리에 올라간다. watch 가 실제로 반응하는 것은 라벨이 붙은 Secret 뿐이다.
+//   - managedFields 는 담지 않는다(cache.TransformStripManagedFields). 이 캐시로 읽는 객체에서 managedFields 를 보는
+//     곳이 없고, 객체마다 메모리만 차지한다. 이 객체들은 merge patch 로만 쓰므로 빈 managedFields 가 서버로 가지
+//     않는다. 손으로 바꾼 값을 managedFields 로 알아채는 대상 메타데이터 캐시(newTargetMetadataCache)는 따로 만든
+//     캐시라 이 설정을 받지 않고, 대상의 전체 객체는 캐시를 거치지 않고 API 서버에서 읽는다(clientOptions).
+func cacheOptions() cache.Options {
 	return cache.Options{
+		DefaultTransform: cache.TransformStripManagedFields(),
 		ByObject: map[client.Object]cache.ByObject{
 			&corev1.Secret{}: {
 				Label: labels.SelectorFromSet(labels.Set{controller.LabelRepo: controller.LabelRepoTrue}),
@@ -468,35 +492,3 @@ func loadAWSConfig(ctx context.Context, region string) (aws.Config, error) {
 // GracefulShutdownTimeout 종료 신호를 받은 뒤 진행 중인 reconcile 을 기다리는 시간. 차트와 config/manager 의
 // terminationGracePeriodSeconds(30s) 보다 짧게 두어, 기다린 뒤 lease 를 놓고 끝날 시간을 남긴다.
 const GracefulShutdownTimeout = 25 * time.Second
-
-// workers 컨트롤러마다의 reconcile 동시 실행 수. 명령줄에 준 값이 환경 변수보다, 환경 변수가 기본값보다 앞선다
-// (--max-workers > MAX_WORKERS > --max-workers 의 기본값 1). 차트는 MAX_WORKERS 를 항상 렌더링하므로, 환경 변수가
-// 앞서면 extraArgs 의 --max-workers 는 MAX_WORKERS 를 ""로 비워야만 쓰인다. 명시한 값이 이기게 해서 어느 쪽이
-// 쓰이는지 하나의 규칙으로 정한다.
-func workers(env, flagVal int, flagGiven bool) (int, error) {
-	if !flagGiven && env > 0 {
-
-		return env, nil
-	}
-
-	if flagVal < 1 {
-
-		return 0, fmt.Errorf("--max-workers=%d is not a positive integer", flagVal)
-	}
-
-	return flagVal, nil
-}
-
-// isFlagSet name 플래그가 명령줄에 주어졌는지. 기본값과 같은 값을 명시한 경우도 주어진 것이다.
-func isFlagSet(fs *flag.FlagSet, name string) bool {
-
-	set := false
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == name {
-
-			set = true
-		}
-	})
-
-	return set
-}

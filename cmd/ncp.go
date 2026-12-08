@@ -5,7 +5,6 @@ import (
 	"github.com/octovault/octovault/internal/controller"
 	"github.com/octovault/octovault/internal/ncp/credentials"
 	ncpsm "github.com/octovault/octovault/internal/ncp/secretmanager"
-	"github.com/octovault/octovault/internal/ttlcache"
 )
 
 // newNcpSecretManager NCP Secret Manager provider 를 만든다. c.Enabled 가 false 면 nil, nil (NCP 로 가는 요청이
@@ -36,8 +35,7 @@ func newNcpSecretManager(c config.NCP, getenv func(string) string) (
 		return nil, "", err
 	}
 
-	cache := ttlcache.Config{TTL: c.TTL, MaxEntries: c.CacheMaxEntries}
-	p, err := ncpsm.New(ncpsm.Endpoint, creds, ncpsm.WithCache(cache))
+	p, err := ncpsm.New(ncpsm.Endpoint, creds, ncpsm.WithCache(c.Cache()))
 	if err != nil {
 
 		return nil, "", err

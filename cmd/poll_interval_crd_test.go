@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,8 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 )
@@ -21,20 +18,8 @@ import (
 // 없는 targetName, Go duration 으로 읽을 수 없는 pollInterval)은 만들 때 거부한다.
 func TestOctoVaultCRDValidation(t *testing.T) {
 
-	env := &envtest.Environment{
-		BinaryAssetsDirectory: firstEnvtestBinaryDir(),
-		CRDDirectoryPaths:     []string{filepath.Join("..", "config", "crd", "bases")},
-		ErrorIfCRDPathMissing: true,
-	}
-	cfg, err := env.Start()
-	if err != nil {
-
-		skipOrFailEnvtest(t, err)
-	}
-	t.Cleanup(func() { _ = env.Stop() })
-
-	c, err := client.New(cfg, client.Options{Scheme: scheme})
-	require.NoError(t, err)
+	c := envtestClient(t)
+	ns := testNamespace(t, c)
 
 	for i, tc := range []struct {
 		value string
@@ -47,7 +32,7 @@ func TestOctoVaultCRDValidation(t *testing.T) {
 		{"9999999999h", false}, // 패턴은 맞지만 Go duration 범위를 넘는다.
 	} {
 		err := c.Create(context.Background(), &octovaultv1alpha1.OctoVault{
-			ObjectMeta: metav1.ObjectMeta{Name: "ov-" + string(rune('a'+i)), Namespace: "default"},
+			ObjectMeta: metav1.ObjectMeta{Name: "ov-" + string(rune('a'+i)), Namespace: ns},
 			Spec: octovaultv1alpha1.OctoVaultSpec{
 				OctoRepositoryRef: octovaultv1alpha1.LocalObjectRef{Name: "org"},
 				Repository:        "repo",
@@ -68,7 +53,7 @@ func TestOctoVaultCRDValidation(t *testing.T) {
 		{"Out", false}, {"a_b", false}, {"-a", false}, {"a.", false}, {strings.Repeat("a", 254), false},
 	} {
 		err := c.Create(context.Background(), &octovaultv1alpha1.OctoVault{
-			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("target-%d", i), Namespace: "default"},
+			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("target-%d", i), Namespace: ns},
 			Spec: octovaultv1alpha1.OctoVaultSpec{
 				OctoRepositoryRef: octovaultv1alpha1.LocalObjectRef{Name: "org"},
 				Repository:        "repo",
@@ -81,7 +66,7 @@ func TestOctoVaultCRDValidation(t *testing.T) {
 
 	// status.conditions 는 type 을 키로 하는 맵이다. 같은 type 이 두 번 있으면 API 서버가 거부한다.
 	ov := &octovaultv1alpha1.OctoVault{
-		ObjectMeta: metav1.ObjectMeta{Name: "conditions", Namespace: "default"},
+		ObjectMeta: metav1.ObjectMeta{Name: "conditions", Namespace: ns},
 		Spec: octovaultv1alpha1.OctoVaultSpec{
 			OctoRepositoryRef: octovaultv1alpha1.LocalObjectRef{Name: "org"},
 			Repository:        "repo",

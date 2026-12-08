@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"sync"
 
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -13,7 +12,7 @@ import (
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 )
 
-// 필드 인덱스. 등록(ensureIndexes)과 조회(octoRepositoriesUsing, octoVaultsUsing)가 같은 이름과 같은 키 함수를
+// 필드 인덱스. 등록(registerIndexes)과 조회(octoRepositoriesUsing, octoVaultsUsing)가 같은 이름과 같은 키 함수를
 // 쓰게, 이름과 키 함수는 여기에만 둔다.
 const (
 	// IndexCredentialsRef OctoRepository 의 "<spec.credentialsRef.namespace>/<spec.credentialsRef.name>".
@@ -65,31 +64,15 @@ var fieldIndexes = []struct {
 	{func() client.Object { return &octovaultv1alpha1.OctoVault{} }, IndexOctoRepositoryRef, octoRepositoryRefKey},
 }
 
-var (
-	indexedMu sync.Mutex
-	indexed   = map[ctrl.Manager]bool{}
-)
-
-// ensureIndexes mgr 의 캐시에 fieldIndexes 를 모두 등록한다. 두 컨트롤러의 watch 가 인덱스를 함께 쓰므로(자격증명
-// Secret → OctoRepository → OctoVault), 각자 필요한 것만 등록하면 컨트롤러 하나만 붙인 구성에서 매핑이 실패한다.
-// 같은 인덱스를 두 번 등록하면 controller-runtime 이 에러를 내므로 manager 마다 한 번만 등록한다. manager 가
-// 시작하기 전에 불러야 한다(SetupWithManager).
-func ensureIndexes(mgr ctrl.Manager) error {
-
-	indexedMu.Lock()
-	defer indexedMu.Unlock()
-	if indexed[mgr] {
-
-		return nil
-	}
-
+// registerIndexes mgr 의 캐시에 fieldIndexes 를 모두 등록한다. 같은 인덱스를 두 번 등록하면 controller-runtime 이
+// 에러를 내므로 manager 마다 한 번, Setup 에서만 부른다.
+func registerIndexes(mgr ctrl.Manager) error {
 	for _, ix := range fieldIndexes {
 		if err := mgr.GetFieldIndexer().IndexField(context.Background(), ix.newObj(), ix.field, ix.key); err != nil {
 
 			return fmt.Errorf("index %s: %w", ix.field, err)
 		}
 	}
-	indexed[mgr] = true
 
 	return nil
 }

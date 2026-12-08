@@ -2,6 +2,8 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
@@ -10,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -19,11 +22,108 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 )
 
-func (r *OctoVaultReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if err := ensureIndexes(mgr); err != nil {
+// Deps 두 컨트롤러가 manager 밖에서 받는 것. Client, APIReader, Recorder, Secret 캐시는 Setup 이 manager 에서
+// 꺼내므로 부르는 쪽이 빠뜨릴 수 없다.
+type Deps struct {
+	// Git values.yaml 을 가져온다. 필수.
+	Git GitFetcher
+	// Checker OctoRepository 의 토큰으로 organization 접근을 검증한다. 필수.
+	Checker OrgAccessChecker
+	// TargetMetadata OctoVault 가 만든 대상의 메타데이터만 담는 캐시(OctoVaultReconciler.TargetMetadata). 필수.
+	// 대상이 지워지거나 손으로 바뀐 것을 poll 주기를 기다리지 않고 되돌리는 watch 가 이것을 쓴다.
+	TargetMetadata cache.Cache
+
+	// AwsSM, AwsPS, NcpSM 외부 소스 provider. nil 이면 설정되지 않은 것이다(AwsNotConfigured, NcpNotConfigured).
+	// 만들지 못한 provider 는 nil 포인터가 아니라 nil 인터페이스로 넘긴다. nil 포인터를 넣은 인터페이스는 nil 이
+	// 아니어서 "설정되지 않음" 확인을 지나쳐 panic 난다.
+	AwsSM AwsSecretsProvider
+	AwsPS AwsParamProvider
+	NcpSM NcpSecretsProvider
+
+	// Workers 컨트롤러마다의 reconcile 동시 실행 수. 0 이하면 1.
+	Workers int
+	// RecheckInterval OctoRepositoryReconciler.RecheckInterval.
+	RecheckInterval time.Duration
+	// DefaultRef OctoVaultReconciler.DefaultRef.
+	DefaultRef string
+	// RequireAllowedNamespaces, RequireExternalSecretAllowlist OctoVaultReconciler 의 같은 이름 필드.
+	RequireAllowedNamespaces       bool
+	RequireExternalSecretAllowlist bool
+}
+
+// validate 필수 의존성이 모두 있는지. 빠진 것을 모두 모아 알린다.
+func (d Deps) validate() error {
+
+	var errs []error
+	if d.Git == nil {
+
+		errs = append(errs, errors.New("missing Deps.Git"))
+	}
+	if d.Checker == nil {
+
+		errs = append(errs, errors.New("missing Deps.Checker"))
+	}
+	if d.TargetMetadata == nil {
+
+		errs = append(errs, errors.New("missing Deps.TargetMetadata"))
+	}
+
+	return errors.Join(errs...)
+}
+
+// Setup 필드 인덱스를 등록하고 두 컨트롤러(OctoRepository, OctoVault)를 mgr 에 붙인다. 컨트롤러를 붙이는 길은
+// 이것 하나다. main 과 배선 테스트가 같은 함수를 써서, 의존성이 빠진 구성이 테스트를 통과한 채 배포되지 않는다.
+//
+// 두 컨트롤러의 watch 가 인덱스를 함께 쓰므로(자격증명 Secret → OctoRepository → OctoVault) 인덱스는 여기서
+// 한 번 등록한다. 같은 인덱스를 두 번 등록하면 controller-runtime 이 에러를 낸다. manager 가 시작하기 전에 부른다.
+func Setup(mgr ctrl.Manager, d Deps) error {
+	if err := d.validate(); err != nil {
+
+		return fmt.Errorf("controller dependencies: %w", err)
+	}
+
+	if err := registerIndexes(mgr); err != nil {
 
 		return err
 	}
+
+	if err := (&OctoRepositoryReconciler{
+		Client:          mgr.GetClient(),
+		Recorder:        mgr.GetEventRecorder("octorepository-controller"),
+		Workers:         d.Workers,
+		Checker:         d.Checker,
+		RecheckInterval: d.RecheckInterval,
+		SecretCache:     mgr.GetCache(),
+	}).setupWithManager(mgr); err != nil {
+
+		return fmt.Errorf("controller OctoRepository: %w", err)
+	}
+
+	if err := (&OctoVaultReconciler{
+		Client:                         mgr.GetClient(),
+		APIReader:                      mgr.GetAPIReader(),
+		Recorder:                       mgr.GetEventRecorder("octovault"),
+		Git:                            d.Git,
+		Workers:                        d.Workers,
+		AwsSM:                          d.AwsSM,
+		AwsPS:                          d.AwsPS,
+		NcpSM:                          d.NcpSM,
+		DefaultRef:                     d.DefaultRef,
+		RequireAllowedNamespaces:       d.RequireAllowedNamespaces,
+		RequireExternalSecretAllowlist: d.RequireExternalSecretAllowlist,
+		SecretCache:                    mgr.GetCache(),
+		TargetMetadata:                 d.TargetMetadata,
+	}).setupWithManager(mgr); err != nil {
+
+		return fmt.Errorf("controller OctoVault: %w", err)
+	}
+
+	return nil
+}
+
+// setupWithManager 이 컨트롤러를 mgr 에 붙인다. 인덱스와 필수 의존성은 Setup 이 먼저 챙긴다.
+func (r *OctoVaultReconciler) setupWithManager(mgr ctrl.Manager) error {
+
 	r.Recorder = limitEventNotes(r.Recorder)
 
 	// 핫루프 방지
@@ -62,16 +162,14 @@ func (r *OctoVaultReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	//
 	// 대상은 OctoVault 가 만든 것(managed-by 라벨)의 메타데이터만 watch 한다. ConfigMap 을 기본 캐시로 watch 하면
 	// 클러스터의 모든 ConfigMap 이 data 까지 메모리에 올라간다.
-	if r.TargetMetadata != nil {
-		for _, kind := range targetKinds {
+	for _, kind := range targetKinds {
 
-			meta := newMetadata(kind)
-			b = b.WatchesRawSource(source.Kind(r.TargetMetadata, meta,
-				handler.TypedEnqueueRequestsFromMapFunc(func(ctx context.Context, obj *metav1.PartialObjectMetadata) []reconcile.Request {
-					return r.mapTargetToOctoVault(ctx, obj)
-				}),
-				targetEventFilter[*metav1.PartialObjectMetadata]()))
-		}
+		meta := newMetadata(kind)
+		b = b.WatchesRawSource(source.Kind(r.TargetMetadata, meta,
+			handler.TypedEnqueueRequestsFromMapFunc(func(ctx context.Context, obj *metav1.PartialObjectMetadata) []reconcile.Request {
+				return r.mapTargetToOctoVault(ctx, obj)
+			}),
+			targetEventFilter[*metav1.PartialObjectMetadata]()))
 	}
 
 	return b.Complete(r)

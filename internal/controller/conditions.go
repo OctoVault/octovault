@@ -47,7 +47,7 @@ func (r noteLimitedRecorder) Eventf(regarding, related runtime.Object, eventtype
 }
 
 // limitEventNotes rec 을 noteLimitedRecorder 로 감싼다. 이미 감쌌거나 nil 이면 그대로 둔다. 컨트롤러의
-// SetupWithManager 가 부른다.
+// setupWithManager 가 부른다.
 func limitEventNotes(rec events.EventRecorder) events.EventRecorder {
 	if _, done := rec.(noteLimitedRecorder); done || rec == nil {
 

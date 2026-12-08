@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -12,7 +11,6 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 )
@@ -21,25 +19,12 @@ import (
 // 옛 CRD 에서는 모르는 필드가 조용히 지워지고(allowedNamespaces 가 사라지면 제한이 풀린다) 새 검증 규칙이 없다.
 func TestVerifyCRDs(t *testing.T) {
 
-	env := &envtest.Environment{
-		BinaryAssetsDirectory: firstEnvtestBinaryDir(),
-		CRDDirectoryPaths:     []string{filepath.Join("..", "config", "crd", "bases")},
-		ErrorIfCRDPathMissing: true,
-	}
-	cfg, err := env.Start()
-	if err != nil {
-
-		skipOrFailEnvtest(t, err)
-	}
-	t.Cleanup(func() { _ = env.Stop() })
-
 	ctx := context.Background()
-	c, err := client.New(cfg, client.Options{Scheme: scheme})
-	require.NoError(t, err)
+	c := envtestClient(t)
 
 	require.NoError(t, verifyCRDs(ctx, c), "the CRDs from this repository are current")
 
-	setRevision := func(name string, revision *string) {
+	setRevision := func(t require.TestingT, name string, revision *string) {
 
 		crd := &unstructured.Unstructured{}
 		crd.SetGroupVersionKind(crdGVK)
@@ -63,19 +48,28 @@ func TestVerifyCRDs(t *testing.T) {
 		return &s
 	}
 
+	// CRD 는 이 패키지의 테스트가 함께 쓰므로 끝나면 현재 리비전으로 되돌린다.
+	t.Cleanup(func() {
+		for _, name := range checkedCRDs {
+
+			setRevision(t, name, revision(octovaultv1alpha1.SchemaRevision))
+		}
+		require.NoError(t, verifyCRDs(ctx, c))
+	})
+
 	// 컨트롤러만 이전 버전으로 되돌린 경우: CRD 가 더 새로워도 시작한다.
-	setRevision(octoVaultCRD, revision(octovaultv1alpha1.SchemaRevision+1))
+	setRevision(t, octoVaultCRD, revision(octovaultv1alpha1.SchemaRevision+1))
 	require.NoError(t, verifyCRDs(ctx, c))
 
 	// OctoVault CRD 만 오래돼도 막는다. 필드 존재만 보던 이전 확인은 OctoRepository CRD 만 봤다.
-	setRevision(octoVaultCRD, revision(octovaultv1alpha1.SchemaRevision-1))
-	err = verifyCRDs(ctx, c)
+	setRevision(t, octoVaultCRD, revision(octovaultv1alpha1.SchemaRevision-1))
+	err := verifyCRDs(ctx, c)
 	require.True(t, errors.Is(err, errStaleCRD), "an older OctoVault CRD must be reported: %v", err)
 	require.ErrorContains(t, err, octoVaultCRD)
 
 	// 리비전 annotation 이 없는 CRD(이 확인이 생기기 전 릴리스)도 오래된 것으로 본다.
-	setRevision(octoVaultCRD, revision(octovaultv1alpha1.SchemaRevision))
-	setRevision(octoRepositoryCRD, nil)
+	setRevision(t, octoVaultCRD, revision(octovaultv1alpha1.SchemaRevision))
+	setRevision(t, octoRepositoryCRD, nil)
 	err = verifyCRDs(ctx, c)
 	require.True(t, errors.Is(err, errStaleCRD), "a CRD without a revision must be reported: %v", err)
 

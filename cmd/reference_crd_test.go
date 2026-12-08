@@ -3,16 +3,12 @@ package main
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 	"github.com/octovault/octovault/internal/github/reftest"
@@ -23,34 +19,22 @@ import (
 // CRD 가 오래된 클러스터에서 그대로 통과한다.
 func TestReferenceCRDValidationMatchesParser(t *testing.T) {
 
-	env := &envtest.Environment{
-		BinaryAssetsDirectory: firstEnvtestBinaryDir(),
-		CRDDirectoryPaths:     []string{filepath.Join("..", "config", "crd", "bases")},
-		ErrorIfCRDPathMissing: true,
-	}
-	cfg, err := env.Start()
-	if err != nil {
-
-		skipOrFailEnvtest(t, err)
-	}
-	t.Cleanup(func() { _ = env.Stop() })
-
-	c, err := client.New(cfg, client.Options{Scheme: scheme})
-	require.NoError(t, err)
+	c := envtestClient(t)
+	ns := testNamespace(t, c)
 
 	ctx := context.Background()
 	for i, tc := range reftest.ReferenceCases {
 		orepo := &octovaultv1alpha1.OctoRepository{
-			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("orepo-%d", i)},
+			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-orepo-%d", ns, i)},
 			Spec: octovaultv1alpha1.OctoRepositorySpec{
 				Organization:   tc.Spec.Organization,
-				CredentialsRef: octovaultv1alpha1.NamespacedObjectRef{Name: "cred", Namespace: "default"},
+				CredentialsRef: octovaultv1alpha1.NamespacedObjectRef{Name: "cred", Namespace: ns},
 			},
 		}
 		orepoErr := c.Create(ctx, orepo)
 
 		ov := &octovaultv1alpha1.OctoVault{
-			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("ov-%d", i), Namespace: "default"},
+			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("ov-%d", i), Namespace: ns},
 			Spec: octovaultv1alpha1.OctoVaultSpec{
 				OctoRepositoryRef: octovaultv1alpha1.LocalObjectRef{Name: orepo.Name},
 				Repository:        tc.Spec.Repository,
@@ -65,34 +49,13 @@ func TestReferenceCRDValidationMatchesParser(t *testing.T) {
 	}
 }
 
-// startCRDEnv config/crd/bases 의 CRD 만 설치한 API 서버에 붙은 클라이언트.
-func startCRDEnv(t *testing.T) client.Client {
-
-	t.Helper()
-	env := &envtest.Environment{
-		BinaryAssetsDirectory: firstEnvtestBinaryDir(),
-		CRDDirectoryPaths:     []string{filepath.Join("..", "config", "crd", "bases")},
-		ErrorIfCRDPathMissing: true,
-	}
-	cfg, err := env.Start()
-	if err != nil {
-
-		skipOrFailEnvtest(t, err)
-	}
-	t.Cleanup(func() { _ = env.Stop() })
-
-	c, err := client.New(cfg, client.Options{Scheme: scheme})
-	require.NoError(t, err)
-
-	return c
-}
-
 // 참조 필드는 가리키는 객체의 이름 규칙을 따른다. credentialsRef.namespace 는 네임스페이스 이름(DNS-1123 label),
 // credentialsRef.name 과 octoRepositoryRef.name 은 Secret 과 OctoRepository 의 이름(DNS-1123 subdomain)이다.
 // 다른 값은 가리킬 수 있는 객체가 없으므로 admission 에서 거부한다.
 func TestReferenceNameCRDValidation(t *testing.T) {
 
-	c := startCRDEnv(t)
+	c := envtestClient(t)
+	ns := testNamespace(t, c)
 	ctx := context.Background()
 
 	for i, tc := range []struct {
@@ -111,7 +74,7 @@ func TestReferenceNameCRDValidation(t *testing.T) {
 		{octovaultv1alpha1.NamespacedObjectRef{Namespace: "team-a", Name: strings.Repeat("a", 254)}, false},
 	} {
 		err := c.Create(ctx, &octovaultv1alpha1.OctoRepository{
-			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("cred-%d", i)},
+			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-cred-%d", ns, i)},
 			Spec:       octovaultv1alpha1.OctoRepositorySpec{Organization: "github.com/acme", CredentialsRef: tc.ref},
 		})
 		assert.Equal(t, tc.ok, err == nil, "credentialsRef %+v: err=%v", tc.ref, err)
@@ -125,7 +88,7 @@ func TestReferenceNameCRDValidation(t *testing.T) {
 		{"Org", false}, {"org ", false}, {"org_1", false}, {strings.Repeat("a", 254), false},
 	} {
 		err := c.Create(ctx, &octovaultv1alpha1.OctoVault{
-			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("ref-%d", i), Namespace: "default"},
+			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("ref-%d", i), Namespace: ns},
 			Spec: octovaultv1alpha1.OctoVaultSpec{
 				OctoRepositoryRef: octovaultv1alpha1.LocalObjectRef{Name: tc.name},
 				Repository:        "repo",
@@ -140,7 +103,8 @@ func TestReferenceNameCRDValidation(t *testing.T) {
 // 목록 필드에는 상한이 있다(API conventions: 모든 목록에 maxItems). 상한까지는 받는다.
 func TestOctoRepositoryListBoundsCRDValidation(t *testing.T) {
 
-	c := startCRDEnv(t)
+	c := envtestClient(t)
+	ns := testNamespace(t, c)
 	ctx := context.Background()
 
 	names := func(n int) []string {
@@ -187,9 +151,9 @@ func TestOctoRepositoryListBoundsCRDValidation(t *testing.T) {
 		{"rule namespaces over the limit", external(allowlist{AwsSecretsManager: rules(1, 1025)}), false},
 	} {
 		tc.spec.Organization = "github.com/acme"
-		tc.spec.CredentialsRef = octovaultv1alpha1.NamespacedObjectRef{Name: "cred", Namespace: "default"}
+		tc.spec.CredentialsRef = octovaultv1alpha1.NamespacedObjectRef{Name: "cred", Namespace: ns}
 		err := c.Create(ctx, &octovaultv1alpha1.OctoRepository{
-			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("bounds-%d", i)},
+			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-bounds-%d", ns, i)},
 			Spec:       tc.spec,
 		})
 		assert.Equal(t, tc.ok, err == nil, "%s: err=%v", tc.name, err)

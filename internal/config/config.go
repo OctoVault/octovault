@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,11 +22,11 @@ import (
 // "MAX_WORKERS=four" 가 조용히 무시되면, 설정했다고 믿는 값과 실제 동작이 달라진다.
 type Config struct {
 	// MaxWorkers 컨트롤러마다 동시에 도는 reconcile 수(MAX_WORKERS). 0 이면 설정하지 않은 것이다. 명시한
-	// --max-workers 플래그가 이 값보다 앞선다(cmd 의 workers).
+	// --max-workers 플래그가 이 값보다 앞선다(Flags.Resolve).
 	MaxWorkers int
 
 	// RequireAllowedNamespaces, RequireExternalSecretAllowlist 보안 설정의 환경 변수 쪽
-	// (REQUIRE_ALLOWED_NAMESPACES, REQUIRE_EXTERNAL_SECRET_ALLOWLIST). 플래그와 OR 로 합친다(securityToggle).
+	// (REQUIRE_ALLOWED_NAMESPACES, REQUIRE_EXTERNAL_SECRET_ALLOWLIST). 플래그와 OR 로 합친다(Flags.Resolve).
 	RequireAllowedNamespaces       bool
 	RequireExternalSecretAllowlist bool
 
@@ -57,6 +58,16 @@ type AWS struct {
 	CacheMaxEntries int
 }
 
+// SMCache Secrets Manager provider 의 캐시 설정.
+func (a AWS) SMCache() ttlcache.Config {
+	return ttlcache.Config{TTL: a.SMTTL, MaxEntries: a.CacheMaxEntries}
+}
+
+// PSCache Parameter Store provider 의 캐시 설정.
+func (a AWS) PSCache() ttlcache.Config {
+	return ttlcache.Config{TTL: a.PSTTL, MaxEntries: a.CacheMaxEntries}
+}
+
 // NCP NCP Secret Manager 설정. Enabled 가 false 면 나머지는 읽지 않는다(쓰지 않는 설정으로 시작을
 // 막지 않는다).
 type NCP struct {
@@ -71,6 +82,11 @@ type NCP struct {
 	// AccessKeyFile, SecretKeyFile NCLOUD_ACCESS_KEY_ID_FILE, NCLOUD_SECRET_KEY_FILE.
 	AccessKeyFile string
 	SecretKeyFile string
+}
+
+// Cache NCP Secret Manager provider 의 캐시 설정.
+func (n NCP) Cache() ttlcache.Config {
+	return ttlcache.Config{TTL: n.TTL, MaxEntries: n.CacheMaxEntries}
 }
 
 const (
@@ -119,6 +135,29 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 
 	return c, errors.Join(e.errs...)
+}
+
+// Keys Load 가 읽는 환경 변수 전부(NCP 를 켰을 때만 읽는 것 포함), 이름순. Load 를 실제로 불러 읽는 이름을
+// 모으므로 따로 적어 두는 목록이 없다. 차트 테스트(test/chart)가 차트가 렌더링하는 변수와 같은지 확인한다.
+func Keys() []string {
+
+	var keys []string
+	_, _ = Load(func(k string) string {
+		if !slices.Contains(keys, k) {
+
+			keys = append(keys, k)
+		}
+
+		if k == "NCP_SM_ENABLED" {
+
+			return "true"
+		}
+
+		return ""
+	})
+	slices.Sort(keys)
+
+	return keys
 }
 
 // RemovedSet 설정돼 있지만 더는 읽지 않는 환경 변수.

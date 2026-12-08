@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,12 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/config"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
-	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 	"github.com/octovault/octovault/internal/controller"
@@ -70,27 +64,9 @@ func (m *mapFetcher) set(path string, b []byte) {
 // 대상 ConfigMap/Secret 이 지워지면 poll 주기(여기선 60m)를 기다리지 않고 바로 다시 만들어져야 한다.
 func TestDeletedTargetsAreRestoredByWatch(t *testing.T) {
 
-	env := &envtest.Environment{
-		BinaryAssetsDirectory: firstEnvtestBinaryDir(),
-		CRDDirectoryPaths:     []string{filepath.Join("..", "config", "crd", "bases")},
-		ErrorIfCRDPathMissing: true,
-	}
-	cfg, err := env.Start()
-	if err != nil {
-
-		skipOrFailEnvtest(t, err)
-	}
-	t.Cleanup(func() { _ = env.Stop() })
-
-	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
-		Scheme:                 scheme,
-		Metrics:                metricsserver.Options{BindAddress: "0"},
-		HealthProbeBindAddress: "0",
-		Cache:                  secretCacheOptions(),
-		Client:                 clientOptions(),
-		Controller:             config.Controller{SkipNameValidation: ptr.To(true)},
-	})
-	require.NoError(t, err)
+	direct := envtestClient(t)
+	ns := testNamespace(t, direct)
+	mgr := testManager(t, ns)
 
 	targetMetadata, err := newTargetMetadataCache(mgr)
 	require.NoError(t, err)
@@ -100,32 +76,28 @@ func TestDeletedTargetsAreRestoredByWatch(t *testing.T) {
 		"sec.yaml": []byte("metadata:\n  type: Secret\nspec:\n  data:\n    - key: a\n      value: b\n"),
 	}}
 
-	require.NoError(t, (&controller.OctoVaultReconciler{
-		Client:         mgr.GetClient(),
-		Recorder:       mgr.GetEventRecorder("octovault"),
+	require.NoError(t, controller.Setup(mgr, controller.Deps{
 		Git:            fetcher,
+		Checker:        &countingChecker{},
 		TargetMetadata: targetMetadata,
-	}).SetupWithManager(mgr))
+	}))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go func() { _ = mgr.Start(ctx) }()
 
-	direct, err := client.New(cfg, client.Options{Scheme: scheme})
-	require.NoError(t, err)
-
 	require.NoError(t, direct.Create(ctx, &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name: "cred", Namespace: "default",
+			Name: "cred", Namespace: ns,
 			Labels: map[string]string{controller.LabelRepo: controller.LabelRepoTrue},
 		},
 		Data: map[string][]byte{"password": []byte("tok")},
 	}))
 	require.NoError(t, direct.Create(ctx, &octovaultv1alpha1.OctoRepository{
-		ObjectMeta: metav1.ObjectMeta{Name: "org"},
+		ObjectMeta: metav1.ObjectMeta{Name: ns},
 		Spec: octovaultv1alpha1.OctoRepositorySpec{
-			Organization:   "github.com/test-org",
-			CredentialsRef: octovaultv1alpha1.NamespacedObjectRef{Name: "cred", Namespace: "default"},
+			Organization:   "github.com/" + ns,
+			CredentialsRef: octovaultv1alpha1.NamespacedObjectRef{Name: "cred", Namespace: ns},
 		},
 	}))
 
@@ -138,9 +110,9 @@ func TestDeletedTargetsAreRestoredByWatch(t *testing.T) {
 	} {
 		name := "out-" + tc.path[:len(tc.path)-len(".yaml")]
 		require.NoError(t, direct.Create(ctx, &octovaultv1alpha1.OctoVault{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 			Spec: octovaultv1alpha1.OctoVaultSpec{
-				OctoRepositoryRef: octovaultv1alpha1.LocalObjectRef{Name: "org"},
+				OctoRepositoryRef: octovaultv1alpha1.LocalObjectRef{Name: ns},
 				Repository:        "test-repo",
 				Path:              tc.path,
 				TargetName:        name,
@@ -148,7 +120,7 @@ func TestDeletedTargetsAreRestoredByWatch(t *testing.T) {
 			},
 		}))
 
-		key := client.ObjectKey{Name: name, Namespace: "default"}
+		key := client.ObjectKey{Name: name, Namespace: ns}
 		exists := func() bool { return direct.Get(ctx, key, tc.target) == nil }
 
 		require.Eventually(t, exists, 20*time.Second, 100*time.Millisecond, "%s must be created", name)
@@ -167,7 +139,7 @@ func TestDeletedTargetsAreRestoredByWatch(t *testing.T) {
 	}
 
 	// 다른 주체가 붙인 라벨은 reconcile 을 일으키지 않아야 한다(webhook 과의 덮어쓰기 루프 방지).
-	cmKey := client.ObjectKey{Name: "out-cm", Namespace: "default"}
+	cmKey := client.ObjectKey{Name: "out-cm", Namespace: ns}
 	var cm corev1.ConfigMap
 	require.Eventually(t, func() bool { return direct.Get(ctx, cmKey, &cm) == nil }, 20*time.Second, 100*time.Millisecond)
 	// 앞선 재생성으로 인한 reconcile 이 끝나 조회 수가 멈출 때까지 기다린다.
@@ -190,7 +162,7 @@ func TestDeletedTargetsAreRestoredByWatch(t *testing.T) {
 
 	// Secret 에서 ConfigMap 으로 바꾸면 남은 Secret 이 지워진다. 직전 출력이 Secret 이므로 이 정리는
 	// 메타데이터 캐시가 아니라 API 로 직접 확인하는 경로를 탄다(라벨이 바뀐 Secret 도 찾기 위해).
-	secKey := client.ObjectKey{Name: "out-sec", Namespace: "default"}
+	secKey := client.ObjectKey{Name: "out-sec", Namespace: ns}
 	fetcher.set("sec.yaml", []byte("metadata:\n  type: ConfigMap\nspec:\n  data:\n    - key: a\n      value: b\n"))
 
 	var ov octovaultv1alpha1.OctoVault

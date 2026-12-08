@@ -174,11 +174,6 @@ func ownerOf(o *octovaultv1alpha1.OctoRepository) string {
 
 func (r *OctoRepositoryReconciler) checkAccess(ctx context.Context, o *octovaultv1alpha1.OctoRepository, pwd string) (ghclient.AccessResult, error) {
 
-	if r.Checker == nil {
-
-		return ghclient.AccessResult{}, permanentFailure(octovaultv1alpha1.ReasonCheckerNotConfigured, "controller was started without an org access checker")
-	}
-
 	access, err := r.Checker.CheckAccess(ctx, o.Spec.Organization, pwd)
 	if err == nil {
 
@@ -265,12 +260,9 @@ func (r *OctoRepositoryReconciler) writeStatus(ctx context.Context, before, o *o
 	})
 }
 
-// SetupWithManager sets up the controller with the Manager.
-func (r *OctoRepositoryReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if err := ensureIndexes(mgr); err != nil {
+// setupWithManager 이 컨트롤러를 mgr 에 붙인다. 인덱스와 필수 의존성은 Setup 이 먼저 챙긴다.
+func (r *OctoRepositoryReconciler) setupWithManager(mgr ctrl.Manager) error {
 
-		return err
-	}
 	r.Recorder = limitEventNotes(r.Recorder)
 
 	// 자격증명 Secret -> OctoRepository (IndexCredentialsRef). 반응할 변경은 credentialsSecretEvents 를 본다.

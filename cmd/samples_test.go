@@ -17,7 +17,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 )
@@ -26,23 +25,12 @@ import (
 // 참조하는 OctoRepository 의 organization 과 맞아야 한다(맞지 않으면 RepositoryOwnerMismatch 로 실패한다).
 func TestSamplesAreValidAndConsistent(t *testing.T) {
 
-	env := &envtest.Environment{
-		BinaryAssetsDirectory: firstEnvtestBinaryDir(),
-		CRDDirectoryPaths:     []string{filepath.Join("..", "config", "crd", "bases")},
-		ErrorIfCRDPathMissing: true,
-	}
-	cfg, err := env.Start()
-	if err != nil {
+	c := envtestClient(t)
 
-		skipOrFailEnvtest(t, err)
-	}
-	t.Cleanup(func() { _ = env.Stop() })
-
-	c, err := client.New(cfg, client.Options{Scheme: scheme})
-	require.NoError(t, err)
-
+	// 샘플의 네임스페이스(devops)와 이름은 매니페스트에 정해져 있다. 이 패키지에서 그 이름을 쓰는 테스트는 이것뿐이다.
 	ctx := context.Background()
-	require.NoError(t, c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "devops"}}))
+	devops := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "devops"}}
+	require.NoError(t, client.IgnoreAlreadyExists(c.Create(ctx, devops)))
 
 	files, err := filepath.Glob(filepath.Join("..", "config", "samples", "*.yaml"))
 	require.NoError(t, err)
