@@ -227,7 +227,7 @@ func TestOctoVault_TypeSwitch_SecretMissingFromMetadataCacheIsStillCleaned(t *te
 
 	fetcher := &staticFetcher{files: map[string][]byte{path: sampleSecretYAML}, rev: "rev1"}
 	rec, cl, ov := newUpdateMetaReconciler(t, path, fetcher)
-	rec.TargetSecrets = blindSecretCache{}
+	rec.TargetMetadata = blindSecretCache{}
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
 	target := client.ObjectKey{Name: ov.Spec.TargetName, Namespace: ov.Namespace}
 
@@ -297,7 +297,7 @@ func TestOctoVault_StaleSecret_IsDeletedThroughMetadataCache(t *testing.T) {
 	fetcher := &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"}
 	rec, cl, ov := newUpdateMetaReconciler(t, path, fetcher)
 	metaCache := &metadataSecretCache{src: cl}
-	rec.TargetSecrets = metaCache
+	rec.TargetMetadata = metaCache
 	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
 	target := client.ObjectKey{Name: ov.Spec.TargetName, Namespace: ov.Namespace}
 

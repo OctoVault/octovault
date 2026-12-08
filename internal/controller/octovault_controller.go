@@ -105,10 +105,10 @@ type OctoVaultReconciler struct {
 	// 놓아주기)에 쓴다. nil 이면 Client 를 쓴다.
 	APIReader client.Reader
 
-	// TargetSecrets OctoVault 가 만든 Secret 만 담는 메타데이터 캐시(managed-by 라벨로 제한).
-	// 기본 Secret 캐시는 자격증명 Secret 만 담으므로 대상 Secret 변경은 여기서 받는다.
-	// nil 이면 대상 Secret 을 watch 하지 않고 poll 주기에만 맞춘다.
-	TargetSecrets cache.Cache
+	// TargetMetadata OctoVault 가 만든 대상(ConfigMap, Secret)의 메타데이터만 담는 캐시(managed-by 라벨로 제한).
+	// 대상 변경은 여기서 받고, 남은 대상을 찾을 때도 먼저 여기서 찾는다. 대상의 전체 객체는 캐시하지 않는다
+	// (Client 가 API 서버에서 읽는다). nil 이면 대상을 watch 하지 않고 poll 주기에만 맞춘다.
+	TargetMetadata cache.Cache
 
 	// DefaultRef spec.gitRef 가 비었을 때 Git 이 쓰는 ref(GIT_REF). status.observedRef 표시에만 쓴다.
 	DefaultRef string

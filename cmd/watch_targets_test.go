@@ -15,8 +15,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
@@ -67,11 +69,12 @@ func TestDeletedTargetsAreRestoredByWatch(t *testing.T) {
 		Metrics:                metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: "0",
 		Cache:                  secretCacheOptions(),
-		Client:                 secretClientOptions(),
+		Client:                 clientOptions(),
+		Controller:             config.Controller{SkipNameValidation: ptr.To(true)},
 	})
 	require.NoError(t, err)
 
-	targetSecrets, err := newTargetSecretCache(mgr)
+	targetMetadata, err := newTargetMetadataCache(mgr)
 	require.NoError(t, err)
 
 	fetcher := &mapFetcher{files: map[string][]byte{
@@ -80,11 +83,11 @@ func TestDeletedTargetsAreRestoredByWatch(t *testing.T) {
 	}}
 
 	require.NoError(t, (&controller.OctoVaultReconciler{
-		Client:        mgr.GetClient(),
-		Scheme:        mgr.GetScheme(),
-		Recorder:      mgr.GetEventRecorder("octovault"),
-		Git:           fetcher,
-		TargetSecrets: targetSecrets,
+		Client:         mgr.GetClient(),
+		Scheme:         mgr.GetScheme(),
+		Recorder:       mgr.GetEventRecorder("octovault"),
+		Git:            fetcher,
+		TargetMetadata: targetMetadata,
 	}).SetupWithManager(mgr))
 
 	ctx, cancel := context.WithCancel(context.Background())

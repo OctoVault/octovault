@@ -22,7 +22,6 @@ import (
 	"flag"
 	"os"
 	goruntime "runtime"
-	"strings"
 	"time"
 
 	awsps "github.com/octovault/octovault/internal/aws/parameter_store"
@@ -193,7 +192,7 @@ func main() {
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       "08f842b9.octovault.it",
 		Cache:                  secretCacheOptions(),
-		Client:                 secretClientOptions(),
+		Client:                 clientOptions(),
 		// 종료할 때 lease 를 놓아 다음 리더가 LeaseDuration(15s)을 기다리지 않고 바로 이어받는다. manager 가 멈추면
 		// main 이 곧바로 끝나므로(멈춘 뒤 하는 일이 없다) 안전하다.
 		LeaderElectionReleaseOnCancel: true,
@@ -204,48 +203,6 @@ func main() {
 	if err != nil {
 
 		setupLog.Error(err, "unable to start manager")
-		os.Exit(1)
-	}
-
-	// OctoRepositoryController Field Indexer
-	ctx := context.Background()
-	if err := mgr.GetFieldIndexer().IndexField(
-		ctx,
-		&octovaultv1alpha1.OctoRepository{},
-		"spec.credentialsRef.index",
-		func(obj client.Object) []string {
-
-			o := obj.(*octovaultv1alpha1.OctoRepository)
-			ns := strings.TrimSpace(o.Spec.CredentialsRef.Namespace)
-			name := strings.TrimSpace(o.Spec.CredentialsRef.Name)
-			if ns == "" || name == "" {
-
-				return nil
-			}
-
-			return []string{ns + "/" + name}
-		},
-	); err != nil {
-
-		setupLog.Error(err, "unable to create field indexer for OctoRepository", "field", "spec.credentialsRef.index")
-		os.Exit(1)
-	}
-
-	// OctoVault spec.octoRepositoryRef.name 인덱서 (OctoRepository → OctoVault 재매핑용)
-	if err := mgr.GetFieldIndexer().IndexField(ctx, &octovaultv1alpha1.OctoVault{},
-		"spec.octoRepositoryRef.name",
-		func(obj client.Object) []string {
-
-			ov := obj.(*octovaultv1alpha1.OctoVault)
-			if ov.Spec.OctoRepositoryRef.Name == "" {
-				return nil
-			}
-
-			return []string{ov.Spec.OctoRepositoryRef.Name}
-		},
-	); err != nil {
-
-		setupLog.Error(err, "unable to set up field indexer", "field", "spec.octoRepositoryRef.name")
 		os.Exit(1)
 	}
 
@@ -342,7 +299,7 @@ func main() {
 		setupLog.Info("NCP Secret Manager configured", "credentials", ncpSource)
 	}
 
-	targetSecrets, err := newTargetSecretCache(mgr)
+	targetMetadata, err := newTargetMetadataCache(mgr)
 	if err != nil {
 
 		setupLog.Error(err, "unable to create target Secret cache")
@@ -367,7 +324,7 @@ func main() {
 
 		SecretCache: mgr.GetCache(),
 
-		TargetSecrets: targetSecrets,
+		TargetMetadata: targetMetadata,
 	}).SetupWithManager(mgr); err != nil {
 
 		setupLog.Error(err, "unable to create controller", "controller", "OctoVault")
@@ -423,24 +380,24 @@ func secretCacheOptions() cache.Options {
 	}
 }
 
-// secretClientOptions Secret 조회는 캐시를 거치지 않고 API 서버로 보낸다.
+// clientOptions Secret 과 ConfigMap 조회는 캐시를 거치지 않고 API 서버로 보낸다.
 //
-// 캐시가 라벨로 제한되므로, 라벨 없는 자격증명 Secret 이나 OctoVault 가 만든 대상 Secret 을
-// 캐시에서 읽으면 NotFound 가 된다.
-func secretClientOptions() client.Options {
+//   - Secret 캐시는 자격증명 라벨로 제한되므로, 라벨 없는 Secret(대상 등)을 캐시에서 읽으면 NotFound 가 된다.
+//   - ConfigMap 은 대상으로만 읽는다. 캐시로 읽으면 클러스터의 모든 ConfigMap 을 data 까지 메모리에 올려 두게 된다.
+//     대상 변경은 메타데이터 캐시(newTargetMetadataCache)로 받는다.
+func clientOptions() client.Options {
 	return client.Options{
 		Cache: &client.CacheOptions{
-			DisableFor: []client.Object{&corev1.Secret{}},
+			DisableFor: []client.Object{&corev1.Secret{}, &corev1.ConfigMap{}},
 		},
 	}
 }
 
-// newTargetSecretCache OctoVault 가 만든 Secret 의 메타데이터만 담는 캐시를 만들어 manager 에 붙인다.
+// newTargetMetadataCache OctoVault 가 만든 대상(ConfigMap, Secret)의 메타데이터만 담는 캐시를 만들어 manager 에 붙인다.
 //
-// 기본 Secret 캐시는 자격증명 라벨로 제한돼 있어 대상 Secret 을 볼 수 없다. 라벨 셀렉터는
-// OR 를 지원하지 않으므로 managed-by 라벨로 제한한 캐시를 따로 둔다. 메타데이터만 쓰므로
-// Secret 데이터는 메모리에 올라가지 않는다.
-func newTargetSecretCache(mgr ctrl.Manager) (cache.Cache, error) {
+// 기본 Secret 캐시는 자격증명 라벨로 제한돼 있어 대상 Secret 을 볼 수 없다. 라벨 셀렉터는 OR 를 지원하지 않으므로
+// managed-by 라벨로 제한한 캐시를 따로 둔다. 메타데이터만 쓰므로 대상의 data 는 메모리에 올라가지 않는다.
+func newTargetMetadataCache(mgr ctrl.Manager) (cache.Cache, error) {
 
 	c, err := cache.New(mgr.GetConfig(), cache.Options{
 		Scheme:               mgr.GetScheme(),

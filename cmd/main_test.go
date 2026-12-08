@@ -36,7 +36,7 @@ func TestSecretCacheIsLabelScoped(t *testing.T) {
 		Metrics:                metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: "0",
 		Cache:                  secretCacheOptions(),
-		Client:                 secretClientOptions(),
+		Client:                 clientOptions(),
 	})
 	require.NoError(t, err)
 

@@ -48,7 +48,7 @@ func TestOctoVault_TargetRename_ReleasesPreviousTarget(t *testing.T) {
 
 			rec, cl, ov := newOwnershipReconciler(t, tc.values, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: ownershipNS}})
 			lists := 0
-			rec.TargetSecrets = listCountingCache{src: cl, lists: &lists}
+			rec.TargetMetadata = listCountingCache{src: cl, lists: &lists}
 			ctx := context.Background()
 
 			reconcileOwnership(t, rec, cl, ov)

@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -306,6 +307,10 @@ func (r *OctoRepositoryReconciler) writeStatus(ctx context.Context, before, o *o
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *OctoRepositoryReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if err := indexField(mgr, &octovaultv1alpha1.OctoRepository{}, IndexCredentialsRef, credentialsRefKey); err != nil {
+
+		return fmt.Errorf("index %s: %w", IndexCredentialsRef, err)
+	}
 
 	mapSecretToOrepo := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
 		s, ok := obj.(*corev1.Secret)
@@ -314,13 +319,12 @@ func (r *OctoRepositoryReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			return nil
 		}
 
-		// 인덱서 키: spec.credentialsRef.index == "<ns>/<name>"
-		idx := s.Namespace + "/" + s.Name
-
 		var list octovaultv1alpha1.OctoRepositoryList
-		if err := r.List(ctx, &list,
-			client.MatchingFields{"spec.credentialsRef.index": idx}); err != nil {
+		if err := r.List(ctx, &list, client.MatchingFields{IndexCredentialsRef: s.Namespace + "/" + s.Name}); err != nil {
 
+			// 캐시 목록은 거의 실패하지 않지만, 실패하면 이 변경은 다음 재검증 주기에야 반영된다.
+			logf.FromContext(ctx).Error(err, "failed to list OctoRepositories for a credentials Secret event; "+
+				"they will see it at their next recheck", "secret", client.ObjectKeyFromObject(s))
 			return nil
 		}
 
