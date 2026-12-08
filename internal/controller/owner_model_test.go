@@ -238,7 +238,7 @@ func TestOctoVault_LegacyOwnerReferenceMigration_RunsOnce(t *testing.T) {
 	assert.Equal(t, 1, secretLists)
 }
 
-// 대상 Update 가 conflict 로 실패하면(캐시가 늦음) 실패 상태로 바꾸지 않고 곧 다시 시도한다.
+// 대상 Update 가 conflict 로 실패하면(캐시가 늦음) 실패 상태로 바꾸지 않고 에러로 다시 시도한다.
 func TestOctoVault_TargetUpdateConflict_RetriesWithoutFailing(t *testing.T) {
 
 	rec, cl, ov := newOwnershipReconciler(t, sampleConfigMapYAML, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: ownershipNS}})
@@ -259,18 +259,21 @@ func TestOctoVault_TargetUpdateConflict_RetriesWithoutFailing(t *testing.T) {
 		},
 	})
 
+	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
+	var updated octovaultv1alpha1.OctoVault
 	for i := range maxSilentTargetConflicts {
-		res, updated := reconcileOwnership(t, rec, cl, ov)
-		assert.Equal(t, StatusRetryInterval, res.RequeueAfter, "attempt %d", i+1)
-		assert.Equal(t, octovaultv1alpha1.OVPhaseSynced, updated.Status.Phase, "a conflict is not a failure at first")
+		// 에러를 돌려 rate limiter 간격(5s 부터)으로 다시 시도한다.
+		_, err := rec.Reconcile(context.Background(), reconcile.Request{NamespacedName: key})
+		require.True(t, apierrors.IsConflict(err), "attempt %d: %v", i+1, err)
+
+		require.NoError(t, cl.Get(context.Background(), key, &updated))
+		assert.Equal(t, octovaultv1alpha1.OVPhaseSynced, updated.Status.Phase, "attempt %d: a conflict is not a failure at first", i+1)
 	}
 
 	// 계속 이어지면(다른 컨트롤러와 경합) 조용히 넘기지 않고 드러낸다.
-	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
 	_, err := rec.Reconcile(context.Background(), reconcile.Request{NamespacedName: key})
 	require.Error(t, err)
 
-	var updated octovaultv1alpha1.OctoVault
 	require.NoError(t, cl.Get(context.Background(), key, &updated))
 	assert.Equal(t, "ApplyFailed", updated.Status.Conditions[0].Reason, "persistent conflicts must become visible")
 }

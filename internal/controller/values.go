@@ -54,12 +54,6 @@ type valuesItem struct {
 	Stage string `yaml:"stage"`
 }
 
-// syncFailure 상태에 기록할 실패. 호출자가 reconcile 의 ctx 로 기록한다.
-type syncFailure struct {
-	reason string
-	msg    string
-}
-
 func (r *OctoVaultReconciler) validate(valuesYAML, schemaJSON []byte) *syncFailure {
 	if r.Validator == nil {
 
