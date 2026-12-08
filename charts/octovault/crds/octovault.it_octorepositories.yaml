@@ -117,8 +117,11 @@ spec:
                           x-kubernetes-list-type: set
                         pattern:
                           description: |-
-                            Pattern the item's name must match (see ExternalSecretsAllowlist). "**" is only allowed at
-                            the end, with no glob characters before it.
+                            Pattern the item's `name` must match, as written in values.yaml and case-sensitively.
+                            A trailing "**" matches every name that starts with the text before it (compared literally;
+                            "**" is allowed nowhere else, and no glob character may come before it). Any other pattern
+                            is matched segment by segment, split at "/", with path.Match globs, so nothing in it
+                            matches "/". A malformed glob matches nothing.
                           maxLength: 2048
                           minLength: 1
                           pattern: ^([^*?\[\\]*\*\*|(\*?[^*])*\*?)$
@@ -154,8 +157,11 @@ spec:
                           x-kubernetes-list-type: set
                         pattern:
                           description: |-
-                            Pattern the item's name must match (see ExternalSecretsAllowlist). "**" is only allowed at
-                            the end, with no glob characters before it.
+                            Pattern the item's `name` must match, as written in values.yaml and case-sensitively.
+                            A trailing "**" matches every name that starts with the text before it (compared literally;
+                            "**" is allowed nowhere else, and no glob character may come before it). Any other pattern
+                            is matched segment by segment, split at "/", with path.Match globs, so nothing in it
+                            matches "/". A malformed glob matches nothing.
                           maxLength: 2048
                           minLength: 1
                           pattern: ^([^*?\[\\]*\*\*|(\*?[^*])*\*?)$
@@ -193,8 +199,11 @@ spec:
                           x-kubernetes-list-type: set
                         pattern:
                           description: |-
-                            Pattern the item's name must match (see ExternalSecretsAllowlist). "**" is only allowed at
-                            the end, with no glob characters before it.
+                            Pattern the item's `name` must match, as written in values.yaml and case-sensitively.
+                            A trailing "**" matches every name that starts with the text before it (compared literally;
+                            "**" is allowed nowhere else, and no glob character may come before it). Any other pattern
+                            is matched segment by segment, split at "/", with path.Match globs, so nothing in it
+                            matches "/". A malformed glob matches nothing.
                           maxLength: 2048
                           minLength: 1
                           pattern: ^([^*?\[\\]*\*\*|(\*?[^*])*\*?)$
@@ -209,9 +218,10 @@ spec:
                     x-kubernetes-list-type: map
                 type: object
               organization:
-                description: Organization is the GitHub organization or user that
-                  owns the repository.
-                pattern: ^github\.com\/[A-Za-z0-9_.-]+$
+                description: |-
+                  Organization is the GitHub organization or user that owns the repository.
+                  owner 는 "." 로 시작할 수 없다(internal/github 의 OwnerNamePattern 과 같은 규칙).
+                pattern: ^github\.com\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$
                 type: string
             required:
             - credentialsRef

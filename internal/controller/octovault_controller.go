@@ -46,15 +46,22 @@ import (
 
 type GitFetcher interface {
 	// Fetch fetches values.yaml from the given GitHub repository.
-	// org: github.com/<org>, repo: <repo>, ref: <ref> path: path/to/values.yaml
+	// src 는 ghclient.ParseContentRef 로 검증한 저장소, 경로, ref 다.
 	//
 	// err 가 github.RevisionLookupError 면 내용(valuesYAML, schemaJSON)은 유효하고 revision 만 알아내지 못한 것이다.
-	Fetch(ctx context.Context, org, repo, path, ref, token string) (valuesYAML []byte, schemaJSON []byte, revision string, err error)
+	Fetch(ctx context.Context, src ghclient.ContentRef, token string) (valuesYAML []byte, schemaJSON []byte, revision string, err error)
 }
 
 // RevisionUnresolved 커밋 revision 을 알아내지 못한 채 바뀐 내용을 적용했을 때 대상 라벨과 status 에 기록하는 값.
 // 라벨 값으로 쓸 수 있는 문자열이다. 다음 주기에 커밋 조회가 성공하면 커밋 SHA 로 바뀐다.
 const RevisionUnresolved = "unresolved"
+
+// ReasonInvalidRepositoryReference OctoRepository 의 organization 이나 OctoVault 의 repository, path 가
+// 형식에 맞지 않는다("." 나 ".." 경로 세그먼트 포함).
+const ReasonInvalidRepositoryReference = "InvalidRepositoryReference"
+
+// ReasonRepositoryOwnerMismatch repository 에 적은 owner 가 OctoRepository 의 organization 과 다르다.
+const ReasonRepositoryOwnerMismatch = "RepositoryOwnerMismatch"
 
 // ReasonRevisionUnresolved 내용은 적용했지만 커밋 조회가 실패해 revision 을 확정하지 못했다(Ready=True).
 const ReasonRevisionUnresolved = "RevisionUnresolved"
@@ -244,7 +251,7 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 	r.migrateLegacyOwnerRefs(ctx, ov)
 
 	// 1) OctoRepository & PAT Secret
-	orepo, token, err := r.loadRepoAndToken(ctx, ov)
+	access, err := r.loadRepoAccess(ctx, ov)
 	if err != nil {
 
 		return ctrl.Result{}, err
@@ -252,10 +259,10 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 
 	// values.yaml 이 참조하는 외부 시크릿은 이 OctoRepository 의 허용 목록 가운데 OctoVault 의 네임스페이스에
 	// 적용되는 항목 안에서만 조회한다.
-	ctx = withExternalSecretPolicy(ctx, newExternalSecretPolicy(orepo, ov.Namespace, r.RequireExternalSecretAllowlist))
+	ctx = withExternalSecretPolicy(ctx, newExternalSecretPolicy(access.orepo, ov.Namespace, r.RequireExternalSecretAllowlist))
 
 	// 2) Fetch values.yaml
-	valuesYAML, schemaJSON, rev, err := r.tryFetch(ctx, ov, orepo, token)
+	valuesYAML, schemaJSON, rev, err := r.tryFetch(ctx, access)
 	if err != nil {
 
 		return ctrl.Result{}, err
@@ -325,32 +332,45 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 	return ctrl.Result{RequeueAfter: poll}, nil
 }
 
-func (r *OctoVaultReconciler) loadRepoAndToken(ctx context.Context, ov *octovaultv1alpha1.OctoVault) (*octovaultv1alpha1.OctoRepository, string, error) {
+// repoAccess OctoVault 가 values.yaml 을 받는 데 쓰는 OctoRepository, 검증한 파일 좌표, 토큰.
+type repoAccess struct {
+	orepo   *octovaultv1alpha1.OctoRepository
+	content ghclient.ContentRef
+	token   string
+}
+
+// loadRepoAccess OctoRepository 를 읽고, 이 OctoVault 가 그것을 쓸 수 있는지와 저장소 좌표를 검증한 뒤 토큰을 읽는다.
+func (r *OctoVaultReconciler) loadRepoAccess(ctx context.Context, ov *octovaultv1alpha1.OctoVault) (repoAccess, error) {
 
 	var orepo octovaultv1alpha1.OctoRepository
 
 	if err := r.Get(ctx, types.NamespacedName{Name: ov.Spec.OctoRepositoryRef.Name}, &orepo); err != nil {
 		if apierrors.IsNotFound(err) {
 
-			return nil, "", permanentFailure("OctoRepositoryNotFound", fmt.Sprintf("no OctoRepository %q", ov.Spec.OctoRepositoryRef.Name))
+			return repoAccess{}, permanentFailure("OctoRepositoryNotFound", fmt.Sprintf("no OctoRepository %q", ov.Spec.OctoRepositoryRef.Name))
 		}
 
-		return nil, "", fmt.Errorf("failed to get OctoRepository %q: %w", ov.Spec.OctoRepositoryRef.Name, err)
+		return repoAccess{}, fmt.Errorf("failed to get OctoRepository %q: %w", ov.Spec.OctoRepositoryRef.Name, err)
 	}
 
 	// 자격증명 Secret 을 읽기 전에 막아야 한다. 허용되지 않은 네임스페이스가
 	// 다른 팀의 토큰으로 private repo 를 읽는 경로가 된다.
 	if !namespaceAllowed(orepo.Spec.AllowedNamespaces, ov.Namespace, r.RequireAllowedNamespaces) {
 
-		return nil, "", permanentFailure(ReasonNamespaceNotAllowed, namespaceNotAllowedMessage(&orepo, ov.Namespace))
+		return repoAccess{}, permanentFailure(ReasonNamespaceNotAllowed, namespaceNotAllowedMessage(&orepo, ov.Namespace))
 	}
 
-	// "owner/repo" 의 owner 가 OctoRepository 의 조직과 다르면 조용히 다른 조직에서 받아오게 된다.
-	// 사용자가 적은 저장소와 실제로 읽는 저장소가 같아야 한다. 자격증명을 읽기 전에 거른다.
-	if owner, ok := repositoryOwner(ov.Spec.Repository); ok && !strings.EqualFold(owner, strings.TrimPrefix(strings.TrimSpace(orepo.Spec.Organization), "github.com/")) {
+	// 사용자가 적은 저장소와 실제로 읽는 저장소가 같아야 한다. "owner/repo" 의 owner 가 조직과 다르거나 경로에
+	// ".." 가 있으면 이 OctoRepository 의 토큰으로 다른 저장소를 읽게 된다. 자격증명을 읽기 전에 거른다.
+	content, err := ghclient.ParseContentRef(ghclient.ContentSpec{
+		Organization: orepo.Spec.Organization,
+		Repository:   ov.Spec.Repository,
+		Path:         ov.Spec.Path,
+		Ref:          ov.Spec.GitRef,
+	})
+	if err != nil {
 
-		return nil, "", permanentFailure("RepositoryOwnerMismatch",
-			fmt.Sprintf("repository owner %q does not match OctoRepository organization %q", owner, orepo.Spec.Organization))
+		return repoAccess{}, contentRefFailure(&orepo, err)
 	}
 
 	var cred corev1.Secret
@@ -359,10 +379,10 @@ func (r *OctoVaultReconciler) loadRepoAndToken(ctx context.Context, ov *octovaul
 	if err := getCredentialSecret(ctx, r.SecretCache, r.Client, secKey, &cred); err != nil {
 		if apierrors.IsNotFound(err) {
 
-			return nil, "", permanentFailure("CredentialsNotFound", fmt.Sprintf("no Secret %q for OctoRepository %q", orepo.Spec.CredentialsRef.Name, orepo.Name))
+			return repoAccess{}, permanentFailure("CredentialsNotFound", fmt.Sprintf("no Secret %q for OctoRepository %q", orepo.Spec.CredentialsRef.Name, orepo.Name))
 		}
 
-		return nil, "", fmt.Errorf("failed to get credentials Secret %s for OctoRepository %q: %w", secKey, orepo.Name, err)
+		return repoAccess{}, fmt.Errorf("failed to get credentials Secret %s for OctoRepository %q: %w", secKey, orepo.Name, err)
 	}
 
 	token, err := tokenFromSecret(&cred)
@@ -378,29 +398,37 @@ func (r *OctoVaultReconciler) loadRepoAndToken(ctx context.Context, ov *octovaul
 			msg = fmt.Sprintf("invalid base64 in 'password' key in Secret %q for OctoRepository %q", orepo.Spec.CredentialsRef.Name, orepo.Name)
 		}
 
-		return nil, "", permanentFailure(tokenFailureReason(err), msg)
+		return repoAccess{}, permanentFailure(tokenFailureReason(err), msg)
 	}
 
-	return &orepo, token, nil
+	return repoAccess{orepo: &orepo, content: content, token: token}, nil
+}
+
+// contentRefFailure ParseContentRef 실패를 상태에 남길 실패로 바꾼다.
+func contentRefFailure(orepo *octovaultv1alpha1.OctoRepository, err error) error {
+
+	var mismatch *ghclient.OwnerMismatchError
+	if errors.As(err, &mismatch) {
+
+		return permanentFailure(ReasonRepositoryOwnerMismatch,
+			fmt.Sprintf("repository owner %q does not match OctoRepository organization %q", mismatch.RepositoryOwner, orepo.Spec.Organization))
+	}
+
+	return permanentFailure(ReasonInvalidRepositoryReference, fmt.Sprintf("OctoRepository %q: %v", orepo.Name, err))
 }
 
 // tryFetch values.yaml 을 받는다. 실패는 poll 주기에(rate limit 이면 GitHub 이 알려준 리셋 시각에) 다시 본다.
 // 에러를 돌려 백오프로 재시도하면 실패할 때마다 GitHub 을 다시 부른다.
-func (r *OctoVaultReconciler) tryFetch(ctx context.Context, ov *octovaultv1alpha1.OctoVault, orepo *octovaultv1alpha1.OctoRepository, token string) ([]byte, []byte, gitRevision, error) {
+func (r *OctoVaultReconciler) tryFetch(ctx context.Context, access repoAccess) ([]byte, []byte, gitRevision, error) {
 
-	org := orepo.Spec.Organization
-
-	ref := strings.TrimSpace(ov.Spec.GitRef)
-	repo := normalizeRepoName(ov.Spec.Repository)
-	// ctx context.Context, org, repo, path, ref, token string
-	valuesYAML, schemaJSON, rev, err := r.fetch(ctx, org, repo, ov.Spec.Path, ref, token)
+	valuesYAML, schemaJSON, rev, err := r.fetch(ctx, access.content, access.token)
 
 	// 내용은 받았고 커밋 revision 만 알아내지 못했다. 동기화는 그대로 진행한다. 커밋 조회가 rate limit 에
 	// 걸렸어도 마찬가지다. 다음 조회는 Fetcher 가 리셋 시각까지 막고, 그때 아래의 RateLimited 로 물러난다.
 	if lookupErr, ok := ghclient.AsRevisionLookupError(err); ok {
 
 		logf.FromContext(ctx).Info("commit revision lookup failed; syncing the fetched values without a resolved revision",
-			"repository", repo, "path", ov.Spec.Path, "error", lookupErr.Error())
+			"repository", access.content.Repo(), "path", access.content.Path(), "error", lookupErr.Error())
 
 		return valuesYAML, schemaJSON, gitRevision{lookupErr: lookupErr}, nil
 	}
@@ -452,13 +480,13 @@ func (r *OctoVaultReconciler) effectiveRef(ov *octovaultv1alpha1.OctoVault) stri
 	return strings.TrimSpace(r.DefaultRef)
 }
 
-func (r *OctoVaultReconciler) fetch(ctx context.Context, org, repo, path, ref, token string) ([]byte, []byte, string, error) {
+func (r *OctoVaultReconciler) fetch(ctx context.Context, src ghclient.ContentRef, token string) ([]byte, []byte, string, error) {
 	if r.Git == nil {
 
 		return nil, nil, "", fmt.Errorf("git fetcher not configured")
 	}
 
-	return r.Git.Fetch(ctx, org, repo, path, ref, token)
+	return r.Git.Fetch(ctx, src, token)
 }
 
 // namespaceAllowed allowed 에 ns 나 "*"(AllNamespaces)가 있으면 허용한다. 목록이 비어 있으면
@@ -482,24 +510,6 @@ func namespaceNotAllowedMessage(orepo *octovaultv1alpha1.OctoRepository, ns stri
 	}
 
 	return fmt.Sprintf("OctoRepository %q does not allow namespace %q", orepo.Name, ns)
-}
-
-// repositoryOwner "owner/repo" 에서 owner 를 꺼낸다. owner 가 없으면 false.
-func repositoryOwner(repository string) (string, bool) {
-
-	owner, _, found := strings.Cut(strings.TrimSpace(repository), "/")
-	if !found || owner == "" {
-
-		return "", false
-	}
-
-	return owner, true
-}
-
-// normalizeRepoName "owner/repo" 에서 마지막 '/' 뒤의 저장소 이름. '/' 가 없으면 그대로.
-func normalizeRepoName(s string) string {
-
-	return s[strings.LastIndexByte(s, '/')+1:]
 }
 
 // sortedCopy 정렬한 복사본. 비었으면 nil.

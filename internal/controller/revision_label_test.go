@@ -55,8 +55,11 @@ type commitLookupRT struct {
 func (s *commitLookupRT) RoundTrip(r *http.Request) (*http.Response, error) {
 
 	status := http.StatusOK
+	_, contentsPath, _ := strings.Cut(r.URL.Path, "/contents/")
+
 	var payload any = map[string]string{
 		"type":     "file",
+		"path":     contentsPath,
 		"encoding": "base64",
 		"content":  base64.StdEncoding.EncodeToString(s.content),
 		"sha":      "blob-" + shortSHA(s.content),

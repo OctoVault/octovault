@@ -67,13 +67,15 @@ type OctoVaultSpec struct {
 	// +kubebuilder:validation:Required
 	OctoRepositoryRef LocalObjectRef `json:"octoRepositoryRef"`
 
-	// 저장소 이름: "org/repo" 사용
-	// +kubebuilder:validation:Pattern=^([A-Za-z0-9_.-]+)(\/[A-Za-z0-9_.-]+)?$
+	// 저장소 이름: "repo" 또는 "owner/repo". owner 는 "." 로 시작할 수 없고, 저장소 이름은 "." 나 ".." 일 수 없다
+	// (internal/github 의 OwnerNamePattern, RepositoryNamePattern 과 같은 규칙).
+	// +kubebuilder:validation:Pattern=`^([A-Za-z0-9_-][A-Za-z0-9_.-]*\/)?([A-Za-z0-9_-][A-Za-z0-9_.-]*|\.[A-Za-z0-9_-][A-Za-z0-9_.-]*|\.\.[A-Za-z0-9_.-]+)$`
 	Repository string `json:"repository"`
 
-	// values.yaml 위치 ("path/to/values.yaml")
+	// values.yaml 위치 ("path/to/values.yaml"). 빈 세그먼트("a//b")와 "." 나 ".." 세그먼트는 쓸 수 없다.
+	// GitHub 은 요청 경로의 ".." 를 정규화하므로, 허용하면 다른 저장소의 파일을 가리킬 수 있다.
 	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:Pattern=^.*\.ya?ml$
+	// +kubebuilder:validation:Pattern=`^\/?(([^\/.][^\/]*|\.[^\/.][^\/]*|\.\.[^\/]+)\/)*[^\/]*\.ya?ml$`
 	// +kubebuilder:validation:Required
 	Path string `json:"path"`
 

@@ -344,6 +344,15 @@ Breaking changes to check before upgrading:
   now fails with reason `RepositoryOwnerMismatch`; fix the owner or drop it (a bare `repo` still resolves
   against the organization).
 
+- **`.` and `..` are no longer accepted in `spec.path`, `spec.repository` or `spec.organization`.** GitHub
+  normalizes those segments in the request path, so `path: ../../../other-org/repo/contents/values.yaml` used
+  to read a file from another repository with the `OctoRepository` token, bypassing the owner check above.
+  The CRDs now reject such values (as well as empty path segments like `a//values.yaml`, an owner that starts
+  with `.`, and a repository named `.` or `..`). Objects created before the CRD update fail with reason
+  `InvalidRepositoryReference` until fixed. The controller also checks that the file GitHub returns has the
+  path it asked for, and fails the sync if it does not. Apply the new CRDs (see Manual CRDs below);
+  `helm upgrade` does not update them.
+
 - **Credentials from Secret annotations are no longer read.** Earlier versions let an `OctoVault` take the
   token from the `octovault.it/password` annotation, and the encoding from `octovault.it/passwordEncoding`,
   when the Secret's data had no `password`. Move both into the Secret's data (`password`, `passwordEncoding`).

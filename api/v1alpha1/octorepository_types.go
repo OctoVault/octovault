@@ -41,7 +41,8 @@ type OctoRepositorySpec struct {
 	// More info: https://book.kubebuilder.io/reference/markers/crd-validation.html
 
 	// Organization is the GitHub organization or user that owns the repository.
-	// +kubebuilder:validation:Pattern=^github\.com\/[A-Za-z0-9_.-]+$
+	// owner 는 "." 로 시작할 수 없다(internal/github 의 OwnerNamePattern 과 같은 규칙).
+	// +kubebuilder:validation:Pattern=`^github\.com\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$`
 	Organization string `json:"organization"`
 
 	// CredentialsRef is a reference to the Secret Object which stores credentials to GitHub repository.

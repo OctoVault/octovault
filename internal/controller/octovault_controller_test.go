@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	ghclient "github.com/octovault/octovault/internal/github"
+
 	"k8s.io/client-go/tools/record"
 
 	corev1 "k8s.io/api/core/v1"
@@ -28,8 +30,8 @@ type staticFetcher struct {
 	rev   string
 }
 
-func (f *staticFetcher) Fetch(ctx context.Context, org, repo, path, ref, token string) ([]byte, []byte, string, error) {
-	if b, ok := f.files[path]; ok {
+func (f *staticFetcher) Fetch(ctx context.Context, src ghclient.ContentRef, token string) ([]byte, []byte, string, error) {
+	if b, ok := f.files[src.Path()]; ok {
 		return b, nil, f.rev, nil
 	}
 	// not found → 컨트롤러에서 rev==""면 sha256 폴백 사용

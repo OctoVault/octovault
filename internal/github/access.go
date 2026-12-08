@@ -266,13 +266,12 @@ func (a *AccessChecker) Check(ctx context.Context, org, token string) error {
 // 결과를 기다리지 않고 돌아간다.
 func (a *AccessChecker) CheckAccess(ctx context.Context, org, token string) (AccessResult, error) {
 
-	owner := strings.TrimPrefix(strings.TrimSpace(org), "github.com/")
+	// owner 는 /orgs/<owner> 같은 경로 세그먼트가 된다. "." 와 ".." 는 이스케이프해도 다른 엔드포인트를
+	// 가리키므로 ParseOwner 가 거부한다.
+	owner, err := ParseOwner(org)
+	if err != nil {
 
-	// "." 와 ".." 는 이스케이프해도 경로 세그먼트로 해석돼 /orgs/../repos 처럼 다른 엔드포인트를 가리킨다.
-	// GitHub 의 owner 이름은 "." 로 시작할 수 없으므로 그런 이름은 모두 거절한다.
-	if owner == "" || strings.HasPrefix(owner, ".") {
-
-		return AccessResult{}, fmt.Errorf("invalid owner: expected 'github.com/<owner>', got %q", org)
+		return AccessResult{}, err
 	}
 
 	key := fingerprintOf(token).scopedKey(owner)
