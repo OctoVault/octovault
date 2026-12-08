@@ -51,7 +51,7 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 		val, ref, f := kind.resolve(ctx, r, k, it)
 		if f != nil {
 
-			return appliedOutput{}, permanentFailure(f.reason, f.message)
+			return appliedOutput{}, reconcile.TerminalError(&syncFailure{reason: f.reason, msg: f.message, temporary: f.temporary})
 		}
 
 		data[k] = val
@@ -80,7 +80,7 @@ func (r *OctoVaultReconciler) applyError(ov *octovaultv1alpha1.OctoVault, kind s
 	// 상태를 바꾸지 않고 다시 시도한다(tolerateTargetConflict). 연속 횟수는 Reconcile 이 초기화한다.
 	if apierrors.IsConflict(err) && r.tolerateTargetConflict(ov) {
 
-		return err
+		return silentRetry{err: err}
 	}
 
 	// 소유하지 않은 리소스는 재시도해도 결과가 같다. 사용자가 이름을 바꾸거나
@@ -101,6 +101,7 @@ func (r *OctoVaultReconciler) applyError(ov *octovaultv1alpha1.OctoVault, kind s
 	}
 
 	f.err = err
+	f.temporary = true
 
 	return f
 }

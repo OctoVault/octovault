@@ -108,10 +108,16 @@ func (r *OctoRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		orepo.Status.LastHandledReconcileAt = v
 	}
 
+	// 아직 결과가 없다. 첫 검증이 일시적으로 실패하면(phase 를 바꾸지 않는다) 이 값이 남는다.
+	if orepo.Status.Phase == "" {
+
+		orepo.Status.Phase = octovaultv1alpha1.OctoRepoPhasePending
+	}
+
 	res, err := r.sync(ctx, &orepo)
 
-	return settle(ctx, res, err, pollInterval, func(reason, msg string) {
-		r.setFailed(&orepo, reason, msg)
+	return settle(ctx, res, err, pollInterval, func(f *syncFailure) {
+		r.setFailed(&orepo, f)
 	})
 }
 
@@ -178,7 +184,7 @@ func (r *OctoRepositoryReconciler) checkAccess(ctx context.Context, o *octovault
 	// GitHub 이 알려준 리셋 시각까지 기다린다.
 	if retryAfter, limited := ghclient.RetryAfterFor(err); limited {
 
-		return access, reconcile.TerminalError(&syncFailure{reason: "RateLimited", msg: err.Error(), retryAfter: retryAfter})
+		return access, reconcile.TerminalError(&syncFailure{reason: "RateLimited", msg: err.Error(), retryAfter: retryAfter, temporary: true})
 	}
 
 	if ghclient.IsAccessDenied(err) {
@@ -200,6 +206,7 @@ func (r *OctoRepositoryReconciler) checkAccess(ctx context.Context, o *octovault
 			msg:        te.Summary(),
 			retryAfter: min(pollInterval, te.RetryAfter),
 			err:        err,
+			temporary:  true,
 		})
 	}
 
@@ -237,14 +244,21 @@ func (r *OctoRepositoryReconciler) setSynced(o *octovaultv1alpha1.OctoRepository
 	o.Status.Conditions = upsertReadyCondition(o.Status.Conditions, o.Generation, metav1.ConditionTrue, reason, o.Status.Message)
 }
 
-// setFailed 실패를 상태에 반영한다. 마지막으로 검증에 성공한 Secret 이름은 남긴다.
-func (r *OctoRepositoryReconciler) setFailed(o *octovaultv1alpha1.OctoRepository, reason, msg string) {
+// setFailed 실패를 상태에 반영한다. 마지막으로 검증에 성공한 Secret 이름은 남긴다. 일시적 실패는 phase 를
+// 바꾸지 않고 Ready=Unknown 으로 남긴다(syncFailure.temporary).
+func (r *OctoRepositoryReconciler) setFailed(o *octovaultv1alpha1.OctoRepository, f *syncFailure) {
 
-	msg = statusMessage(msg)
-	o.Status.ObservedGeneration = o.Generation
-	o.Status.Phase = octovaultv1alpha1.OctoRepoPhaseFailed
+	msg := statusMessage(f.msg)
 	o.Status.Message = msg
-	o.Status.Conditions = upsertReadyCondition(o.Status.Conditions, o.Generation, metav1.ConditionFalse, reason, msg)
+
+	// 일시적 실패는 새 spec 을 처리했다는 뜻이 아니므로 observedGeneration 을 올리지 않는다.
+	if !f.temporary {
+
+		o.Status.ObservedGeneration = o.Generation
+		o.Status.Phase = octovaultv1alpha1.OctoRepoPhaseFailed
+	}
+
+	o.Status.Conditions = upsertReadyCondition(o.Status.Conditions, o.Status.ObservedGeneration, f.readyStatus(), f.reason, msg)
 }
 
 const (
@@ -276,19 +290,12 @@ func (r *OctoRepositoryReconciler) writeStatus(ctx context.Context, before, o *o
 		return nil
 	}
 
-	if o.Status.Phase == octovaultv1alpha1.OctoRepoPhaseFailed {
-
-		r.Recorder.Eventf(o, corev1.EventTypeWarning, ready.Reason, "%s", o.Status.Message)
-		return nil
-	}
-
-	org := ownerOf(o)
-	r.Recorder.Eventf(o, corev1.EventTypeNormal, "Accessible", "organization %s is accessible; secret=%s", org, o.Status.SyncedSecretName)
-	r.Recorder.Eventf(o, corev1.EventTypeNormal, "Synced", "organization %s is accessible; secret=%s", org, o.Status.SyncedSecretName)
-
-	if ready.Reason == ReasonAccessibleLimitedToPublic {
-
-		r.Recorder.Eventf(o, corev1.EventTypeWarning, ready.Reason, "%s", o.Status.Message)
+	// 결과마다 이벤트 하나. 실패(Ready=False/Unknown)와 public 저장소만 읽을 수 있는 토큰은 Warning 이다.
+	switch {
+	case ready.Status != metav1.ConditionTrue, ready.Reason == ReasonAccessibleLimitedToPublic:
+		r.Recorder.Eventf(o, corev1.EventTypeWarning, ready.Reason, "%s", eventMessage(ready.Message))
+	default:
+		r.Recorder.Eventf(o, corev1.EventTypeNormal, ReasonAccessible, "organization %s is accessible; secret=%s", ownerOf(o), o.Status.SyncedSecretName)
 	}
 
 	return nil

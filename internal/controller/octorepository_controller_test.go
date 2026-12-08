@@ -379,7 +379,8 @@ func TestOctoRepository_TransientCheckFailure_NotAccessDenied(t *testing.T) {
 	ready := getReady(got.Status.Conditions)
 	require.NotNil(t, ready)
 	require.Equal(t, "AccessCheckFailed", ready.Reason)
-	require.Equal(t, metav1.ConditionFalse, ready.Status)
+	require.Equal(t, metav1.ConditionUnknown, ready.Status, "a 503 says nothing about the token")
+	require.Equal(t, octovaultv1alpha1.OctoRepoPhasePending, got.Status.Phase, "a temporary failure keeps the phase")
 	require.Equal(t, `cannot verify organization "octovault": 503 Service Unavailable`, got.Status.Message)
 }
 

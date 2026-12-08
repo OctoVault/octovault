@@ -107,9 +107,15 @@ func drainEvents(rec record.EventRecorder) []string {
 // countSynced events 중 Synced 이벤트 수.
 func countSynced(events []string) int {
 
+	return countEvents(events, "Normal Synced")
+}
+
+// countEvents prefix("타입 reason")로 시작하는 이벤트 수.
+func countEvents(events []string, prefix string) int {
+
 	n := 0
 	for _, e := range events {
-		if strings.HasPrefix(e, "Normal Synced") {
+		if strings.HasPrefix(e, prefix) {
 
 			n++
 		}
@@ -223,7 +229,7 @@ func TestOctoRepository_ObservedGeneration_TransientAndGenerationOnly(t *testing
 
 	_, err := r.Reconcile(ctx, req)
 	require.NoError(t, err)
-	require.NotZero(t, countSynced(drainEvents(r.Recorder)))
+	require.NotZero(t, countEvents(drainEvents(r.Recorder), "Normal Accessible"))
 
 	bumpGeneration := func() int64 {
 
@@ -244,12 +250,17 @@ func TestOctoRepository_ObservedGeneration_TransientAndGenerationOnly(t *testing
 	var got octovaultv1alpha1.OctoRepository
 	require.NoError(t, base.Get(ctx, req.NamespacedName, &got))
 	assert.Equal(t, gen-1, got.Status.ObservedGeneration, "a transient Secret read failure must not claim the new generation")
-	assert.Empty(t, drainEvents(r.Recorder))
+	ready := getReady(got.Status.Conditions)
+	require.NotNil(t, ready)
+	assert.Equal(t, metav1.ConditionUnknown, ready.Status, "the failure is visible in the status, not only in the logs")
+	assert.Equal(t, ReasonReconcileError, ready.Reason)
+	assert.Equal(t, gen-1, ready.ObservedGeneration)
+	assert.Equal(t, 1, countEvents(drainEvents(r.Recorder), "Warning "+ReasonReconcileError))
 
 	failSecret = false
 	_, err = r.Reconcile(ctx, req)
 	require.NoError(t, err)
 	require.NoError(t, base.Get(ctx, req.NamespacedName, &got))
 	assert.Equal(t, gen, got.Status.ObservedGeneration)
-	assert.Empty(t, drainEvents(r.Recorder), "only observedGeneration changed: no events")
+	assert.Equal(t, 1, countEvents(drainEvents(r.Recorder), "Normal Accessible"), "recovering from the failure is a new result")
 }

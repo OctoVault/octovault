@@ -26,6 +26,7 @@ import (
 	"time"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
+	"github.com/octovault/octovault/internal/apierr"
 	awsps "github.com/octovault/octovault/internal/aws/parameter_store"
 	awssm "github.com/octovault/octovault/internal/aws/secret_manager"
 	"github.com/octovault/octovault/internal/extsrc"
@@ -232,8 +233,8 @@ func (r *OctoVaultReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		r.state(&ov, func(s *objectState) { s.targetConflicts = 0 })
 	}
 
-	return settle(ctx, res, err, poll, func(reason, msg string) {
-		ov.Status = fail(ov.Status, ov.Generation, reason, msg)
+	return settle(ctx, res, err, poll, func(f *syncFailure) {
+		ov.Status = fail(ov.Status, ov.Generation, f)
 	})
 }
 
@@ -418,10 +419,16 @@ func (r *OctoVaultReconciler) tryFetch(ctx context.Context, access repoAccess) (
 		// poll 주기로 계속 찔러보면 secondary rate limit 까지 유발한다.
 		if retryAfter, limited := ghclient.RetryAfterFor(err); limited {
 
-			return nil, nil, gitRevision{}, reconcile.TerminalError(&syncFailure{reason: "RateLimited", msg: fmt.Sprintf("github rate limit: %v", err), retryAfter: retryAfter})
+			return nil, nil, gitRevision{}, reconcile.TerminalError(&syncFailure{reason: "RateLimited", msg: fmt.Sprintf("github rate limit: %v", err), retryAfter: retryAfter, temporary: true})
 		}
 
-		return nil, nil, gitRevision{}, permanentFailure("FetchFailed", fmt.Sprintf("failed to fetch values: %v", err))
+		// 네트워크 오류, 타임아웃, 5xx 는 Ready=Unknown 으로 남긴다. 어느 쪽이든 poll 주기에 다시 본다.
+		return nil, nil, gitRevision{}, reconcile.TerminalError(&syncFailure{
+			reason:    "FetchFailed",
+			msg:       fmt.Sprintf("failed to fetch values: %v", err),
+			err:       err,
+			temporary: apierr.IsTemporary(err),
+		})
 	}
 
 	return valuesYAML, schemaJSON, gitRevision{value: rev}, nil

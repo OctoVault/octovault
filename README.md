@@ -353,6 +353,11 @@ controller:
 
 Breaking changes to check before upgrading:
 
+- **Temporary failures set `Ready=Unknown`.** Network errors, timeouts, 5xx and rate limits used to set
+  `Ready=False` and phase `Failed`; they now set `Ready=Unknown` and leave the phase. Alerts on
+  `Ready=False` fire only for failures that need a fix. The OctoRepository no longer emits a `Synced` event
+  alongside `Accessible`; watch `Accessible` instead.
+
 - **Credentials Secrets must carry `octovault.it/repository: "true"`.** Earlier releases read any Secret an
   `OctoRepository` pointed at, which let anyone allowed to create an `OctoRepository` use a token Secret they
   could not read. Unlabelled Secrets are now reported as `CredentialsNotFound`, the reason the `OctoRepository`
@@ -800,8 +805,15 @@ spec:
 
 ## Observability
 
-- Conditions and rich Status on both CRDs.
-- Kubernetes Events for error/success paths.
+- Conditions and rich Status on both CRDs. The `Ready` condition is:
+  - `True`: the last reconcile succeeded.
+  - `False` (phase `Failed`): something must be fixed (values.yaml, the spec, a missing secret, permissions).
+  - `Unknown`: a temporary failure (GitHub or an external source returned 5xx/429, a network error, a
+    Kubernetes API error). The phase and `observedGeneration` stay as they were, since the target still holds
+    the last synced values, and the controller retries on its own. Errors the controller does not classify are
+    reported this way with reason `ReconcileError` instead of only in the logs.
+- Kubernetes Events when the result changes: `Synced` (OctoVault) or `Accessible` (OctoRepository), and a
+  Warning with the `Ready` reason when a reconcile fails. A failure that repeats unchanged is not reported again.
 - Prometheus metrics endpoint (HTTP/HTTPS) with optional authz. With `controller.metrics.secure: true` (the
   default), scrapes must present a ServiceAccount token: bind the chart's `<fullname>-metrics-reader`
   ClusterRole (`octovault-metrics-reader` with the default `fullnameOverride`) to your Prometheus

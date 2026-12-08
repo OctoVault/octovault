@@ -3,6 +3,8 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"testing"
 	"time"
 
@@ -91,7 +93,7 @@ func TestSettle_LogsTerminalFailuresOnly(t *testing.T) {
 	ctx := logf.IntoContext(context.Background(), funcr.New(func(prefix, args string) {
 		lines = append(lines, args)
 	}, funcr.Options{}))
-	noop := func(string, string) {}
+	noop := func(*syncFailure) {}
 
 	_, err := settle(ctx, ctrl.Result{}, permanentFailure("ApplyFailed", "invalid configmap"), time.Minute, noop)
 	require.NoError(t, err)
@@ -129,7 +131,7 @@ func TestSettle(t *testing.T) {
 
 	poll := 5 * time.Minute
 	var recorded []string
-	recordFailure := func(reason, msg string) { recorded = append(recorded, reason+": "+msg) }
+	recordFailure := func(f *syncFailure) { recorded = append(recorded, f.reason+": "+f.msg) }
 
 	t.Run("permanent failures are recorded and polled, not retried", func(t *testing.T) {
 		recorded = nil
@@ -156,10 +158,32 @@ func TestSettle(t *testing.T) {
 		assert.Equal(t, []string{"ApplyFailed: x"}, recorded)
 	})
 
-	t.Run("plain errors are returned without touching the status", func(t *testing.T) {
+	t.Run("unclassified errors are returned and recorded as temporary", func(t *testing.T) {
 		recorded = nil
-		_, err := settle(context.Background(), ctrl.Result{}, errConflict, poll, recordFailure)
+		var got *syncFailure
+		_, err := settle(context.Background(), ctrl.Result{}, errConflict, poll, func(f *syncFailure) { got = f })
 		require.ErrorIs(t, err, errConflict)
+		require.NotNil(t, got, "a failure only in the logs leaves the previous Ready=True in place")
+		assert.Equal(t, ReasonReconcileError, got.reason)
+		assert.True(t, got.temporary)
+		assert.Equal(t, errConflict.Error(), got.msg)
+	})
+
+	t.Run("network errors are summarized so the message stays the same between attempts", func(t *testing.T) {
+		var got *syncFailure
+		dialErr := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connect: connection refused")}
+		_, err := settle(context.Background(), ctrl.Result{}, fmt.Errorf("get configmap: %w", dialErr), poll, func(f *syncFailure) { got = f })
+		require.Error(t, err)
+		require.NotNil(t, got)
+		assert.Equal(t, "kubernetes API request failed: network error", got.msg)
+	})
+
+	t.Run("silent retries and cancellation are not recorded", func(t *testing.T) {
+		recorded = nil
+		_, err := settle(context.Background(), ctrl.Result{}, silentRetry{err: errConflict}, poll, recordFailure)
+		require.ErrorIs(t, err, errConflict)
+		_, err = settle(context.Background(), ctrl.Result{}, context.Canceled, poll, recordFailure)
+		require.ErrorIs(t, err, context.Canceled)
 		assert.Empty(t, recorded)
 	})
 
@@ -266,19 +290,19 @@ func TestSettle_JittersRequeue(t *testing.T) {
 	seen := map[time.Duration]bool{}
 	for range 50 {
 
-		res, err := settle(context.Background(), ctrl.Result{RequeueAfter: DefaultPollInterval}, nil, DefaultPollInterval, func(string, string) {})
+		res, err := settle(context.Background(), ctrl.Result{RequeueAfter: DefaultPollInterval}, nil, DefaultPollInterval, func(*syncFailure) {})
 		require.NoError(t, err)
 		assertRequeueAfter(t, DefaultPollInterval, res.RequeueAfter)
 		seen[res.RequeueAfter] = true
 
 		limited := reconcile.TerminalError(&syncFailure{reason: "RateLimited", msg: "m", retryAfter: time.Minute})
-		res, err = settle(context.Background(), ctrl.Result{}, limited, DefaultPollInterval, func(string, string) {})
+		res, err = settle(context.Background(), ctrl.Result{}, limited, DefaultPollInterval, func(*syncFailure) {})
 		require.NoError(t, err)
 		assertRequeueAfter(t, time.Minute, res.RequeueAfter, "never earlier than the rate limit reset")
 	}
 
 	assert.Greater(t, len(seen), 1, "requeues must not all land on the same instant")
 
-	res, _ := settle(context.Background(), ctrl.Result{}, nil, DefaultPollInterval, func(string, string) {})
+	res, _ := settle(context.Background(), ctrl.Result{}, nil, DefaultPollInterval, func(*syncFailure) {})
 	assert.Zero(t, res.RequeueAfter, "no requeue stays no requeue")
 }

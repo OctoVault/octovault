@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
+	"github.com/octovault/octovault/internal/apierr"
 	"github.com/octovault/octovault/internal/extsrc"
 	ncpsm "github.com/octovault/octovault/internal/ncp/secretmanager"
 )
@@ -16,6 +17,9 @@ import (
 type itemFailure struct {
 	reason  string
 	message string
+
+	// temporary 외부 소스의 일시적 실패(throttling, 네트워크, 5xx). Ready=Unknown 으로 남긴다(syncFailure.temporary).
+	temporary bool
 }
 
 func invalidData(format string, args ...any) *itemFailure {
@@ -135,7 +139,8 @@ func resolveExternal(ctx context.Context, sources *extsrc.Registry, key string, 
 	}
 	if err != nil {
 
-		return nil, nil, &itemFailure{reason: spec.Reasons.FetchFailed, message: fmt.Sprintf("failed to fetch from %s %q: %v", spec.FetchSubject, name, err)}
+		return nil, nil, &itemFailure{reason: spec.Reasons.FetchFailed, message: fmt.Sprintf("failed to fetch from %s %q: %v", spec.FetchSubject, name, err),
+			temporary: apierr.IsTemporary(err)}
 	}
 
 	val := v.Data
