@@ -19,7 +19,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
-          go-version: 1.24
+          go-version-file: go.mod
 
       - name: Install the latest version of kind
         run: |
@@ -55,8 +55,5 @@ jobs:
 
       - name: Running Test e2e
         run: |
-          go mod tidy
-          
-          rm -rf ./bin/*
           make controller-gen
           make test-e2e
