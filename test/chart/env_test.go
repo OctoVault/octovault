@@ -207,9 +207,8 @@ func TestEnv_ExtraEnvNeedsName(t *testing.T) {
 
 				controller["ncp"] = ncp
 			}
-			out, err := render(t, map[string]any{"controller": controller})
-			require.Error(t, err, "%v", entry)
-			assert.Contains(t, out, "controller.extraEnv entries need a name", "%v", entry)
+			assertRejected(t, map[string]any{"controller": controller}, "controller.extraEnv.0",
+				"controller.extraEnv entries need a name")
 		}
 	}
 }
@@ -226,7 +225,8 @@ func TestEnv_ExtraEnvRejectsUnknownKeys(t *testing.T) {
 		}}, "sets both value and valueFrom"},
 	} {
 
-		out, err := render(t, map[string]any{"controller": map[string]any{"extraEnv": []any{tc.entry}}})
+		// 템플릿 검증을 확인한다(schema 도 모르는 키는 거부한다: TestSchema_TemplateStillValidatesWithoutSchema).
+		out, err := renderNoSchema(t, map[string]any{"controller": map[string]any{"extraEnv": []any{tc.entry}}})
 		require.Error(t, err, "%v", tc.entry)
 		assert.Contains(t, out, tc.want)
 	}
@@ -305,7 +305,6 @@ func TestEnv_IntegerSettings(t *testing.T) {
 		assert.Equal(t, tc.want, env["MAX_WORKERS"].Value, tc.name)
 	}
 
-	out, err := render(t, map[string]any{"controller": map[string]any{"env": map[string]any{"MAX_WORKERS": 1.5}}})
-	require.Error(t, err)
-	assert.Contains(t, out, "non-integer value 1.5")
+	assertRejected(t, map[string]any{"controller": map[string]any{"env": map[string]any{"MAX_WORKERS": 1.5}}},
+		"controller.env.MAX_WORKERS", "non-integer value 1.5")
 }

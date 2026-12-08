@@ -1,0 +1,229 @@
+package chart
+
+import (
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// values.schema.json 은 타입과 범위가 틀린 값을 helm install/upgrade/template/lint 단계에서 거부한다.
+// 키를 요구하지는 않는다. --reuse-values 로 키가 없는 이전 릴리스 값이 와도 기본값으로 렌더링돼야 한다.
+// schema 는 조기 보고용 추가 계층이다. --skip-schema-validation 으로 건너뛸 수 있으므로 템플릿 자체 검증이 최종
+// 방어선이고, assertRejected 가 둘 다 확인한다.
+
+// schemaPath values 경로(a.b.0)를 Helm 버전에 상관없이 찾는 정규식. Helm 3.17 이하(xeipuuv/gojsonschema)는
+// "a.b.0: ..." 으로, Helm 3.18+ 와 Helm 4(santhosh-tekuri/jsonschema)는 "at '/a/b/0'" 으로 보고한다.
+func schemaPath(path string) *regexp.Regexp {
+
+	parts := strings.Split(path, ".")
+	for i, p := range parts {
+
+		parts[i] = regexp.QuoteMeta(p)
+	}
+
+	return regexp.MustCompile(`(^|[\s'"/])` + strings.Join(parts, `[./]`) + `\b`)
+}
+
+// assertSchemaError out 이 path 에 대한 schema 오류인지 확인한다. 오류 문구는 Helm 버전마다 달라 경로와
+// "schema" 라는 단어만 본다.
+func assertSchemaError(t *testing.T, out, path string) {
+
+	t.Helper()
+	assert.Contains(t, strings.ToLower(out), "schema", out)
+	assert.Regexp(t, schemaPath(path), out)
+}
+
+// assertRejected schema 가 values 를 path 에서 먼저 거부하고, schema 검증을 건너뛰어도 템플릿이 msg 로 거부하는지
+// 확인한다.
+func assertRejected(t *testing.T, values map[string]any, path, msg string) {
+
+	t.Helper()
+	out, err := render(t, values)
+	require.Error(t, err, out)
+	assertSchemaError(t, out, path)
+
+	out, err = renderNoSchema(t, values)
+	require.Error(t, err, "template accepted %v without the schema: %s", values, out)
+	assert.Contains(t, out, msg)
+}
+
+func TestSchemaPath(t *testing.T) {
+
+	re := schemaPath("controller.env.MAX_WORKERS")
+	assert.Regexp(t, re, "- controller.env.MAX_WORKERS: Invalid type")
+	assert.Regexp(t, re, "at '/controller/env/MAX_WORKERS': got string, want integer")
+	assert.NotRegexp(t, re, "- controller.env.MAX_WORKERS_X: Invalid type")
+}
+
+func TestSchema_RejectsInvalidValues(t *testing.T) {
+
+	cases := []struct {
+		name   string
+		values map[string]any
+		field  string
+	}{
+		{"replicaCount string", map[string]any{"replicaCount": "2"}, "replicaCount"},
+		{"replicaCount negative", map[string]any{"replicaCount": -1}, "replicaCount"},
+		{"replicaCount fraction", map[string]any{"replicaCount": 1.5}, "replicaCount"},
+		{"bool as string", map[string]any{"rbac": map[string]any{"create": "false"}}, "rbac.create"},
+		{"leader election string", map[string]any{"leaderElection": map[string]any{"enabled": "no"}},
+			"leaderElection.enabled"},
+		{"metrics port zero", ctrl(map[string]any{"metrics": map[string]any{"port": 0}}), "controller.metrics.port"},
+		{"metrics port too large", ctrl(map[string]any{"metrics": map[string]any{"port": 70000}}), "controller.metrics.port"},
+		{"MAX_WORKERS negative", ctrlEnv("MAX_WORKERS", -1), "controller.env.MAX_WORKERS"},
+		{"MAX_WORKERS word", ctrlEnv("MAX_WORKERS", "four"), "controller.env.MAX_WORKERS"},
+		{"MAX_WORKERS bool", ctrlEnv("MAX_WORKERS", true), "controller.env.MAX_WORKERS"},
+		{"AWS cache zero", ctrlEnv("AWS_CACHE_MAX_ENTRIES", 0), "controller.env.AWS_CACHE_MAX_ENTRIES"},
+		{"AWS cache zero string", ctrlEnv("AWS_CACHE_MAX_ENTRIES", "0"), "controller.env.AWS_CACHE_MAX_ENTRIES"},
+		{"env object", ctrlEnv("GIT_REF", map[string]any{"a": 1}), "controller.env.GIT_REF"},
+		{"ncp flag word", ctrl(map[string]any{"ncp": map[string]any{"enabled": "yes"}}), "controller.ncp.enabled"},
+		{"ncp cache zero", ctrl(map[string]any{"ncp": map[string]any{"cacheMaxEntries": 0}}),
+			"controller.ncp.cacheMaxEntries"},
+		{"extraArgs not strings", ctrl(map[string]any{"extraArgs": []any{1}}), "controller.extraArgs"},
+		{"extraArgs not a list", ctrl(map[string]any{"extraArgs": "--x"}), "controller.extraArgs"},
+		{"extraEnv value object", ctrl(map[string]any{"extraEnv": []any{
+			map[string]any{"name": "A", "value": map[string]any{"b": 1}},
+		}}), "controller.extraEnv.0.value"},
+		{"securityContext string", map[string]any{"securityContext": "restricted"}, "securityContext"},
+		{"securityContext enabled string", map[string]any{"securityContext": map[string]any{"enabled": "no"}},
+			"securityContext.enabled"},
+		{"extraEnv unknown key", ctrl(map[string]any{"extraEnv": []any{
+			map[string]any{"name": "A", "valuefrom": map[string]any{}},
+		}}), "controller.extraEnv.0"},
+		{"GIT_REVISION_FROM_COMMIT word", ctrlEnv("GIT_REVISION_FROM_COMMIT", "yes"),
+			"controller.env.GIT_REVISION_FROM_COMMIT"},
+		{"pullPolicy", map[string]any{"image": map[string]any{"pullPolicy": "always"}}, "image.pullPolicy"},
+		{"serviceMonitor scheme", map[string]any{"prometheus": map[string]any{
+			"serviceMonitor": map[string]any{"scheme": "tcp"},
+		}}, "prometheus.serviceMonitor.scheme"},
+	}
+	for _, tc := range cases {
+
+		out, err := render(t, tc.values)
+		require.Error(t, err, tc.name)
+		assertSchemaError(t, out, tc.field)
+	}
+}
+
+func TestSchema_AcceptsDocumentedValues(t *testing.T) {
+
+	cases := []struct {
+		name   string
+		values map[string]any
+	}{
+		{"MAX_WORKERS zero defers to --max-workers", ctrlEnv("MAX_WORKERS", 0)},
+		{"MAX_WORKERS empty defers to --max-workers", ctrlEnv("MAX_WORKERS", "")},
+		{"MAX_WORKERS string", ctrlEnv("MAX_WORKERS", "4")},
+		{"AWS cache empty uses the default", ctrlEnv("AWS_CACHE_MAX_ENTRIES", "")},
+		{"GIT_REVISION_FROM_COMMIT bool", ctrlEnv("GIT_REVISION_FROM_COMMIT", true)},
+		{"GIT_REVISION_FROM_COMMIT string", ctrlEnv("GIT_REVISION_FROM_COMMIT", "False")},
+		// 숫자로 읽히는 값(--set 이나 YAML)도 받는다. 템플릿이 문자열로 렌더링한다.
+		{"numeric image tag", map[string]any{"image": map[string]any{"tag": 20241207}}},
+		{"numeric GIT_REF", ctrlEnv("GIT_REF", 2024)},
+		{"numeric TTL", ctrlEnv("AWS_SM_TTL", 60)},
+		{"numeric ncp ttl", ctrl(map[string]any{"ncp": map[string]any{"ttl": 60}})},
+		// value: (빈 값) 은 null 이고, 템플릿은 빈 값으로 렌더링한다.
+		{"extraEnv null value", ctrl(map[string]any{"extraEnv": []any{map[string]any{"name": "A", "value": nil}}})},
+		{"serviceMonitor empty scheme", map[string]any{"prometheus": map[string]any{
+			"serviceMonitor": map[string]any{"scheme": ""},
+		}}},
+		{"security context disabled", map[string]any{"securityContext": map[string]any{"enabled": false}}},
+		{"ncp flags as strings", ctrl(map[string]any{"ncp": map[string]any{
+			"enabled": "TRUE", "useServerRole": "true", "podIdentity": "false",
+		}})},
+		{"replicaCount zero", map[string]any{"replicaCount": 0}},
+		{"security context removed", map[string]any{"podSecurityContext": nil, "securityContext": nil}},
+		{"unknown key from an older chart", map[string]any{"legacySetting": 1}},
+	}
+	for _, tc := range cases {
+
+		out, err := render(t, tc.values)
+		assert.NoError(t, err, "%s: %s", tc.name, out)
+	}
+}
+
+func TestSchema_MissingKeysRenderDefaults(t *testing.T) {
+
+	// --reuse-values 로 이 설정들이 없던 릴리스에서 올라온 경우와 같다(null 은 키를 지운다).
+	d := deployment(t, map[string]any{
+		"controller":         map[string]any{"env": nil, "ncp": nil, "extraEnv": nil, "extraArgs": nil},
+		"podSecurityContext": nil,
+		"securityContext":    nil,
+	})
+	c := manager(t, d)
+	env := envOf(t, c)
+
+	assert.Equal(t, "1", env["MAX_WORKERS"].Value)
+	assert.Equal(t, "1024", env["AWS_CACHE_MAX_ENTRIES"].Value)
+	assert.Empty(t, env["GIT_REF"].Value)
+	require.NotNil(t, d.Spec.Template.Spec.SecurityContext)
+	require.NotNil(t, d.Spec.Template.Spec.SecurityContext.RunAsNonRoot)
+	assert.True(t, *d.Spec.Template.Spec.SecurityContext.RunAsNonRoot)
+	require.NotNil(t, c.SecurityContext)
+	require.NotNil(t, c.SecurityContext.ReadOnlyRootFilesystem)
+	assert.True(t, *c.SecurityContext.ReadOnlyRootFilesystem)
+}
+
+// schema 가 받는 숫자 값은 쓴 그대로 렌더링된다(2.0241207e+07 같은 과학 표기가 아니라).
+func TestSchema_NumbersRenderAsWritten(t *testing.T) {
+
+	d := deployment(t, map[string]any{
+		"image":      map[string]any{"tag": 20241207},
+		"controller": map[string]any{"env": map[string]any{"GIT_REF": 2024, "GIT_REVISION_FROM_COMMIT": "False"}},
+	})
+	c := manager(t, d)
+	env := envOf(t, c)
+
+	assert.True(t, strings.HasSuffix(c.Image, ":20241207"), c.Image)
+	assert.Equal(t, "2024", env["GIT_REF"].Value)
+	assert.Equal(t, "false", env["GIT_REVISION_FROM_COMMIT"].Value)
+}
+
+// schema 를 건너뛰어도 템플릿이 같은 값을 거부한다. schema 는 조기 보고용이고 최종 방어선은 템플릿이다.
+func TestSchema_TemplateStillValidatesWithoutSchema(t *testing.T) {
+
+	cases := []struct {
+		name   string
+		values map[string]any
+		path   string
+		msg    string
+	}{
+		{"MAX_WORKERS fraction", ctrlEnv("MAX_WORKERS", 1.5), "controller.env.MAX_WORKERS", "non-integer value 1.5"},
+		{"MAX_WORKERS bool", ctrlEnv("MAX_WORKERS", true), "controller.env.MAX_WORKERS", "non-integer value true"},
+		{"ncp flag word", ctrl(map[string]any{"ncp": map[string]any{"enabled": "yes"}}), "controller.ncp.enabled",
+			"controller.ncp.enabled must be true or false"},
+		{"ncp podIdentity word", ctrl(map[string]any{"ncp": map[string]any{
+			"enabled": true, "podIdentity": "on", "useServerRole": true,
+		}}), "controller.ncp.podIdentity", "controller.ncp.podIdentity must be true or false"},
+		{"GIT_REVISION_FROM_COMMIT word", ctrlEnv("GIT_REVISION_FROM_COMMIT", "yes"),
+			"controller.env.GIT_REVISION_FROM_COMMIT", "controller.env.GIT_REVISION_FROM_COMMIT must be true or false"},
+		{"extraEnv without name", ctrl(map[string]any{"extraEnv": []any{map[string]any{"value": "x"}}}),
+			"controller.extraEnv.0", "controller.extraEnv entries need a name"},
+		{"extraEnv unknown key", ctrl(map[string]any{"extraEnv": []any{
+			map[string]any{"name": "A", "valuefrom": map[string]any{}},
+		}}), "controller.extraEnv.0", "unknown key \"valuefrom\""},
+		{"securityContext string", map[string]any{"securityContext": "restricted"}, "securityContext",
+			"securityContext must be a map"},
+		{"securityContext enabled string", map[string]any{"securityContext": map[string]any{"enabled": "no"}},
+			"securityContext.enabled", "securityContext.enabled must be true or false"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+
+			assertRejected(t, tc.values, tc.path, tc.msg)
+		})
+	}
+}
+
+func ctrl(v map[string]any) map[string]any {
+
+	return map[string]any{"controller": v}
+}
+
+func ctrlEnv(key string, v any) map[string]any {
+
+	return ctrl(map[string]any{"env": map[string]any{key: v}})
+}

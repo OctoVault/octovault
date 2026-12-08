@@ -67,7 +67,8 @@ controller:
   enableHTTP2: false
   extraArgs: []            # 추가 플래그
   env:
-    # 컨트롤러 동시성 (컨트롤러가 동시에 처리할 작업 수)
+    # 컨트롤러 동시성 (컨트롤러가 동시에 처리할 작업 수). 0 또는 "" 이면 extraArgs 의 --max-workers
+    # (없으면 컨트롤러 기본값 1)를 쓴다. 타입과 범위는 values.schema.json 과 템플릿이 검사한다.
     MAX_WORKERS: 1
     # PAT 접근 권한 검증 결과를 신뢰하는 기간이자, OctoRepository 재검증 주기.
     # 이 주기당 GitHub 프로브 요청은 최대 1회 발생한다. 낮추면 rate limit 소모가 늘어난다.

@@ -31,9 +31,10 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 Return the image tag.
 If .Values.image.tag is set, use it.
 Otherwise, fall back to .Chart.AppVersion.
+A numeric tag (a values file reads image.tag: 20241207 as a float64) renders as written, not as 2.0241207e+07.
 */}}
 {{- define "octovault.imageTag" -}}
-{{- default .Chart.AppVersion .Values.image.tag -}}
+{{- include "octovault.envValue" (.Values.image.tag | default .Chart.AppVersion) -}}
 {{- end }}
 
 {{/*
@@ -104,7 +105,9 @@ octovault.intEnv renders an integer setting as an env value (a string; octovault
 Numbers go through int64, so an unquoted large number does not render as 2e+06.
 Strings are passed through untouched, so an invalid value reaches the controller as written
 and is reported there, instead of being turned into "0". Other values (1.5, true) fail rendering
-instead of silently becoming 1 or 0. Call it through octovault.intEnvFrom, which handles a missing key.
+instead of silently becoming 1 or 0. values.schema.json reports the same values earlier, but it can be skipped
+(helm --skip-schema-validation), so this check is the last line of defense.
+Call it through octovault.intEnvFrom, which handles a missing key.
 */}}
 {{- define "octovault.intEnv" -}}
 {{- if kindIs "string" . -}}
@@ -120,7 +123,7 @@ instead of silently becoming 1 or 0. Call it through octovault.intEnvFrom, which
 octovault.intEnvFrom renders key from the env map with octovault.intEnv, or default when the key is missing
 (e.g. helm upgrade --reuse-values from a release that predates the setting; a null in values also removes
 the key). A value that is present is passed through as is, so 0 or "" still reaches the controller and lets
-a --max-workers flag in extraArgs take over, as it did before this helper.
+a --max-workers flag in extraArgs take over.
 Usage: include "octovault.intEnvFrom" (list .Values.controller.env "MAX_WORKERS" 1)
 */}}
 {{- define "octovault.intEnvFrom" -}}
@@ -136,7 +139,9 @@ Usage: include "octovault.intEnvFrom" (list .Values.controller.env "MAX_WORKERS"
 {{/*
 octovault.bool reads a flag strictly, like the controller does: a real bool, or the string "true"/"false"
 (any case, e.g. from --set-string). A missing value or "" is false. Anything else fails rendering, because Go
-templates treat every non-empty string as true, so "false" or "no" would turn the setting on.
+templates treat every non-empty string as true, so "false" or "no" would turn the setting on, and the controller
+reads anything but "true" as off, so a typo would turn it off without a word. values.schema.json reports the same
+values earlier, but it can be skipped (helm --skip-schema-validation), so this check is the last line of defense.
 Returns "true" or "". Usage: include "octovault.bool" (list .Values.x "x")
 */}}
 {{- define "octovault.bool" -}}
@@ -276,6 +281,10 @@ default for integer settings and "" for the others, as before.
 -}}
 {{- range list "GIT_CRED_TTL" "GIT_API_URL" "GIT_REF" "GIT_REVISION_FROM_COMMIT" "GIT_SCHEMA_FILE" "AWS_REGION" "AWS_SM_TTL" "AWS_PS_TTL" -}}
 {{- $value := include "octovault.envValue" (index $env .) -}}
+{{- if eq . "GIT_REVISION_FROM_COMMIT" -}}
+{{- /* 컨트롤러는 "true" 외에는 모두 꺼짐으로 읽으므로, 오타("yes")가 조용히 꺼지지 않게 엄격하게 읽는다. */ -}}
+{{- $value = ternary "true" "false" (eq (include "octovault.bool" (list (index $env .) "controller.env.GIT_REVISION_FROM_COMMIT")) "true") -}}
+{{- end -}}
 {{- if or $value (ne . "GIT_SCHEMA_FILE") -}}
 {{- $vars = append $vars (dict "name" . "value" $value) -}}
 {{- end -}}

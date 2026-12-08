@@ -30,6 +30,15 @@ func render(t *testing.T, values map[string]any) (string, error) {
 	return renderDir(t, chartDir, values)
 }
 
+// renderNoSchema values.schema.json 검증 없이(helm --skip-schema-validation, Helm 3.16+) 렌더링한다. schema 는
+// 조기 보고용이고 템플릿 검증이 최종 방어선이므로, 템플릿 자체 검증은 이것으로 확인한다.
+func renderNoSchema(t *testing.T, values map[string]any) (string, error) {
+
+	t.Helper()
+
+	return renderDir(t, chartDir, values, "--skip-schema-validation")
+}
+
 // renderChart dir 의 차트를 기본 values 로 렌더링하고, 실패하면 테스트를 멈춘다.
 func renderChart(t *testing.T, dir string) string {
 
@@ -41,7 +50,7 @@ func renderChart(t *testing.T, dir string) string {
 }
 
 // renderDir dir 의 차트를 helm template 으로 렌더링한다.
-func renderDir(t *testing.T, dir string, values map[string]any) (string, error) {
+func renderDir(t *testing.T, dir string, values map[string]any, flags ...string) (string, error) {
 
 	t.Helper()
 	helm, err := exec.LookPath("helm")
@@ -62,6 +71,7 @@ func renderDir(t *testing.T, dir string, values map[string]any) (string, error) 
 		require.NoError(t, os.WriteFile(path, b, 0o600))
 		cmdArgs = append(cmdArgs, "--values", path)
 	}
+	cmdArgs = append(cmdArgs, flags...)
 
 	out, err := exec.Command(helm, cmdArgs...).CombinedOutput()
 
@@ -103,7 +113,25 @@ func document(t *testing.T, out, kind string) []byte {
 func deployment(t *testing.T, values map[string]any) *appsv1.Deployment {
 
 	t.Helper()
-	doc := document(t, mustRender(t, values), "Deployment")
+
+	return decodeDeployment(t, mustRender(t, values))
+}
+
+// deploymentNoSchema deployment 와 같지만 values.schema.json 검증 없이 렌더링한다(renderNoSchema).
+func deploymentNoSchema(t *testing.T, values map[string]any) *appsv1.Deployment {
+
+	t.Helper()
+	out, err := renderNoSchema(t, values)
+	require.NoError(t, err, out)
+
+	return decodeDeployment(t, out)
+}
+
+// decodeDeployment 렌더링 결과의 Deployment 를 엄격하게 디코딩한다.
+func decodeDeployment(t *testing.T, out string) *appsv1.Deployment {
+
+	t.Helper()
+	doc := document(t, out, "Deployment")
 
 	var d appsv1.Deployment
 	require.NoError(t, yaml.UnmarshalStrict(doc, &d), string(doc))

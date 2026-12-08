@@ -70,18 +70,19 @@ func TestSecurityContext_RejectsNonMap(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		values map[string]any
+		path   string
 		want   string
 	}{
-		{"pod string", map[string]any{"podSecurityContext": "foo"}, "podSecurityContext must be a map"},
-		{"container list", map[string]any{"securityContext": []any{1}}, "securityContext must be a map"},
-		{"enabled string", map[string]any{"securityContext": map[string]any{"enabled": "no"}},
+		{"pod string", map[string]any{"podSecurityContext": "foo"}, "podSecurityContext",
+			"podSecurityContext must be a map"},
+		{"container list", map[string]any{"securityContext": []any{1}}, "securityContext",
+			"securityContext must be a map"},
+		{"enabled string", map[string]any{"securityContext": map[string]any{"enabled": "no"}}, "securityContext.enabled",
 			"securityContext.enabled must be true or false"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 
-			out, err := render(t, tc.values)
-			require.Error(t, err, out)
-			assert.Contains(t, out, tc.want)
+			assertRejected(t, tc.values, tc.path, tc.want)
 		})
 	}
 }
