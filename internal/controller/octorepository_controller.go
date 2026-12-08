@@ -21,8 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"regexp"
-	"strings"
 	"time"
 
 	ghclient "github.com/octovault/octovault/internal/github"
@@ -77,9 +75,6 @@ type OctoRepositoryReconciler struct {
 const DefaultCredentialRecheckInterval = 10 * time.Minute
 
 var (
-	// owner 는 "." 로 시작할 수 없다. "." 와 ".." 는 프로브 URL 에서 경로 세그먼트로 해석돼 다른 엔드포인트를 가리킨다.
-	orgURLPattern = regexp.MustCompile(`^github\.com/([A-Za-z0-9_-][A-Za-z0-9_.-]*)$`)
-
 	// pollInterval GIT_CRED_TTL 로 조정한다. Checker 의 캐시 TTL 과 같은 값을 쓴다.
 	pollInterval = ParseDurationOr(os.Getenv("GIT_CRED_TTL"), DefaultCredentialRecheckInterval)
 )
@@ -149,17 +144,23 @@ func (r *OctoRepositoryReconciler) sync(ctx context.Context, orepo *octovaultv1a
 
 // ---- Helpers (same file) ----------------------------------------------------
 
-// validateOrganization organization 이 github.com/<org> 형식이 아니면 실패. 검증한 Secret 기록도 지운다.
+// validateOrganization organization 이 github.com/<owner> 형식이 아니면 실패. 검증한 Secret 기록도 지운다.
 func validateOrganization(o *octovaultv1alpha1.OctoRepository) error {
-
-	orgField := strings.TrimSpace(o.Spec.Organization)
-	if orgField == "" || !orgURLPattern.MatchString(orgField) {
+	if _, err := ghclient.ParseOwner(o.Spec.Organization); err != nil {
 
 		o.Status.SyncedSecretName = ""
-		return permanentFailure("InvalidOrganization", fmt.Sprintf("organization must be in the format github.com/<org>, got %s", orgField))
+		return permanentFailure("InvalidOrganization", err.Error())
 	}
 
 	return nil
+}
+
+// ownerOf 표시용 owner. validateOrganization 을 통과한 뒤에만 부른다.
+func ownerOf(o *octovaultv1alpha1.OctoRepository) string {
+
+	owner, _ := ghclient.ParseOwner(o.Spec.Organization)
+
+	return owner
 }
 
 func (r *OctoRepositoryReconciler) loadCredentialsSecret(ctx context.Context, o *octovaultv1alpha1.OctoRepository) (*corev1.Secret, error) {
@@ -256,7 +257,7 @@ type syncedAccess struct {
 // setSynced 검증 성공을 상태에 반영한다.
 func (r *OctoRepositoryReconciler) setSynced(o *octovaultv1alpha1.OctoRepository, access syncedAccess) {
 
-	org := strings.TrimPrefix(strings.TrimSpace(o.Spec.Organization), "github.com/")
+	org := ownerOf(o)
 	o.Status.ObservedGeneration = o.Generation
 	o.Status.Phase = octovaultv1alpha1.OctoRepoPhaseSynced
 
@@ -322,7 +323,7 @@ func (r *OctoRepositoryReconciler) writeStatus(ctx context.Context, before, o *o
 		return nil
 	}
 
-	org := strings.TrimPrefix(strings.TrimSpace(o.Spec.Organization), "github.com/")
+	org := ownerOf(o)
 	r.Recorder.Eventf(o, corev1.EventTypeNormal, "Accessible", "organization %s is accessible; secret=%s", org, o.Status.SyncedSecretName)
 	r.Recorder.Eventf(o, corev1.EventTypeNormal, "Synced", "organization %s is accessible; secret=%s", org, o.Status.SyncedSecretName)
 

@@ -158,7 +158,7 @@ func TestOctoRepository_InvalidOrganization(t *testing.T) {
 	var got octovaultv1alpha1.OctoRepository
 	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: "orepo"}, &got))
 	require.Equal(t, octovaultv1alpha1.OctoRepoPhaseFailed, got.Status.Phase)
-	require.Contains(t, got.Status.Message, "organization must be in the format github.com/<org>")
+	require.Contains(t, got.Status.Message, "organization must be in the format github.com/<owner>")
 	ready := getReady(got.Status.Conditions)
 	require.NotNil(t, ready)
 	require.Equal(t, metav1.ConditionFalse, ready.Status)

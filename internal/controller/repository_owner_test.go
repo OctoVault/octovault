@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	ghclient "github.com/octovault/octovault/internal/github"
+
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -68,49 +70,62 @@ type countingFetcher struct {
 	calls int
 }
 
-func (f *countingFetcher) Fetch(ctx context.Context, org, repo, path, ref, token string) ([]byte, []byte, string, error) {
+func (f *countingFetcher) Fetch(ctx context.Context, src ghclient.ContentRef, token string) ([]byte, []byte, string, error) {
 
 	f.calls++
 
-	return f.GitFetcher.Fetch(ctx, org, repo, path, ref, token)
+	return f.GitFetcher.Fetch(ctx, src, token)
 }
 
-// owner 가 맞지 않으면 자격증명 Secret 을 읽지도, GitHub 를 부르지도 않아야 한다.
-func TestOctoVault_RepositoryOwnerMismatch_StopsBeforeCredentialsAndFetch(t *testing.T) {
+// 저장소 좌표가 잘못됐으면(owner 불일치, ".." 경로) 자격증명 Secret 을 읽지도, GitHub 를 부르지도 않아야 한다.
+// GitHub 은 요청 경로의 ".." 를 정규화하므로, 경로를 그대로 보내면 이 토큰으로 다른 저장소를 읽게 된다.
+func TestOctoVault_InvalidReference_StopsBeforeCredentialsAndFetch(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*octovaultv1alpha1.OctoVault)
+		reason string
+	}{
+		{"owner mismatch", func(ov *octovaultv1alpha1.OctoVault) { ov.Spec.Repository = "other-org/test-repo" }, ReasonRepositoryOwnerMismatch},
+		{"path traversal", func(ov *octovaultv1alpha1.OctoVault) { ov.Spec.Path = "../../../other-org/secret/contents/values.yaml" }, ReasonInvalidRepositoryReference},
+		{"repository dot segment", func(ov *octovaultv1alpha1.OctoVault) { ov.Spec.Repository = "test-org/.." }, ReasonInvalidRepositoryReference},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 
-	ctx := context.Background()
-	const path = "values/owner.yaml"
+			ctx := context.Background()
+			const path = "values/owner.yaml"
 
-	static := &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"}
-	rec, cl, ov := newUpdateMetaReconciler(t, path, static)
-	fetcher := &countingFetcher{GitFetcher: static}
-	rec.Git = fetcher
-	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
+			static := &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"}
+			rec, cl, ov := newUpdateMetaReconciler(t, path, static)
+			fetcher := &countingFetcher{GitFetcher: static}
+			rec.Git = fetcher
+			key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
 
-	var current octovaultv1alpha1.OctoVault
-	require.NoError(t, cl.Get(ctx, key, &current))
-	current.Spec.Repository = "other-org/test-repo"
-	require.NoError(t, cl.Update(ctx, &current))
+			var current octovaultv1alpha1.OctoVault
+			require.NoError(t, cl.Get(ctx, key, &current))
+			tc.mutate(&current)
+			require.NoError(t, cl.Update(ctx, &current))
 
-	secretReads := 0
-	rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
-		Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if _, ok := obj.(*corev1.Secret); ok {
+			secretReads := 0
+			rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*corev1.Secret); ok {
 
-				secretReads++
-			}
+						secretReads++
+					}
 
-			return c.Get(ctx, k, obj, opts...)
-		},
-	})
+					return c.Get(ctx, k, obj, opts...)
+				},
+			})
 
-	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
-	require.NoError(t, err)
+			_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			require.NoError(t, err)
 
-	require.NoError(t, cl.Get(ctx, key, &current))
-	assert.Equal(t, "RepositoryOwnerMismatch", current.Status.Conditions[0].Reason)
-	assert.Zero(t, secretReads, "the credentials Secret must not be read")
-	assert.Zero(t, fetcher.calls, "GitHub must not be called")
+			require.NoError(t, cl.Get(ctx, key, &current))
+			assert.Equal(t, tc.reason, current.Status.Conditions[0].Reason)
+			assert.Zero(t, secretReads, "the credentials Secret must not be read")
+			assert.Zero(t, fetcher.calls, "GitHub must not be called")
+		})
+	}
 }
 
 // organization 앞뒤 공백은 다른 경로처럼 무시한다.

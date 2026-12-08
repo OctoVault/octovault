@@ -122,31 +122,27 @@ func NewFetcher(opts Options) *Fetcher {
 
 // 컨트롤러 인터페이스 준수
 var _ interface {
-	Fetch(context.Context, string, string, string, string, string) ([]byte, []byte, string, error)
+	Fetch(context.Context, ContentRef, string) ([]byte, []byte, string, error)
 } = (*Fetcher)(nil)
 
-func (f *Fetcher) Fetch(ctx context.Context, org, repo, filePath, ref, token string) ([]byte, []byte, string, error) {
+// Fetch values.yaml 과 (설정했다면) 같은 디렉터리의 스키마 파일, revision 을 받는다.
+//
+// src 는 ParseContentRef 로 검증한 값이어야 한다. 영값이면 요청을 보내지 않는다.
+func (f *Fetcher) Fetch(ctx context.Context, src ContentRef, token string) ([]byte, []byte, string, error) {
+	if !src.valid() {
 
-	owner := strings.TrimPrefix(strings.TrimSpace(org), "github.com/")
-	if owner == "" {
-
-		return nil, nil, "", errors.New("invalid org: expected 'github.com/<org>'")
+		return nil, nil, "", fmt.Errorf("%w: ContentRef must come from ParseContentRef", ErrInvalidReference)
 	}
 
-	repoName := lastSegment(repo)
-	fp := strings.TrimPrefix(filePath, "/")
-
 	// per-call ref > default ref
-	refParam := strings.TrimSpace(ref)
+	refParam := src.ref
 	if refParam == "" {
 
 		refParam = f.ref
 	}
 
 	// 1) values.yaml
-	contentURL := f.contentURL(owner, repoName, fp, refParam)
-
-	values, blobSHA, err := f.fetchContentBase64(ctx, contentRequest{url: contentURL, token: token, kind: kindContents})
+	values, blobSHA, err := f.fetchContentBase64(ctx, f.contentRequest(src, src.path, refParam, token, kindContents))
 	if err != nil {
 
 		return nil, nil, "", fmt.Errorf("fetch values.yaml failed: %w", err)
@@ -156,12 +152,16 @@ func (f *Fetcher) Fetch(ctx context.Context, org, repo, filePath, ref, token str
 	var schema []byte
 	if f.schemaFileName != "" {
 
-		schemaPath := path.Join(dirOf(fp), f.schemaFileName)
-		schemaURL := f.contentURL(owner, repoName, schemaPath, refParam)
+		// path.Join 은 ".." 를 조용히 풀어 다른 디렉터리를 가리키게 하므로, 이어 붙인 뒤 같은 규칙으로 검증한다.
+		schemaPath, pErr := ParseFilePath(dirOf(src.path) + "/" + f.schemaFileName)
+		if pErr != nil {
+
+			return nil, nil, "", fmt.Errorf("schema file %q: %w", f.schemaFileName, pErr)
+		}
 
 		// 스키마 파일이 없으면(404) 검증 없이 진행한다. 그 밖의 오류(1MB 초과, symlink, 권한, rate limit)를
 		// 무시하면 검증이 아무 표시 없이 꺼지므로 동기화를 실패시킨다.
-		s, _, sErr := f.fetchContentBase64(ctx, contentRequest{url: schemaURL, token: token, kind: kindSchema})
+		s, _, sErr := f.fetchContentBase64(ctx, f.contentRequest(src, schemaPath, refParam, token, kindSchema))
 		switch {
 		case sErr == nil:
 			schema = s
@@ -181,9 +181,9 @@ func (f *Fetcher) Fetch(ctx context.Context, org, repo, filePath, ref, token str
 	if f.revisionFromCommit {
 
 		sha, cErr := f.fetchLatestCommitSHA(ctx, commitRequest{
-			owner: owner,
-			repo:  repoName,
-			path:  fp,
+			owner: src.owner,
+			repo:  src.repo,
+			path:  src.path,
 			ref:   refParam,
 			token: token,
 		})
@@ -228,21 +228,23 @@ func AsRevisionLookupError(err error) (*RevisionLookupError, bool) {
 	return nil, false
 }
 
-func (f *Fetcher) contentURL(owner, repo, fp, refParam string) string {
+// contentRequest src 저장소의 fp 파일을 받는 contents API 요청.
+func (f *Fetcher) contentRequest(src ContentRef, fp, refParam, token, kind string) contentRequest {
 
 	u := f.apiURL(fmt.Sprintf("/repos/%s/%s/contents/%s",
-		url.PathEscape(owner), url.PathEscape(repo), escapePath(fp)))
+		url.PathEscape(src.owner), url.PathEscape(src.repo), escapePath(fp)))
 
 	if refParam != "" {
 
 		u += "?ref=" + url.QueryEscape(refParam)
 	}
 
-	return u
+	return contentRequest{url: u, path: fp, token: token, kind: kind}
 }
 
 type contentRequest struct {
 	url   string
+	path  string // contents 요청이 가리키는 파일 경로. 응답의 path 와 같아야 한다.
 	token string
 	kind  string
 }
@@ -272,6 +274,13 @@ func (f *Fetcher) fetchContentBase64(ctx context.Context, cr contentRequest) ([]
 	if c.Type != "" && c.Type != "file" {
 
 		return nil, "", fmt.Errorf("path is a %s, not a file", c.Type)
+	}
+
+	// 받은 파일이 요청한 파일인지 확인한다. 서버나 프록시가 요청 경로를 정규화하거나 다시 쓰면 다른 파일,
+	// 다른 저장소의 내용이 올 수 있다. 입력 검증(ParseFilePath)이 놓친 변형이 있어도 여기서 막힌다.
+	if c.Path != cr.path {
+
+		return nil, "", fmt.Errorf("GitHub returned path %q for requested path %q", c.Path, cr.path)
 	}
 
 	// 1MB 를 넘는 파일은 contents API 가 내용 없이 encoding "none" 으로 돌려준다.
@@ -424,17 +433,6 @@ func dirOf(fp string) string {
 	}
 
 	return strings.TrimPrefix(dir, "/")
-}
-
-func lastSegment(s string) string {
-
-	s = strings.Trim(s, "/")
-	if i := strings.LastIndexByte(s, '/'); i >= 0 {
-
-		return s[i+1:]
-	}
-
-	return s
 }
 
 func escapePath(pth string) string {

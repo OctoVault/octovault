@@ -641,8 +641,8 @@ func TestAccessChecker_PreferUser_RateLimit_SkipsOrgProbe(t *testing.T) {
 	require.Contains(t, stub.requests[2].URL.Path, "/users/eugene/repos")
 }
 
-// owner 는 경로 세그먼트 하나로 이스케이프돼야 한다. 그렇지 않으면 "/" 가 다른 엔드포인트를 가리킨다.
-func TestAccessChecker_EscapesOwnerInProbeURL(t *testing.T) {
+// owner 에 "/" 가 있으면 다른 엔드포인트를 가리킬 수 있으므로 요청을 보내지 않고 거부한다.
+func TestAccessChecker_RejectsOwnerWithSlash(t *testing.T) {
 	ctx := context.Background()
 
 	now := time.Unix(1_700_000_000, 0)
@@ -654,7 +654,6 @@ func TestAccessChecker_EscapesOwnerInProbeURL(t *testing.T) {
 
 	c := newTestChecker(t, stub, &now)
 
-	require.NoError(t, c.Check(ctx, "github.com/acme/x", "tok"))
-	require.Len(t, stub.requests, 1)
-	require.Equal(t, "/orgs/acme%2Fx/repos", stub.requests[0].URL.EscapedPath())
+	require.ErrorIs(t, c.Check(ctx, "github.com/acme/x", "tok"), ErrInvalidReference)
+	require.Empty(t, stub.requests)
 }

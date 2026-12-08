@@ -8,23 +8,6 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestNormalizeRepoName(t *testing.T) {
-
-	cases := map[string]string{
-		"":             "",
-		"repo":         "repo",
-		"owner/repo":   "repo",
-		"a/b/repo":     "repo",
-		"owner/":       "",
-		"/repo":        "repo",
-		" owner/repo ": "repo ",
-	}
-
-	for in, want := range cases {
-		assert.Equal(t, want, normalizeRepoName(in), "input %q", in)
-	}
-}
-
 func TestSplitOwner(t *testing.T) {
 
 	cases := []struct{ in, ns, name string }{

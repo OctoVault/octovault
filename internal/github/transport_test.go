@@ -47,7 +47,7 @@ func TestRateLimitGate_SharedBetweenFetcherAndChecker(t *testing.T) {
 	f := NewFetcher(Options{HTTPClient: hc, RateLimitGate: gate})
 	c := NewAccessChecker(AccessOptions{HTTPClient: hc, RateLimitGate: gate})
 
-	_, _, _, err := f.Fetch(ctx, "github.com/acme", "repo", "values.yaml", "", "limited")
+	_, _, _, err := f.Fetch(ctx, mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml", Ref: ""}), "limited")
 	_, limited := AsRateLimitError(err)
 	require.True(t, limited)
 	require.Len(t, stub.requests, 1)
