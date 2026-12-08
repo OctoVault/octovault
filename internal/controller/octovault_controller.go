@@ -234,6 +234,13 @@ func (r *OctoVaultReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 // 그 밖의 에러는 rate limiter 간격으로 다시 시도한다(settle).
 func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.OctoVault, poll time.Duration) (ctrl.Result, error) {
 
+	// spec 만으로 알 수 있는 실패는 어떤 호출(Kubernetes, GitHub, 외부 소스)보다 먼저 본다. 고칠 때까지 poll 마다
+	// 호출을 쓰지 않게 한다.
+	if err := validateTargetNamespace(ov); err != nil {
+
+		return ctrl.Result{}, err
+	}
+
 	// 동기화(GitHub 조회, apply)보다 먼저 한다. 동기화가 실패하는 OctoVault 나 이전 targetName 으로 남은
 	// 대상도 ownerReference 가 남아 있으면 foreground 삭제 때 GC 가 지운다.
 	r.migrateLegacyOwnerRefs(ctx, ov)
@@ -275,16 +282,8 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 
 	r.warnReservedKeys(ctx, ov, doc)
 
-	targetNS := ov.Spec.TargetNamespace
-	if targetNS == "" {
-		targetNS = ov.Namespace
-	}
-
-	if targetNS != ov.Namespace {
-
-		return ctrl.Result{}, permanentFailure(octovaultv1alpha1.ReasonInvalidTargetNamespace,
-			fmt.Sprintf("targetNamespace %q must match OctoVault namespace %q: cross-namespace targets are not supported", targetNS, ov.Namespace))
-	}
+	// 대상은 언제나 OctoVault 와 같은 네임스페이스에 둔다(validateTargetNamespace).
+	targetNS := ov.Namespace
 
 	// 4) apply
 	applied, err := r.applyOutput(ctx, ov, doc, kind, rev, targetNS)
@@ -322,6 +321,19 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 	}
 
 	return ctrl.Result{RequeueAfter: poll}, nil
+}
+
+// validateTargetNamespace spec.targetNamespace 는 비었거나 OctoVault 의 네임스페이스와 같아야 한다. 다른
+// 네임스페이스에 대상을 만들면 그 네임스페이스에 쓸 권한이 없는 사용자도 OctoVault 로 쓸 수 있게 되므로
+// 지원하지 않는다. 필드는 더 쓰이지 않으며(deprecated) 호환을 위해 같은 값만 받는다.
+func validateTargetNamespace(ov *octovaultv1alpha1.OctoVault) error {
+	if ns := ov.Spec.TargetNamespace; ns != "" && ns != ov.Namespace {
+
+		return permanentFailure(octovaultv1alpha1.ReasonInvalidTargetNamespace,
+			fmt.Sprintf("targetNamespace %q must match OctoVault namespace %q: cross-namespace targets are not supported; remove spec.targetNamespace", ns, ov.Namespace))
+	}
+
+	return nil
 }
 
 // repoAccess OctoVault 가 values.yaml 을 받는 데 쓰는 OctoRepository, 검증한 파일 좌표, 토큰.

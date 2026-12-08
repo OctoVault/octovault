@@ -86,14 +86,8 @@ func (r *OctoVaultReconciler) writeStatus(ctx context.Context, before, ov *octov
 		return nil
 	}
 
-	targetNS := ov.Spec.TargetNamespace
-	if targetNS == "" {
-
-		targetNS = ov.Namespace
-	}
-
 	r.Recorder.Eventf(ov, corev1.EventTypeNormal, octovaultv1alpha1.ReasonSynced,
-		"OctoVault synced: revision=%s, type=%s, target=%s/%s", ov.Status.ObservedRevision, ov.Status.ResolvedType, targetNS, ov.Spec.TargetName)
+		"OctoVault synced: revision=%s, type=%s, target=%s/%s", ov.Status.ObservedRevision, ov.Status.ResolvedType, ov.Namespace, ov.Spec.TargetName)
 
 	if ready.Reason == octovaultv1alpha1.ReasonRevisionUnresolved {
 

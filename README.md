@@ -59,7 +59,7 @@ graph LR
   end
 
   subgraph NS_Y["Namespace: app-ns"]
-    OV["OctoVault: app-config<br/>spec.octoRepositoryRef.name: my-org-credentials<br/>spec.repository: my-org/my-repo<br/>spec.path: path/to/values.yaml<br/>spec.gitRef: main<br/>spec.targetName: app-config<br/>spec.targetNamespace: app-ns"]
+    OV["OctoVault: app-config<br/>spec.octoRepositoryRef.name: my-org-credentials<br/>spec.repository: my-org/my-repo<br/>spec.path: path/to/values.yaml<br/>spec.gitRef: main<br/>spec.targetName: app-config"]
     CM["ConfigMap / Secret<br/>managed-by: octovault<br/>labels:<br/>octovault.it/owner-ns=app-ns<br/>octovault.it/owner-name=app-config<br/>annotation:<br/>octovault.it/owner=app-ns/app-config"]
   end
 
@@ -159,7 +159,7 @@ stringData:
 
 ### OctoVault (namespaced)
 
-Fetches and applies one `values.yaml` as a `ConfigMap` or `Secret` in the **same** (or specified) namespace.
+Fetches and applies one `values.yaml` as a `ConfigMap` or `Secret` in the **same** namespace.
 ```yaml
 apiVersion: octovault.it/v1alpha1
 kind: OctoVault
@@ -173,7 +173,6 @@ spec:
   path: "config/environments/prod.yaml"
   gitRef: "release-2025-09"           # optional (branch/tag/SHA)
   targetName: "app-config"            # ConfigMap/Secret name
-  targetNamespace: "demo"             # optional (defaults to this namespace)
   pollInterval: "5m"                  # s/m/h duration, e.g. 90s, 5m, 1h30m (default 5m, minimum 30s; 0s/0m means the default)
 ```
 Status (abbrev.):
@@ -354,6 +353,10 @@ controller:
 ### Upgrading
 
 Breaking changes to check before upgrading:
+
+- **`spec.targetNamespace` is deprecated.** Targets are always created in the OctoVault's namespace. The
+  field still accepts an empty value or that namespace; any other value fails with `InvalidTargetNamespace`
+  before anything is fetched. Remove it from your manifests.
 
 - **Temporary failures set `Ready=Unknown`.** Network errors, timeouts, 5xx and rate limits used to set
   `Ready=False` and phase `Failed`; they now set `Ready=Unknown` and leave the phase. Alerts on

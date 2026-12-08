@@ -79,6 +79,8 @@ func TestOctoVault_CrossNamespace_IsRejected(t *testing.T) {
 		rev:   "rev1",
 	}
 	rec, cl, ov := newCrossNSReconciler(t, "app-ns", "other-ns", fetcher)
+	counting := &countingFetcher{GitFetcher: fetcher}
+	rec.Git = counting
 
 	_, err := rec.Reconcile(ctx, reconcile.Request{
 		NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace},
@@ -90,6 +92,7 @@ func TestOctoVault_CrossNamespace_IsRejected(t *testing.T) {
 
 	assert.Equal(t, octovaultv1alpha1.OVPhaseFailed, updated.Status.Phase)
 	assert.Equal(t, "InvalidTargetNamespace", updated.Status.Conditions[0].Reason)
+	assert.Zero(t, counting.calls, "a spec that cannot be applied is rejected before fetching from GitHub")
 
 	// ConfigMap이 생성되지 않았음을 확인
 	var cm corev1.ConfigMap

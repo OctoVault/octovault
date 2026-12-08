@@ -93,6 +93,9 @@ type OctoVaultSpec struct {
 	// 적용 대상 리소스 이름/네임스페이스
 	// +kubebuilder:validation:MinLength=1
 	TargetName string `json:"targetName"`
+
+	// TargetNamespace Deprecated: 대상은 언제나 OctoVault 의 네임스페이스에 만든다. 호환을 위해 비었거나 그
+	// 네임스페이스와 같은 값만 받고, 다른 값이면 InvalidTargetNamespace 로 실패한다. 지우는 것을 권한다.
 	// +optional
 	TargetNamespace string `json:"targetNamespace,omitempty"`
 
