@@ -236,7 +236,9 @@ func splitOwner(v string) (string, string) {
 // 실패해도 동기화는 계속한다(다음 reconcile 에서 다시 시도한다). 한 번 모두 옮기면 프로세스가
 // 살아 있는 동안 다시 찾지 않는다. 새로 만드는 대상에는 ownerReference 가 붙지 않기 때문이다.
 func (r *OctoVaultReconciler) migrateLegacyOwnerRefs(ctx context.Context, ov *octovaultv1alpha1.OctoVault) {
-	if _, done := r.migrated.Load(string(ov.UID)); done {
+	done := false
+	r.state(ov, func(s *objectState) { done = s.migrated })
+	if done {
 
 		return
 	}
@@ -307,7 +309,7 @@ func (r *OctoVaultReconciler) migrateLegacyOwnerRefs(ctx context.Context, ov *oc
 
 	if !failed {
 
-		r.migrated.Store(string(ov.UID), struct{}{})
+		r.state(ov, func(s *objectState) { s.migrated = true })
 	}
 }
 

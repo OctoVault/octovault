@@ -62,8 +62,8 @@ func TestRateLimiter_CapsAtEachObjectsPollInterval(t *testing.T) {
 	long := reconcile.Request{NamespacedName: client.ObjectKey{Namespace: "ns", Name: "hourly"}}
 	short := reconcile.Request{NamespacedName: client.ObjectKey{Namespace: "ns", Name: "fast"}}
 	rec := &OctoVaultReconciler{}
-	rec.pollIntervals.Store(long.NamespacedName, time.Hour)
-	rec.pollIntervals.Store(short.NamespacedName, 30*time.Second)
+	rec.states.update(long.NamespacedName, "", func(s *objectState) { s.pollInterval = time.Hour })
+	rec.states.update(short.NamespacedName, "", func(s *objectState) { s.pollInterval = 30 * time.Second })
 	rl := rec.controllerOptions().RateLimiter
 
 	var lastLong, lastShort time.Duration

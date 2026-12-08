@@ -108,24 +108,11 @@ type OctoVaultReconciler struct {
 	sourcesOnce sync.Once
 	sources     *extsrc.Registry
 
-	// reservedWarned UID → 이미 알린, values.yaml 에서 무시한 octovault.it 키 목록.
-	reservedWarned sync.Map
+	// states OctoVault 별로 reconcile 사이에 남겨 두는 것(object_state.go).
+	states objectStates
 
 	// SecretCache 라벨로 범위를 좁힌 Secret 캐시. 자격증명 Secret 을 여기서 먼저 찾는다. nil 이면 API 서버만 쓴다.
 	SecretCache client.Reader
-
-	// pollWarned UID → 이미 로그로 남긴 해석할 수 없는 pollInterval 값.
-	pollWarned sync.Map
-
-	// pollIntervals 이름 → 마지막으로 본 poll 주기. rate limiter 가 객체마다 재시도 간격의 상한으로 쓴다
-	// (retryDelayCap). rate limiter 는 객체가 아니라 요청(이름)만 받으므로 reconcile 이 남겨 둔다.
-	pollIntervals sync.Map
-
-	// migrated 이전 버전의 ownerReference 를 이미 정리한 OctoVault UID. 프로세스마다 한 번만 찾는다.
-	migrated sync.Map
-
-	// targetConflicts UID → 대상 쓰기가 연속으로 conflict 난 횟수(tolerateTargetConflict).
-	targetConflicts sync.Map
 
 	// TargetSecrets OctoVault 가 만든 Secret 만 담는 메타데이터 캐시(managed-by 라벨로 제한).
 	// 기본 Secret 캐시는 자격증명 Secret 만 담으므로 대상 Secret 변경은 여기서 받는다.
@@ -161,7 +148,8 @@ func (r *OctoVaultReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if err := r.Get(ctx, req.NamespacedName, &ov); err != nil {
 		if apierrors.IsNotFound(err) {
 
-			r.pollIntervals.Delete(req.NamespacedName)
+			// 파이널라이저를 손으로 지웠으면 삭제 처리 없이 바로 사라진다. 여기서도 정리한다.
+			r.states.forget(req.NamespacedName)
 		}
 
 		return ctrl.Result{}, client.IgnoreNotFound(err)
@@ -192,13 +180,8 @@ func (r *OctoVaultReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			}
 		}
 
-		// UID 별로 남겨 둔 기록을 지워, 지워진 OctoVault 의 항목이 메모리에 쌓이지 않게 한다.
-		r.reservedWarned.Delete(string(ov.UID))
-
-		r.pollWarned.Delete(string(ov.UID))
-		r.migrated.Delete(string(ov.UID))
-		r.targetConflicts.Delete(string(ov.UID))
-		r.pollIntervals.Delete(req.NamespacedName)
+		// 남겨 둔 기록을 지워, 지워진 OctoVault 의 항목이 메모리에 쌓이지 않게 한다.
+		r.states.forget(req.NamespacedName)
 
 		return ctrl.Result{}, nil
 	}
@@ -230,10 +213,17 @@ func (r *OctoVaultReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	poll := pollIntervalOf(&ov)
-	r.pollIntervals.Store(req.NamespacedName, poll)
+	r.state(&ov, func(s *objectState) { s.pollInterval = poll })
 	r.warnUnparsablePollInterval(ctx, &ov)
 
 	res, err := r.sync(ctx, &ov, poll)
+
+	// tolerateTargetConflict 는 "연속" conflict 를 센다. 대상 쓰기 conflict 가 아닌 결과(성공, 다른 실패)로
+	// 끝나면 연속이 끊긴다. 대상을 쓰기 전에 실패한 reconcile(FetchFailed 등)도 마찬가지다.
+	if !apierrors.IsConflict(err) {
+
+		r.state(&ov, func(s *objectState) { s.targetConflicts = 0 })
+	}
 
 	return settle(ctx, res, err, poll, func(reason, msg string) {
 		ov.Status = fail(ov.Status, ov.Generation, reason, msg)
@@ -304,8 +294,6 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 
 		return ctrl.Result{}, err
 	}
-
-	r.targetConflicts.Delete(string(ov.UID))
 
 	// 5) 방금 적용한 것과 다른 종류의 대상이 이 OctoVault 소유로 남아 있으면 지운다(metadata.type 전환).
 	//
@@ -487,6 +475,12 @@ func (r *OctoVaultReconciler) fetch(ctx context.Context, src ghclient.ContentRef
 	}
 
 	return r.Git.Fetch(ctx, src, token)
+}
+
+// state ov 의 objectState 를 fn 으로 읽거나 고친다.
+func (r *OctoVaultReconciler) state(ov *octovaultv1alpha1.OctoVault, fn func(*objectState)) {
+
+	r.states.update(client.ObjectKeyFromObject(ov), ov.UID, fn)
 }
 
 // namespaceAllowed allowed 에 ns 나 "*"(AllNamespaces)가 있으면 허용한다. 목록이 비어 있으면

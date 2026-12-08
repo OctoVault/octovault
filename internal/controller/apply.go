@@ -77,16 +77,10 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 // applyError 대상 적용 실패를 상태에 남길 실패로 바꾼다. 재시도해도 결과가 같은 실패는 poll 주기에 다시 보고,
 // 일시적 실패는 rate limiter 간격으로 다시 시도한다.
 func (r *OctoVaultReconciler) applyError(ov *octovaultv1alpha1.OctoVault, kind string, err error) error {
-	if apierrors.IsConflict(err) {
-		// 상태를 바꾸지 않고 다시 시도한다(tolerateTargetConflict).
-		if r.tolerateTargetConflict(ov) {
+	// 상태를 바꾸지 않고 다시 시도한다(tolerateTargetConflict). 연속 횟수는 Reconcile 이 초기화한다.
+	if apierrors.IsConflict(err) && r.tolerateTargetConflict(ov) {
 
-			return err
-		}
-	} else {
-
-		// tolerateTargetConflict 는 "연속" conflict 를 센다. conflict 가 아닌 결과는 성공이든 실패든 연속을 끊는다.
-		r.targetConflicts.Delete(string(ov.UID))
+		return err
 	}
 
 	// 소유하지 않은 리소스는 재시도해도 결과가 같다. 사용자가 이름을 바꾸거나
@@ -122,13 +116,12 @@ const maxSilentTargetConflicts = 3
 // 드러낸다. conflict 가 아닌 결과(성공이나 다른 실패)가 나오면 초기화한다.
 func (r *OctoVaultReconciler) tolerateTargetConflict(ov *octovaultv1alpha1.OctoVault) bool {
 
-	n := 1
-	if v, ok := r.targetConflicts.Load(string(ov.UID)); ok {
+	n := 0
+	r.state(ov, func(s *objectState) {
 
-		n = v.(int) + 1
-	}
-
-	r.targetConflicts.Store(string(ov.UID), n)
+		s.targetConflicts++
+		n = s.targetConflicts
+	})
 
 	return n <= maxSilentTargetConflicts
 }

@@ -89,9 +89,9 @@ func (r *OctoVaultReconciler) controllerOptions() controller.Options {
 // retryDelayCap 에러 재시도 간격의 상한. 그 OctoVault 의 spec.pollInterval 이다. 아직 reconcile 하지 않아
 // 모르면 기본 poll 주기를 쓴다.
 func (r *OctoVaultReconciler) retryDelayCap(req reconcile.Request) time.Duration {
-	if v, ok := r.pollIntervals.Load(req.NamespacedName); ok {
+	if v, ok := r.states.pollInterval(req.NamespacedName); ok {
 
-		return v.(time.Duration)
+		return v
 	}
 
 	return DefaultPollInterval

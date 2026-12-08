@@ -83,16 +83,11 @@ func reservedKeysIn(labels, annotations map[string]string) []string {
 // 같은 OctoVault 의 같은 키 목록은 한 번만 알리고, 키가 사라지면 기록을 지운다.
 func (r *OctoVaultReconciler) warnReservedKeys(ctx context.Context, ov *octovaultv1alpha1.OctoVault, doc valuesDoc) {
 
-	uid := string(ov.UID)
-	keys := reservedKeysIn(doc.Metadata.Labels, doc.Metadata.Annotations)
-	if len(keys) == 0 {
+	joined := strings.Join(reservedKeysIn(doc.Metadata.Labels, doc.Metadata.Annotations), ",")
 
-		r.reservedWarned.Delete(uid)
-		return
-	}
-
-	joined := strings.Join(keys, ",")
-	if prev, seen := r.reservedWarned.Swap(uid, joined); seen && prev == joined {
+	warn := false
+	r.state(ov, func(s *objectState) { warn = warnOnce(&s.warnedReservedKeys, joined) })
+	if !warn {
 
 		return
 	}
