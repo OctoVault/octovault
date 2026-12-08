@@ -96,4 +96,5 @@ spec:
         volumeMounts: []
       volumes: []
       serviceAccountName: controller-manager
-      terminationGracePeriodSeconds: 10
+      # Longer than the controller's graceful shutdown timeout (25s), so it can finish reconciles and release the lease.
+      terminationGracePeriodSeconds: 30

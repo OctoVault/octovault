@@ -10,6 +10,8 @@ nameOverride: "octovault"
 fullnameOverride: "octovault"
 
 replicaCount: 1
+# 종료 신호 뒤 컨트롤러가 진행 중인 reconcile 을 기다리는 시간(25s)보다 길어야 한다.
+terminationGracePeriodSeconds: 30
 leaderElection:
   enabled: true
 
@@ -65,7 +67,11 @@ controller:
     secure: true           # true -> :8443(HTTPS), false -> :8080(HTTP)
     port: 8443
   probes:
-    healthz: ":8081"
+    port: 8081             # /healthz, /readyz
+  # zap 로그. level: debug | info | error | 양의 정수(자세할수록 큼). format: json | console.
+  logging:
+    level: info
+    format: json
   enableHTTP2: false
   extraArgs: []            # 추가 플래그
   env:

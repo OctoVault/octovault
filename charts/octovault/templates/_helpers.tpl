@@ -380,3 +380,66 @@ default for integer settings and "" for the others, as before.
 {{- end -}}
 {{- toYaml $out -}}
 {{- end }}
+
+{{/*
+octovault.probePort the port of the health probe endpoint (/healthz, /readyz).
+
+controller.probes.port is an integer. Earlier charts took controller.probes.healthz as a bind address (":8081") and
+derived the container port by stripping the colon, which turned any other form ("0.0.0.0:8081") into port 0. That key
+is still accepted in the ":<port>" form, since helm upgrade --reuse-values keeps it, but it may not disagree with
+controller.probes.port.
+*/}}
+{{- define "octovault.probePort" -}}
+{{- $probes := .Values.controller.probes | default dict -}}
+{{- $legacy := "" -}}
+{{- if $probes.healthz -}}
+{{- $legacy = toString $probes.healthz -}}
+{{- if not (regexMatch "^:[0-9]+$" $legacy) -}}
+{{- fail (printf "controller.probes.healthz %q is not supported; set controller.probes.port (an integer) instead" $legacy) -}}
+{{- end -}}
+{{- end -}}
+{{- $port := 8081 -}}
+{{- if hasKey $probes "port" -}}
+{{- $port = $probes.port -}}
+{{- if kindIs "invalid" $port -}}
+{{- fail "controller.probes.port must be set" -}}
+{{- end -}}
+{{- if not (or (kindIs "int" $port) (kindIs "int64" $port) (and (kindIs "float64" $port) (eq (float64 $port) (float64 (int64 $port))))) -}}
+{{- fail (printf "controller.probes.port must be an integer, got %v" $port) -}}
+{{- end -}}
+{{- $port = int64 $port -}}
+{{- if $legacy -}}
+{{- if ne $legacy (printf ":%d" $port) -}}
+{{- fail (printf "controller.probes.healthz %q is replaced by controller.probes.port (%d); set only controller.probes.port" $legacy $port) -}}
+{{- end -}}
+{{- end -}}
+{{- else if $legacy -}}
+{{- $port = int64 (trimPrefix ":" $legacy) -}}
+{{- end -}}
+{{- if or (lt (int64 $port) 1) (gt (int64 $port) 65535) -}}
+{{- fail (printf "controller.probes.port must be between 1 and 65535, got %d" (int64 $port)) -}}
+{{- end -}}
+{{- int64 $port -}}
+{{- end }}
+
+{{/*
+octovault.logging the controller's log level and format (zap). Missing keys (helm upgrade --reuse-values from an
+earlier chart) fall back to the controller's defaults, info and json.
+*/}}
+{{- define "octovault.logLevel" -}}
+{{- $logging := .Values.controller.logging | default dict -}}
+{{- $level := toString ($logging.level | default "info") -}}
+{{- if not (or (has $level (list "debug" "info" "error")) (regexMatch "^[1-9][0-9]*$" $level)) -}}
+{{- fail (printf "controller.logging.level must be debug, info, error or a positive integer, got %q" $level) -}}
+{{- end -}}
+{{- $level -}}
+{{- end }}
+
+{{- define "octovault.logFormat" -}}
+{{- $logging := .Values.controller.logging | default dict -}}
+{{- $format := toString ($logging.format | default "json") -}}
+{{- if not (has $format (list "json" "console")) -}}
+{{- fail (printf "controller.logging.format must be json or console, got %q" $format) -}}
+{{- end -}}
+{{- $format -}}
+{{- end }}

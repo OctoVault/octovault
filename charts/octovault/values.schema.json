@@ -40,9 +40,14 @@
       "type": "string"
     },
     "replicaCount": {
-      "description": "0 scales the controller down.",
+      "description": "0 scales the controller down. More than 1 needs leaderElection.enabled.",
       "type": "integer",
       "minimum": 0
+    },
+    "terminationGracePeriodSeconds": {
+      "description": "Must exceed the controller's 25s graceful shutdown timeout.",
+      "type": "integer",
+      "minimum": 26
     },
     "leaderElection": {
       "type": "object",
@@ -138,8 +143,31 @@
         "probes": {
           "type": "object",
           "properties": {
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
             "healthz": {
-              "type": "string"
+              "description": "Deprecated: use port. Accepted only as \":<port>\".",
+              "type": "string",
+              "pattern": "^:[0-9]+$"
+            }
+          }
+        },
+        "logging": {
+          "type": "object",
+          "properties": {
+            "level": {
+              "anyOf": [
+                {"type": "string", "enum": ["debug", "info", "error"]},
+                {"type": "string", "pattern": "^[1-9][0-9]*$"},
+                {"type": "integer", "minimum": 1}
+              ]
+            },
+            "format": {
+              "type": "string",
+              "enum": ["json", "console"]
             }
           }
         },

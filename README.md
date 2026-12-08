@@ -332,9 +332,14 @@ Common values:
 image:
   repository: ghcr.io/octovault/octovault-operator
   tag: ""             # default v<appVersion>: the image released with this chart
+replicaCount: 1         # more than 1 needs leaderElection.enabled (rendering fails otherwise)
+terminationGracePeriodSeconds: 30  # must exceed the controller's 25s graceful shutdown
 controller:
   probes:
-    healthz: ":8081"
+    port: 8081          # /healthz and /readyz
+  logging:
+    level: info         # debug | info | error | a positive integer (more verbose)
+    format: json        # json | console
   metrics:
     enabled: true
     secure: true
@@ -353,6 +358,15 @@ controller:
 ### Upgrading
 
 Breaking changes to check before upgrading:
+
+- **Logs are JSON by default.** The controller ran zap in development mode (console text, debug level,
+  stack traces on warnings). It now logs JSON at info level; set `controller.logging.format: console` or
+  `level: debug` (chart), or pass `--zap-encoder`/`--zap-log-level`, to change it.
+- **`controller.probes.healthz` is replaced by `controller.probes.port`** (an integer). The old key is still
+  accepted as `":<port>"` (so `helm upgrade --reuse-values` keeps working) but rendering fails for any other
+  form, which used to produce `containerPort: 0`, or when it disagrees with `controller.probes.port`.
+- **`replicaCount` above 1 requires `leaderElection.enabled`.** Without it every replica reconciled the same
+  objects and overwrote each other's targets; rendering now fails instead.
 
 - **Events are written through `events.k8s.io/v1`.** The controller's ClusterRole now grants `create`/`patch`
   on `events.k8s.io` events instead of core `events`. If you manage RBAC yourself (not the chart or
