@@ -34,7 +34,7 @@ func TestResolveExternalItem_ReasonsAndMessagesAreUnchanged(t *testing.T) {
 		{"sm fetch", &OctoVaultReconciler{AwsSM: &fakeAwsSM{err: boom}}, valuesItem{Type: "AwsSecretManager", Name: "n"},
 			"AwsSecretFetchFailed", `failed to fetch from AWS secret manager "n": boom`},
 		{"sm jsonKey", &OctoVaultReconciler{AwsSM: &fakeAwsSM{value: "plain"}}, valuesItem{Type: "AwsSecretManager", Name: "n", JSONKey: "a"},
-			"AWSSecretJSONKeyError", `aws secret "n" jsonKey="a": parse json: invalid character 'p' looking for beginning of value`},
+			"AWSSecretJSONKeyError", `aws secret "n" jsonKey="a": parse json: value is not valid JSON (syntax error at byte 1)`},
 
 		{"ps not configured", &OctoVaultReconciler{}, valuesItem{Type: "AwsParameterStore", Name: "n"},
 			"ExternalSourceUnavailable", `AwsParameterStore provider unavailable for "K"`},
@@ -43,7 +43,7 @@ func TestResolveExternalItem_ReasonsAndMessagesAreUnchanged(t *testing.T) {
 		{"ps fetch", &OctoVaultReconciler{AwsPS: &fakeAwsPS{err: boom}}, valuesItem{Type: "ParameterStore", Name: "n"},
 			"ExternalSourceFetchFailed", `failed to fetch from AWS parameter store "n": boom`},
 		{"ps jsonKey", &OctoVaultReconciler{AwsPS: &fakeAwsPS{value: "plain"}}, valuesItem{Type: "AwsParameterStore", Name: "n", JSONKey: "a"},
-			"ExternalJSONExtractFailed", `aws parameter "n" jsonKey="a": parse json: invalid character 'p' looking for beginning of value`},
+			"ExternalJSONExtractFailed", `aws parameter "n" jsonKey="a": parse json: value is not valid JSON (syntax error at byte 1)`},
 		{"ps rejects stage", &OctoVaultReconciler{AwsPS: &fakeAwsPS{}}, valuesItem{Type: "AwsParameterStore", Name: "n", Stage: "active"},
 			"InvalidData", `data item "K": stage is only supported for NcpSecretManager`},
 
@@ -54,7 +54,7 @@ func TestResolveExternalItem_ReasonsAndMessagesAreUnchanged(t *testing.T) {
 		{"ncp fetch", &OctoVaultReconciler{NcpSM: &fakeNcpProvider{err: boom}}, valuesItem{Type: "NcpSecretManager", Name: "n"},
 			"NcpSecretFetchFailed", `failed to fetch from NCP secret manager "n": boom`},
 		{"ncp jsonKey", &OctoVaultReconciler{NcpSM: &fakeNcpProvider{values: notJSON}}, valuesItem{Type: "NcpSecretManager", Name: "n", JSONKey: "a"},
-			"NcpSecretJSONKeyError", `ncp secret "n" jsonKey="a": parse json: invalid character 'p' looking for beginning of value`},
+			"NcpSecretJSONKeyError", `ncp secret "n" jsonKey="a": parse json: value is not valid JSON (syntax error at byte 1)`},
 
 		{"unknown type", &OctoVaultReconciler{}, valuesItem{Type: "Vault", Name: "n"},
 			"UnsupportedDataType", `unsupported data.type "Vault" for key "K"`},

@@ -22,7 +22,7 @@ func Extract(value []byte, jsonKey string) ([]byte, error) {
 	t, err := decode(value)
 	if err != nil {
 
-		return nil, fmt.Errorf("parse json: %w", err)
+		return nil, err
 	}
 
 	cur := t
@@ -53,10 +53,25 @@ func Extract(value []byte, jsonKey string) ([]byte, error) {
 	b, err := json.Marshal(cur)
 	if err != nil {
 
-		return nil, fmt.Errorf("marshal value at %q: %w", jsonKey, err)
+		// json.UnsupportedValueError 는 값을 인용한다.
+		return nil, fmt.Errorf("value at %q cannot be encoded as JSON", jsonKey)
 	}
 
 	return b, nil
+}
+
+// decodeError 비밀값을 해석하다 난 에러를 값 없이 다시 쓴다. encoding/json 의 에러는 입력의 글자를 인용하므로
+// ("invalid character 'h' looking for beginning of value") 그대로 두면 status 와 이벤트에 비밀값의 일부가 남는다.
+// 위치(바이트 offset)만 남긴다.
+func decodeError(err error) error {
+
+	var syntax *json.SyntaxError
+	if errors.As(err, &syntax) {
+
+		return fmt.Errorf("parse json: value is not valid JSON (syntax error at byte %d)", syntax.Offset)
+	}
+
+	return errors.New("parse json: value is not valid JSON")
 }
 
 // decode 숫자를 float64 가 아니라 json.Number 로 읽어 원래 표기를 그대로 보존한다.
@@ -69,12 +84,12 @@ func decode(value []byte) (interface{}, error) {
 	var t interface{}
 	if err := dec.Decode(&t); err != nil {
 
-		return nil, err
+		return nil, decodeError(err)
 	}
 
 	if _, err := dec.Token(); err != io.EOF {
 
-		return nil, errors.New("unexpected data after the JSON value")
+		return nil, errors.New("parse json: unexpected data after the JSON value")
 	}
 
 	return t, nil

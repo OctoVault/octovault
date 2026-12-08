@@ -64,3 +64,20 @@ func TestExtract_KeepsNumberPrecision(t *testing.T) {
 		require.ErrorContains(t, err, "parse json", trailing)
 	}
 }
+
+// 비밀값은 JSON 이 아닐 수 있다. 해석 에러는 status 와 이벤트로 가므로 값의 어떤 글자도 담지 않아야 한다.
+func TestExtract_ErrorsDoNotQuoteTheValue(t *testing.T) {
+
+	for _, secret := range []string{"hunter2", "nXpassword", "tXue", "{\"a\":Zz}", "\"unterminated"} {
+
+		_, err := Extract([]byte(secret), "a")
+		require.Error(t, err, secret)
+		for _, r := range secret {
+			if r != '"' && r != '{' && r != ':' {
+
+				require.NotContains(t, err.Error(), "'"+string(r)+"'", "%q leaked into %q", secret, err)
+			}
+		}
+		require.NotContains(t, err.Error(), secret)
+	}
+}
