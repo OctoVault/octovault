@@ -628,11 +628,6 @@ func (p *Provider) getJSON(ctx context.Context, key signer.Key, id, path string,
 	return nil
 }
 
-// ExtractJSONKey 패키지 함수 ExtractJSONKey 와 같다.
-func (p *Provider) ExtractJSONKey(value []byte, jsonKey string) ([]byte, error) {
-	return ExtractJSONKey(value, jsonKey)
-}
-
 // ExtractJSONKey NCP 시크릿 값은 평평한 JSON key-value 다(키와 값 모두 문자열). 그래서 jsonKey 를 먼저
 // 최상위 키 이름 그대로 찾는다. "db.password" 같은 키도 꺼낼 수 있어야 하기 때문이다. 없으면 다른 provider
 // 와 같은 점(.) 경로 규칙으로 찾는다.

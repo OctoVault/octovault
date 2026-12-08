@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/octovault/octovault/internal/extsrc"
-	"github.com/octovault/octovault/internal/extsrc/jsonkey"
 	"github.com/octovault/octovault/internal/extsrc/ttlcache"
 	ovmetrics "github.com/octovault/octovault/internal/metrics"
 
@@ -134,8 +133,4 @@ func (p *Provider) fetch(ctx context.Context, name string, withDecryption bool) 
 
 func cacheKey(name string, withDecryption bool) string {
 	return fmt.Sprintf("%s\x00%t", name, withDecryption)
-}
-
-func (p *Provider) ExtractJSONKey(value []byte, jsonKey string) ([]byte, error) {
-	return jsonkey.Extract(value, jsonKey)
 }
