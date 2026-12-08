@@ -42,13 +42,22 @@ func Origin(u *url.URL) string {
 // SameOrigin c 를 복사해 origin 과 같은 곳으로 가는 리다이렉트만, 모두 MaxRequests 번의 요청까지 따라가게 한다.
 // 다른 곳으로 가거나 MaxRequests 를 넘는 리다이렉트는 따라가지 않고 그 3xx 응답을 돌려준다. origin 이 "" 이면(기준을 알 수
 // 없으면) 어떤 리다이렉트도 따라가지 않는다. 호출자의 클라이언트는 바꾸지 않는다.
+//
+// c 에 CheckRedirect 가 있으면 이 검사를 통과한 리다이렉트에 그 정책도 적용한다. 호출자의 정책은 따라갈
+// 리다이렉트를 더 줄일 수만 있고 늘리지는 못한다.
 func SameOrigin(c *http.Client, origin string) *http.Client {
 
 	cp := *c
+	prev := c.CheckRedirect
 	cp.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if origin == "" || Origin(req.URL) != origin || len(via) >= MaxRequests {
 
 			return http.ErrUseLastResponse
+		}
+
+		if prev != nil {
+
+			return prev(req, via)
 		}
 
 		return nil

@@ -32,7 +32,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
@@ -48,7 +47,7 @@ const (
 
 // +kubebuilder:rbac:groups=octovault.it,resources=octorepositories,verbs=get;list;watch
 // +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=get,resourceNames=octorepositories.octovault.it;octovaults.octovault.it
-// +kubebuilder:rbac:groups=octovault.it,resources=octorepositories/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=octovault.it,resources=octorepositories/status,verbs=get;patch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
@@ -287,7 +286,7 @@ func (r *OctoRepositoryReconciler) writeStatus(ctx context.Context, before, o *o
 	}
 
 	ready := meta.FindStatusCondition(o.Status.Conditions, CondReady)
-	if ready == nil || statusEqual(repoStatusWithoutGeneration(before.Status), repoStatusWithoutGeneration(o.Status)) {
+	if ready == nil || statusEqual(checkResult(before.Status), checkResult(o.Status)) {
 
 		return nil
 	}
@@ -295,7 +294,7 @@ func (r *OctoRepositoryReconciler) writeStatus(ctx context.Context, before, o *o
 	// 결과마다 이벤트 하나. 실패(Ready=False/Unknown)와 public 저장소만 읽을 수 있는 토큰은 Warning 이다.
 	switch {
 	case ready.Status != metav1.ConditionTrue, ready.Reason == octovaultv1alpha1.ReasonAccessibleLimitedToPublic:
-		r.Recorder.Eventf(o, nil, corev1.EventTypeWarning, ready.Reason, ActionCheckAccess, "%s", eventMessage(ready.Message))
+		r.Recorder.Eventf(o, nil, corev1.EventTypeWarning, ready.Reason, ActionCheckAccess, "%s", ready.Message)
 	default:
 		r.Recorder.Eventf(o, nil, corev1.EventTypeNormal, octovaultv1alpha1.ReasonAccessible, ActionCheckAccess, "organization %s is accessible; secret=%s", ownerOf(o), o.Status.SyncedSecretName)
 	}
@@ -305,37 +304,29 @@ func (r *OctoRepositoryReconciler) writeStatus(ctx context.Context, before, o *o
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *OctoRepositoryReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if err := indexField(mgr, &octovaultv1alpha1.OctoRepository{}, IndexCredentialsRef, credentialsRefKey); err != nil {
+	if err := ensureIndexes(mgr); err != nil {
 
-		return fmt.Errorf("index %s: %w", IndexCredentialsRef, err)
+		return err
 	}
+	r.Recorder = limitEventNotes(r.Recorder)
 
+	// 자격증명 Secret -> OctoRepository (IndexCredentialsRef). 반응할 변경은 credentialsSecretEvents 를 본다.
 	mapSecretToOrepo := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
-		s, ok := obj.(*corev1.Secret)
-		if !ok {
 
-			return nil
-		}
-
-		var list octovaultv1alpha1.OctoRepositoryList
-		if err := r.List(ctx, &list, client.MatchingFields{IndexCredentialsRef: s.Namespace + "/" + s.Name}); err != nil {
+		secret := client.ObjectKeyFromObject(obj)
+		names, err := octoRepositoriesUsing(ctx, r.Client, secret)
+		if err != nil {
 
 			// 캐시 목록은 거의 실패하지 않지만, 실패하면 이 변경은 다음 재검증 주기에야 반영된다.
 			logf.FromContext(ctx).Error(err, "failed to list OctoRepositories for a credentials Secret event; "+
-				"they will see it at their next recheck", "secret", client.ObjectKeyFromObject(s))
+				"they will see it at their next recheck", "secret", secret)
 			return nil
 		}
 
-		reqs := make([]reconcile.Request, 0, len(list.Items))
-		for i := range list.Items {
+		reqs := make([]reconcile.Request, 0, len(names))
+		for _, name := range names {
 
-			reqs = append(reqs,
-				reconcile.Request{
-					NamespacedName: types.NamespacedName{
-						Name: list.Items[i].Name,
-					},
-				},
-			)
+			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
 		}
 
 		return reqs
@@ -344,11 +335,7 @@ func (r *OctoRepositoryReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		WithOptions(r.controllerOptions()).
 		For(&octovaultv1alpha1.OctoRepository{}, builder.WithPredicates(specOrRequestChanged())).
-		Watches(&corev1.Secret{}, mapSecretToOrepo,
-			builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
-
-				return obj.GetLabels()[LabelRepo] == LabelRepoTrue
-			}))).
+		Watches(&corev1.Secret{}, mapSecretToOrepo, builder.WithPredicates(credentialsSecretEvents())).
 		Named("octorepository").
 		Complete(r)
 }
@@ -371,10 +358,12 @@ func (r *OctoRepositoryReconciler) maxWorkers() int {
 	return 1
 }
 
-// repoStatusWithoutGeneration s 에서 observedGeneration(status 와 Ready condition)을 지운 사본.
-func repoStatusWithoutGeneration(s octovaultv1alpha1.OctoRepositoryStatus) octovaultv1alpha1.OctoRepositoryStatus {
+// checkResult s 에서 검증 결과가 아닌 기록(observedGeneration, 처리한 수동 요청 값)을 지운 사본. 결과가 바뀌었을 때만
+// 이벤트를 남기는 데 쓴다(syncResult 와 같은 규칙).
+func checkResult(s octovaultv1alpha1.OctoRepositoryStatus) octovaultv1alpha1.OctoRepositoryStatus {
 
 	s.ObservedGeneration = 0
+	s.LastHandledReconcileAt = ""
 	s.Conditions = conditionsWithoutGeneration(s.Conditions)
 
 	return s

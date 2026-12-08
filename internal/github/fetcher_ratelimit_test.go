@@ -479,20 +479,3 @@ func TestFetcher_RateLimitMessageIsStableWhileLimited(t *testing.T) {
 	require.Equal(t, first.Error(), second.Error())
 	require.Contains(t, first.Error(), "retry after 2023-11-14T22:14:20Z")
 }
-
-// 풀린 기록은 새 기록을 넣을 때 정리되어, 다시 쓰이지 않는 토큰의 기록이 쌓이지 않는다.
-func TestTokenGate_ExpiredEntriesAreSwept(t *testing.T) {
-
-	now := time.Unix(1_700_000_000, 0)
-	g := NewTokenGate(func() time.Time { return now })
-
-	g.remember(fingerprintOf("old-token"), &RateLimitError{RetryAfter: time.Minute})
-	now = now.Add(2 * time.Minute)
-	g.remember(fingerprintOf("new-token"), &RateLimitError{RetryAfter: time.Minute})
-
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	require.Len(t, g.limited, 1)
-	_, stillThere := g.limited[fingerprintOf("old-token")]
-	require.False(t, stillThere)
-}

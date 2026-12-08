@@ -1,4 +1,6 @@
-package main
+// Package config 컨트롤러가 환경 변수로 받는 설정의 유일한 정의다. 컨트롤러(cmd)가 시작할 때 읽고, 차트 테스트
+// (test/chart)가 렌더링한 env 를 같은 함수로 읽어 차트와 컨트롤러가 같은 규칙을 쓰는지 확인한다.
+package config
 
 import (
 	"errors"
@@ -11,13 +13,14 @@ import (
 	"github.com/octovault/octovault/internal/github"
 )
 
-// Config 컨트롤러가 환경 변수로 받는 설정. LoadConfig 가 시작할 때 한 번 모두 읽고 검사하며, 그 뒤로 환경
+// Config 컨트롤러가 환경 변수로 받는 설정. Load 가 시작할 때 한 번 모두 읽고 검사하며, 그 뒤로 환경
 // 변수를 읽는 곳은 없다(NCP 자격증명의 NCLOUD_* 는 internal/ncp/credentials 가 출처를 고를 때 읽는다).
 //
 // 값이 있는데 해석할 수 없으면 기본값으로 바꾸지 않고 에러다. "AWS_SM_TTL=30"(단위 없음)이 조용히 1m 이 되거나
 // "MAX_WORKERS=four" 가 조용히 무시되면, 설정했다고 믿는 값과 실제 동작이 달라진다.
 type Config struct {
-	// MaxWorkers 컨트롤러마다 동시에 도는 reconcile 수(MAX_WORKERS). 0 이면 설정하지 않은 것이다(--max-workers).
+	// MaxWorkers 컨트롤러마다 동시에 도는 reconcile 수(MAX_WORKERS). 0 이면 설정하지 않은 것이다. 명시한
+	// --max-workers 플래그가 이 값보다 앞선다(cmd 의 workers).
 	MaxWorkers int
 
 	// RequireAllowedNamespaces, RequireExternalSecretAllowlist 보안 설정의 환경 변수 쪽
@@ -25,13 +28,13 @@ type Config struct {
 	RequireAllowedNamespaces       bool
 	RequireExternalSecretAllowlist bool
 
-	Git GitConfig
-	AWS AWSConfig
-	NCP NCPConfig
+	Git Git
+	AWS AWS
+	NCP NCP
 }
 
-// GitConfig GitHub 설정.
-type GitConfig struct {
+// Git GitHub 설정.
+type Git struct {
 	// APIURL GIT_API_URL. 비우면 https://api.github.com.
 	APIURL string
 	// Ref GIT_REF. spec.gitRef 가 빈 OctoVault 가 쓰는 ref. 비우면 저장소의 기본 브랜치.
@@ -42,8 +45,8 @@ type GitConfig struct {
 	RevisionFromCommit bool
 }
 
-// AWSConfig AWS Secrets Manager / Parameter Store 설정.
-type AWSConfig struct {
+// AWS AWS Secrets Manager / Parameter Store 설정.
+type AWS struct {
 	// Region AWS_REGION. 비우면 SDK 의 기본 규칙(IRSA, 인스턴스 메타데이터 등).
 	Region string
 	// SMTTL, PSTTL AWS_SM_TTL, AWS_PS_TTL. 조회 결과 캐시 TTL.
@@ -53,9 +56,9 @@ type AWSConfig struct {
 	CacheMaxEntries int
 }
 
-// NCPConfig NCP Secret Manager 설정. Enabled 가 false 면 나머지는 읽지 않는다(쓰지 않는 설정으로 시작을
+// NCP NCP Secret Manager 설정. Enabled 가 false 면 나머지는 읽지 않는다(쓰지 않는 설정으로 시작을
 // 막지 않는다).
-type NCPConfig struct {
+type NCP struct {
 	// Enabled NCP_SM_ENABLED.
 	Enabled bool
 	// TTL NCP_SM_TTL.
@@ -73,17 +76,17 @@ const (
 	// DefaultExternalCacheTTL 외부 소스 캐시 TTL 의 기본값.
 	DefaultExternalCacheTTL = time.Minute
 
-	// maxExternalCacheEntries 외부 소스 캐시 크기(AWS_CACHE_MAX_ENTRIES, NCP_CACHE_MAX_ENTRIES)의 상한
+	// MaxCacheEntries 외부 소스 캐시 크기(AWS_CACHE_MAX_ENTRIES, NCP_CACHE_MAX_ENTRIES)의 상한
 	// (provider 마다). 항목마다 조회한 시크릿/파라미터 값이 메모리에 남으므로, 실수로 큰 값을 넣어도
 	// 컨트롤러가 메모리를 다 쓰지 않게 막는다.
-	maxExternalCacheEntries = 100_000
+	MaxCacheEntries = 100_000
 )
 
 // removedEnv 더는 읽지 않는 환경 변수. 설정돼 있으면 시작 로그에 알린다(시작은 막지 않는다).
 var removedEnv = []string{"GIT_SCHEMA_FILE"}
 
-// LoadConfig 환경 변수를 읽어 Config 를 만든다. 잘못된 값이 있으면 모두 모아 하나의 에러로 돌려준다.
-func LoadConfig(getenv func(string) string) (Config, error) {
+// Load 환경 변수를 읽어 Config 를 만든다. 잘못된 값이 있으면 모두 모아 하나의 에러로 돌려준다.
+func Load(getenv func(string) string) (Config, error) {
 
 	e := envReader{getenv: getenv}
 
@@ -91,24 +94,24 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		MaxWorkers:                     e.positiveInt("MAX_WORKERS", 0, 0),
 		RequireAllowedNamespaces:       e.boolean("REQUIRE_ALLOWED_NAMESPACES"),
 		RequireExternalSecretAllowlist: e.boolean("REQUIRE_EXTERNAL_SECRET_ALLOWLIST"),
-		Git: GitConfig{
+		Git: Git{
 			APIURL:             e.str("GIT_API_URL"),
 			Ref:                e.str("GIT_REF"),
 			CredTTL:            e.duration("GIT_CRED_TTL", github.DefaultAccessTTL),
 			RevisionFromCommit: e.boolean("GIT_REVISION_FROM_COMMIT"),
 		},
-		AWS: AWSConfig{
+		AWS: AWS{
 			Region:          e.str("AWS_REGION"),
 			SMTTL:           e.duration("AWS_SM_TTL", DefaultExternalCacheTTL),
 			PSTTL:           e.duration("AWS_PS_TTL", DefaultExternalCacheTTL),
-			CacheMaxEntries: e.positiveInt("AWS_CACHE_MAX_ENTRIES", ttlcache.DefaultMaxEntries, maxExternalCacheEntries),
+			CacheMaxEntries: e.positiveInt("AWS_CACHE_MAX_ENTRIES", ttlcache.DefaultMaxEntries, MaxCacheEntries),
 		},
 	}
 
 	if c.NCP.Enabled = e.boolean("NCP_SM_ENABLED"); c.NCP.Enabled {
 
 		c.NCP.TTL = e.duration("NCP_SM_TTL", DefaultExternalCacheTTL)
-		c.NCP.CacheMaxEntries = e.positiveInt("NCP_CACHE_MAX_ENTRIES", ttlcache.DefaultMaxEntries, maxExternalCacheEntries)
+		c.NCP.CacheMaxEntries = e.positiveInt("NCP_CACHE_MAX_ENTRIES", ttlcache.DefaultMaxEntries, MaxCacheEntries)
 		c.NCP.UseServerRole = e.boolean("NCP_USE_SERVER_ROLE")
 		c.NCP.AccessKeyFile = e.str("NCLOUD_ACCESS_KEY_ID_FILE")
 		c.NCP.SecretKeyFile = e.str("NCLOUD_SECRET_KEY_FILE")
@@ -117,8 +120,8 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	return c, errors.Join(e.errs...)
 }
 
-// RemovedEnvSet 설정돼 있지만 더는 읽지 않는 환경 변수.
-func RemovedEnvSet(getenv func(string) string) []string {
+// RemovedSet 설정돼 있지만 더는 읽지 않는 환경 변수.
+func RemovedSet(getenv func(string) string) []string {
 
 	var set []string
 	for _, k := range removedEnv {

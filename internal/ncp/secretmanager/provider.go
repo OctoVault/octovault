@@ -110,19 +110,10 @@ type KeySource interface {
 	Invalidate(key signer.Key)
 }
 
-// CacheOptions 조회 결과 캐시 설정.
-type CacheOptions struct {
-	// TTL 0 이하면 1분.
-	TTL time.Duration
-
-	// MaxEntries 0 이하면 ttlcache.DefaultMaxEntries.
-	MaxEntries int
-}
-
 type Option func(*Provider)
 
-// WithCache 캐시 설정.
-func WithCache(o CacheOptions) Option {
+// WithCache 캐시 설정. 값 캐시와 이름 맵이 같은 TTL 을 쓴다. Now 는 쓰지 않는다(시계는 WithClock).
+func WithCache(o ttlcache.Config) Option {
 	return func(p *Provider) {
 		p.cacheOpts = o
 	}
@@ -148,7 +139,7 @@ type Provider struct {
 	keys      KeySource
 	http      *http.Client
 	now       func() time.Time
-	cacheOpts CacheOptions
+	cacheOpts ttlcache.Config
 	cache     *ttlcache.Cache[secretEntry]
 
 	// names 이름 -> 목록 항목. 키는 하나(namesKey)다. 같은 이름이 여럿이면 ID 를 비워 둔다.
@@ -215,13 +206,8 @@ func New(endpoint string, keys KeySource, opts ...Option) (*Provider, error) {
 	// 5분 안에 같은 경로로 재전송해 시크릿을 꺼낼 수 있다. 3xx 응답은 그대로 받아 오류로 처리한다.
 	p.http = redirect.Never(p.http)
 
-	ttl := p.cacheOpts.TTL
-	if ttl <= 0 {
-
-		ttl = time.Minute
-	}
-	p.cache = ttlcache.New(ttl,
-		ttlcache.WithMaxEntries[secretEntry](p.cacheOpts.MaxEntries),
+	ttl := p.cacheOpts.EffectiveTTL()
+	p.cache = ttlcache.NewFromConfig(ttlcache.Config{TTL: ttl, MaxEntries: p.cacheOpts.MaxEntries},
 		ttlcache.WithEvictHook[secretEntry](ovmetrics.CacheEvictHook(extsrc.ProviderNcpSecretManager)))
 	p.names = ttlcache.New(ttl, ttlcache.WithLoadTimeout[map[string]listedSecret](namesLoadTimeout))
 	p.listRetry = min(listRetryAfter, ttl)
@@ -271,12 +257,17 @@ func (p *Provider) GetSecret(ctx context.Context, secret, stage string) ([]byte,
 	ref := strings.TrimSpace(secret)
 	entry, listed, err := p.load(ctx, ref)
 	// 이름 맵은 읽을 수 있다(ENABLE)고 했는데 NCP 가 없다(501001)거나 지금 상태로는 못 읽는다(501007)고
-	// 하면 맵이 낡은 것이다. 같은 이름으로 지우고 다시 만들어 ID 가 바뀌었을 수 있다. 맵을 버리고 한 번만
+	// 하면 맵이 낡은 것이다. 같은 이름으로 지우고 다시 만들어 ID 가 바뀌었을 수 있다. 맵을 한 번만 다시 읽고
 	// 다시 찾는다. 새 맵이 그 상태를 반영하면(없음, DISABLE 등) 다음 조회부터는 다시 읽지 않는다.
+	//
+	// 맵을 지우고 다시 읽지 않고 바꿔 넣는다(Reload). 낡은 것은 이 이름 하나일 뿐 나머지 항목은 대개 맞다. 지우면
+	// 다시 읽는 동안 다른 이름의 조회까지 목록 조회를 기다리고, 다시 읽기가 실패하면 모든 이름 조회가
+	// listRetry 동안 실패한다. 실패하면 이전 맵을 그대로 두고 이 조회의 에러를 돌려준다.
 	if isName(ref) && listed.status == statusEnabled && isStaleTarget(err) && p.relistAllowed() {
+		if _, rerr := p.names.Reload(ctx, namesKey, p.listNames); rerr == nil {
 
-		p.names.Delete(namesKey)
-		entry, _, err = p.load(ctx, ref)
+			entry, _, err = p.load(ctx, ref)
+		}
 	}
 	if err != nil {
 
@@ -638,12 +629,8 @@ func (p *Provider) getJSON(ctx context.Context, key signer.Key, id, path string,
 			p.keys.Invalidate(key)
 		}
 
-		if apierr.TemporaryStatus(resp.StatusCode) {
-
-			return apierr.Temporary(apiErr.Error(), apiErr)
-		}
-
-		return apiErr
+		// 일시적인지는 apierr 의 규칙 하나로 정한다(408, 429, 5xx). errors.As 로 APIError 를 꺼낼 수 있다.
+		return &apierr.Error{Msg: apiErr.Summary(), Temporary: apierr.TemporaryStatus(resp.StatusCode), Err: apiErr}
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes+1))

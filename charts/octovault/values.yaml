@@ -77,8 +77,9 @@ controller:
   # 아래 키만 받는다. 다른 키는 렌더링이 실패한다: 테넌트 경계(REQUIRE_*)는 tenancy, NCP(NCP_*, NCLOUD_*)는 ncp,
   # 그 밖의 변수는 extraEnv 로 넣는다.
   env:
-    # 컨트롤러 동시성 (컨트롤러가 동시에 처리할 작업 수). 0 또는 "" 이면 extraArgs 의 --max-workers
-    # (없으면 컨트롤러 기본값 1)를 쓴다. 타입과 범위는 values.schema.json 과 템플릿이 검사한다.
+    # 컨트롤러 동시성 (컨트롤러가 동시에 처리할 작업 수). 양의 정수, "" 이면 컨트롤러 기본값 1.
+    # extraArgs 에 --max-workers 를 주면 그 값이 이 값보다 앞선다.
+    # TTL 은 0 보다 큰 Go duration(90s, 10m 등)이고 "" 이면 컨트롤러 기본값이다. 단위 없는 숫자(60)는 받지 않는다.
     MAX_WORKERS: 1
     # PAT 접근 권한 검증 결과를 신뢰하는 기간이자, OctoRepository 재검증 주기.
     # 이 주기당 GitHub 프로브 요청은 최대 1회 발생한다. 낮추면 rate limit 소모가 늘어난다.

@@ -1,6 +1,8 @@
 package ncpsm
 
 import (
+	"github.com/octovault/octovault/internal/extsrc/ttlcache"
+
 	"context"
 	"errors"
 	"fmt"
@@ -236,7 +238,7 @@ func TestGetSecret_ByNameFollowsRecreatedSecret(t *testing.T) {
 
 	oldID, newID := fmt.Sprintf("%064x", 1), fmt.Sprintf("%064x", 2)
 	f := &fakeNCP{chain: map[string]any{"active": "v"}, list: []map[string]any{secret(1, "db-pass")}}
-	p := newTestProvider(t, f, WithCache(CacheOptions{TTL: time.Hour}))
+	p := newTestProvider(t, f, WithCache(ttlcache.Config{TTL: time.Hour}))
 
 	_, _, err := p.GetSecret(context.Background(), "db-pass", "")
 	require.NoError(t, err)
@@ -265,6 +267,39 @@ func TestGetSecret_ByNameFollowsRecreatedSecret(t *testing.T) {
 	require.Equal(t, 2, f.countPaths(listPath))
 }
 
+// 낡은 이름 하나 때문에 맵을 다시 읽다 실패해도, 이전 맵은 그대로 남아 다른 이름은 계속 읽힌다. 맵을 먼저
+// 지우면 다시 읽기가 실패한 뒤 모든 이름 조회가 목록 조회 실패로 끝난다.
+func TestGetSecret_ByNameFailedRelistKeepsTheMap(t *testing.T) {
+
+	oldID := fmt.Sprintf("%064x", 1)
+	f := &fakeNCP{chain: map[string]any{"active": "v"}, list: []map[string]any{secret(1, "db-pass"), secret(2, "other")}}
+	p := newTestProvider(t, f, WithCache(ttlcache.Config{TTL: time.Hour}))
+
+	_, _, err := p.GetSecret(context.Background(), "db-pass", "")
+	require.NoError(t, err)
+
+	p.cache.Delete(oldID)
+	f.handle = func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, oldID):
+			writeJSON(w, 404, map[string]any{"error": map[string]any{"errorCode": "501001"}})
+		case strings.HasPrefix(r.URL.RequestURI(), listPath):
+			writeJSON(w, 500, map[string]any{"error": map[string]any{"errorCode": "999"}})
+		default:
+			f.serveSecret(w, r)
+		}
+	}
+
+	_, _, err = p.GetSecret(context.Background(), "db-pass", "")
+	require.ErrorContains(t, err, "501001", "the lookup's own error, not the failed relist")
+	lists := f.countPaths(listPath)
+
+	v, _, err := p.GetSecret(context.Background(), "other", "")
+	require.NoError(t, err, "other names still resolve through the previous map")
+	require.Equal(t, "v", string(v))
+	require.Equal(t, lists, f.countPaths(listPath), "and without another list request")
+}
+
 // 삭제를 예약한(REVOKE) 시크릿은 목록에 남지만 이름 맵에는 넣지 않는다. 같은 이름으로 다시 만든 시크릿과
 // 겹쳐 "이름 중복"이 되지 않아야 한다.
 func TestGetSecret_ByNameIgnoresRevokedSecrets(t *testing.T) {
@@ -287,7 +322,7 @@ func TestGetSecret_ByNameFollowsRevokedAndRecreatedSecret(t *testing.T) {
 
 	oldID := fmt.Sprintf("%064x", 1)
 	f := &fakeNCP{chain: map[string]any{"active": "v"}, list: []map[string]any{secret(1, "db-pass")}}
-	p := newTestProvider(t, f, WithCache(CacheOptions{TTL: time.Hour}))
+	p := newTestProvider(t, f, WithCache(ttlcache.Config{TTL: time.Hour}))
 
 	_, _, err := p.GetSecret(context.Background(), "db-pass", "")
 	require.NoError(t, err)
@@ -347,7 +382,7 @@ func TestGetSecret_ByNameRelistHasACooldown(t *testing.T) {
 
 		f.serveSecret(w, r)
 	}
-	p := newTestProvider(t, f, WithCache(CacheOptions{TTL: time.Hour}), WithClock(func() time.Time { return now }))
+	p := newTestProvider(t, f, WithCache(ttlcache.Config{TTL: time.Hour}), WithClock(func() time.Time { return now }))
 
 	for range 3 {
 		_, _, err := p.GetSecret(context.Background(), "db-pass", "")

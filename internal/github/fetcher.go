@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/octovault/octovault/internal/apierr"
 	"github.com/octovault/octovault/internal/lru"
 	ovmetrics "github.com/octovault/octovault/internal/metrics"
 )
@@ -21,6 +22,14 @@ import (
 // 바디를 끝까지 읽지 않으면 Go transport 가 커넥션을 재사용하지 않으므로
 // 오류 경로에서도 반드시 드레인해야 한다.
 const maxErrorBodyBytes = 4 << 10
+
+// maxResponseBytes 성공 응답에서 읽는 최대 바이트. contents API 는 1MB 이하의 파일만 내용을 담아 주고(base64 와
+// JSON 을 더해 약 1.4MB), ConfigMap/Secret 도 1MiB 를 넘을 수 없다. 이보다 큰 응답은 GitHub 의 정상 응답이 아니므로
+// (잘못된 프록시 등) 끝까지 읽어 메모리에 올리거나 ETag 캐시에 넣지 않는다.
+const maxResponseBytes = 2 << 20
+
+// errResponseTooLarge 성공 응답이 maxResponseBytes 를 넘었다.
+var errResponseTooLarge = fmt.Errorf("GitHub response is larger than %d bytes", maxResponseBytes)
 
 // 요청 종류. 메트릭 라벨이자, 응답을 어떻게 해석할지 정하는 데 쓴다.
 const (
@@ -60,7 +69,7 @@ type Options struct {
 
 type Fetcher struct {
 	baseURL            string
-	httpClient         *http.Client
+	api                apiClient
 	ref                string
 	revisionFromCommit bool
 	conditional        bool
@@ -80,14 +89,14 @@ func NewFetcher(opts Options) *Fetcher {
 
 	// rate limit 에 걸린 토큰은 리셋 전까지 GitHub 를 다시 부르지 않는다(TokenGate). 대상 변경 이벤트나 status
 	// 기록 재시도처럼 poll 주기와 무관하게 reconcile 이 돌아도 한도가 풀리기 전에는 요청이 나가지 않는다.
-	base, hc, _ := apiClientOptions{
+	base, api := apiClientOptions{
 		BaseURL: opts.BaseURL, HTTPClient: opts.HTTPClient, UserAgent: opts.UserAgent,
 		TokenGate: opts.TokenGate, Timeout: fetchTimeout,
 	}.build()
 
 	return &Fetcher{
 		baseURL:            base,
-		httpClient:         hc,
+		api:                api,
 		ref:                strings.TrimSpace(opts.Ref),
 		revisionFromCommit: opts.RevisionFromCommit,
 		conditional:        !opts.DisableConditionalRequests,
@@ -320,7 +329,7 @@ func (f *Fetcher) doJSON(ctx context.Context, cr contentRequest) ([]byte, error)
 		req.Header.Set("If-None-Match", cached.etag)
 	}
 
-	resp, err := do(f.httpClient, req)
+	resp, err := f.api.do(req)
 	if err != nil {
 
 		return nil, err
@@ -329,10 +338,14 @@ func (f *Fetcher) doJSON(ctx context.Context, cr contentRequest) ([]byte, error)
 
 	switch resp.StatusCode {
 	case http.StatusOK:
-		body, err := io.ReadAll(resp.Body)
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 		if err != nil {
 
-			return nil, err
+			return nil, apierr.Transport(err)
+		}
+		if len(body) > maxResponseBytes {
+
+			return nil, errResponseTooLarge
 		}
 
 		if etag := strings.TrimSpace(resp.Header.Get("ETag")); etag != "" {

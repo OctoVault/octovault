@@ -220,57 +220,8 @@ func isRateLimited(status int, h http.Header, snap RateLimit, body []byte) (Limi
 	return "", false
 }
 
-// observeRequestStatus 논리적인 요청 하나의 최종 상태 코드를 센다. do 가 부른다.
+// observeRequestStatus 논리적인 요청 하나의 최종 상태 코드를 센다. apiClient.do 가 부른다.
 func observeRequestStatus(kind string, status int) {
 
 	ovmetrics.RequestsTotal.WithLabelValues(kind, strconv.Itoa(status)).Inc()
-}
-
-// observeUsage 모든 응답에서 사용량 헤더를 메트릭으로 내보낸다. metricsTransport 가 부른다.
-// cred 는 토큰 지문의 라벨(tokenFingerprint.label)이다.
-func observeUsage(cred string, resp *http.Response) {
-
-	snap := parseRateLimit(resp.Header)
-	if !snap.Known {
-
-		return
-	}
-
-	ovmetrics.RateLimitRemaining.WithLabelValues(snap.Resource, cred).Set(float64(snap.Remaining))
-
-	if snap.Limit > 0 {
-
-		ovmetrics.RateLimitTotal.WithLabelValues(snap.Resource, cred).Set(float64(snap.Limit))
-	}
-
-	if !snap.Reset.IsZero() {
-
-		ovmetrics.RateLimitResetSeconds.WithLabelValues(snap.Resource, cred).Set(float64(snap.Reset.Unix()))
-	}
-}
-
-// rateLimitErrorFrom 403/429 응답을 rate limit 에러로 변환한다.
-// rate limit 이 아니면 (nil, false) 를 반환한다. 호출 전에 바디를 peek 해서 넘겨야 한다.
-// streak 이 응답이 secondary 라면 같은 토큰이 연속으로 secondary 에 걸린 횟수(이번 포함)다.
-func rateLimitErrorFrom(kind string, resp *http.Response, body []byte, streak int, now time.Time) (*RateLimitError, bool) {
-
-	snap := parseRateLimit(resp.Header)
-
-	limitKind, limited := isRateLimited(resp.StatusCode, resp.Header, snap, body)
-	if !limited {
-
-		return nil, false
-	}
-
-	ovmetrics.RateLimitedTotal.WithLabelValues(kind).Inc()
-
-	retryAfter := retryAfterFrom(resp.Header, snap, limitKind, streak, now)
-
-	return &RateLimitError{
-		StatusCode: resp.StatusCode,
-		Kind:       limitKind,
-		Snapshot:   snap,
-		RetryAfter: retryAfter,
-		Until:      now.Add(retryAfter).Truncate(time.Second),
-	}, true
 }

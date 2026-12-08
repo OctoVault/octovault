@@ -76,6 +76,15 @@ func TestSchema_RejectsInvalidValues(t *testing.T) {
 		{"MAX_WORKERS negative", ctrlEnv("MAX_WORKERS", -1), "controller.env.MAX_WORKERS"},
 		{"MAX_WORKERS word", ctrlEnv("MAX_WORKERS", "four"), "controller.env.MAX_WORKERS"},
 		{"MAX_WORKERS bool", ctrlEnv("MAX_WORKERS", true), "controller.env.MAX_WORKERS"},
+		{"MAX_WORKERS zero", ctrlEnv("MAX_WORKERS", 0), "controller.env.MAX_WORKERS"},
+		{"MAX_WORKERS zero string", ctrlEnv("MAX_WORKERS", "0"), "controller.env.MAX_WORKERS"},
+		// 컨트롤러는 단위 없는 숫자를 duration 으로 읽지 않는다(AWS_SM_TTL=60 은 시작하지 못한다).
+		{"numeric TTL", ctrlEnv("AWS_SM_TTL", 60), "controller.env.AWS_SM_TTL"},
+		{"TTL without unit", ctrlEnv("GIT_CRED_TTL", "30"), "controller.env.GIT_CRED_TTL"},
+		{"TTL word", ctrlEnv("AWS_PS_TTL", "ten minutes"), "controller.env.AWS_PS_TTL"},
+		{"numeric ncp ttl", ctrl(map[string]any{"ncp": map[string]any{"ttl": 60}}), "controller.ncp.ttl"},
+		{"AWS cache over the controller's limit", ctrlEnv("AWS_CACHE_MAX_ENTRIES", 100001),
+			"controller.env.AWS_CACHE_MAX_ENTRIES"},
 		{"AWS cache zero", ctrlEnv("AWS_CACHE_MAX_ENTRIES", 0), "controller.env.AWS_CACHE_MAX_ENTRIES"},
 		{"AWS cache zero string", ctrlEnv("AWS_CACHE_MAX_ENTRIES", "0"), "controller.env.AWS_CACHE_MAX_ENTRIES"},
 		{"env object", ctrlEnv("GIT_REF", map[string]any{"a": 1}), "controller.env.GIT_REF"},
@@ -108,23 +117,30 @@ func TestSchema_RejectsInvalidValues(t *testing.T) {
 	}
 }
 
-func TestSchema_AcceptsDocumentedValues(t *testing.T) {
+// documentedValues schema 가 받아야 하는 값들. TestConfig_AcceptedValuesLoad 가 같은 값을 컨트롤러 설정으로도
+// 읽어, schema 가 받은 값으로 컨트롤러가 시작하지 못하는 일이 없는지 확인한다.
+func documentedValues() []struct {
+	name   string
+	values map[string]any
+} {
 
-	cases := []struct {
+	return []struct {
 		name   string
 		values map[string]any
 	}{
-		{"MAX_WORKERS zero defers to --max-workers", ctrlEnv("MAX_WORKERS", 0)},
-		{"MAX_WORKERS empty defers to --max-workers", ctrlEnv("MAX_WORKERS", "")},
+		{"MAX_WORKERS empty uses the controller default", ctrlEnv("MAX_WORKERS", "")},
 		{"MAX_WORKERS string", ctrlEnv("MAX_WORKERS", "4")},
+		{"TTL compound", ctrlEnv("AWS_SM_TTL", "1h30m")},
+		{"TTL fraction", ctrlEnv("AWS_PS_TTL", "1.5m")},
+		{"TTL empty uses the controller default", ctrlEnv("GIT_CRED_TTL", "")},
+		{"AWS cache at the controller's limit", ctrlEnv("AWS_CACHE_MAX_ENTRIES", 100000)},
+		{"ncp ttl", ctrl(map[string]any{"ncp": map[string]any{"enabled": true, "useServerRole": true, "ttl": "90s"}})},
 		{"AWS cache empty uses the default", ctrlEnv("AWS_CACHE_MAX_ENTRIES", "")},
 		{"GIT_REVISION_FROM_COMMIT bool", ctrlEnv("GIT_REVISION_FROM_COMMIT", true)},
 		{"GIT_REVISION_FROM_COMMIT string", ctrlEnv("GIT_REVISION_FROM_COMMIT", "False")},
 		// 숫자로 읽히는 값(--set 이나 YAML)도 받는다. 템플릿이 문자열로 렌더링한다.
 		{"numeric image tag", map[string]any{"image": map[string]any{"tag": 20241207}}},
 		{"numeric GIT_REF", ctrlEnv("GIT_REF", 2024)},
-		{"numeric TTL", ctrlEnv("AWS_SM_TTL", 60)},
-		{"numeric ncp ttl", ctrl(map[string]any{"ncp": map[string]any{"ttl": 60}})},
 		// value: (빈 값) 은 null 이고, 템플릿은 빈 값으로 렌더링한다.
 		{"extraEnv null value", ctrl(map[string]any{"extraEnv": []any{map[string]any{"name": "A", "value": nil}}})},
 		{"serviceMonitor empty scheme", map[string]any{"prometheus": map[string]any{
@@ -138,7 +154,11 @@ func TestSchema_AcceptsDocumentedValues(t *testing.T) {
 		{"security context removed", map[string]any{"podSecurityContext": nil, "securityContext": nil}},
 		{"unknown key from an older chart", map[string]any{"legacySetting": 1}},
 	}
-	for _, tc := range cases {
+}
+
+func TestSchema_AcceptsDocumentedValues(t *testing.T) {
+
+	for _, tc := range documentedValues() {
 
 		out, err := render(t, tc.values)
 		assert.NoError(t, err, "%s: %s", tc.name, out)
@@ -193,6 +213,7 @@ func TestSchema_TemplateStillValidatesWithoutSchema(t *testing.T) {
 	}{
 		{"MAX_WORKERS fraction", ctrlEnv("MAX_WORKERS", 1.5), "controller.env.MAX_WORKERS", "non-integer value 1.5"},
 		{"MAX_WORKERS bool", ctrlEnv("MAX_WORKERS", true), "controller.env.MAX_WORKERS", "non-integer value true"},
+		{"MAX_WORKERS zero", ctrlEnv("MAX_WORKERS", 0), "controller.env.MAX_WORKERS", "no longer defers to --max-workers"},
 		{"ncp flag word", ctrl(map[string]any{"ncp": map[string]any{"enabled": "yes"}}), "controller.ncp.enabled",
 			"controller.ncp.enabled must be true or false"},
 		{"ncp podIdentity word", ctrl(map[string]any{"ncp": map[string]any{

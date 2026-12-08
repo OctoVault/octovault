@@ -21,7 +21,44 @@ const (
 
 	// DefaultLoadTimeout 한 번의 load 에 허용하는 시간.
 	DefaultLoadTimeout = 30 * time.Second
+
+	// DefaultTTL Config.TTL 이 0 이하일 때의 TTL.
+	DefaultTTL = time.Minute
 )
+
+// Config 외부 소스 provider 들이 함께 쓰는 캐시 설정. provider 마다 같은 필드와 기본값 규칙을 따로 두지 않는다.
+type Config struct {
+	// TTL 0 이하면 DefaultTTL.
+	TTL time.Duration
+
+	// MaxEntries 0 이하면 DefaultMaxEntries.
+	MaxEntries int
+
+	// Now 만료 판단에 쓰는 시계. nil 이면 time.Now(테스트에서 시간을 직접 움직일 때 쓴다).
+	Now func() time.Time
+}
+
+// EffectiveTTL c.TTL, 0 이하면 DefaultTTL.
+func (c Config) EffectiveTTL() time.Duration {
+	if c.TTL <= 0 {
+
+		return DefaultTTL
+	}
+
+	return c.TTL
+}
+
+// NewFromConfig c 로 캐시를 만든다. opts 는 c 다음에 적용된다.
+func NewFromConfig[V any](c Config, opts ...Option[V]) *Cache[V] {
+
+	base := []Option[V]{WithMaxEntries[V](c.MaxEntries)}
+	if c.Now != nil {
+
+		base = append(base, WithClock[V](c.Now))
+	}
+
+	return New(c.EffectiveTTL(), append(base, opts...)...)
+}
 
 type entry[V any] struct {
 	value V
@@ -36,6 +73,7 @@ type Cache[V any] struct {
 	group       singleflight.Group
 	now         func() time.Time
 	onEvict     func(n int)
+	clone       func(V) V
 
 	// flights 진행 중인 load. Delete 가 진행 중인 load 를 무효로 표시할 수 있게 key 마다 하나를 둔다.
 	// load 가 끝나면 지우므로 동시에 도는 load 수만큼만 남는다.
@@ -78,6 +116,16 @@ func WithEvictHook[V any](fn func(n int)) Option[V] {
 	}
 }
 
+// WithClone 돌려줄 때마다 값을 복사하는 함수. 값이 슬라이스나 맵을 담으면 준다. 주지 않으면 캐시가 가진 값과
+// 같은 슬라이스/맵이 호출자에게 가고, 한 호출자가 고친 내용이 다른 호출자와 캐시에 그대로 보인다(singleflight 로
+// 결과를 나눠 받은 호출자끼리도 마찬가지다). 복사를 provider 마다 반환하는 곳에서 하면 필드 하나를 빠뜨리기 쉽다.
+func WithClone[V any](fn func(V) V) Option[V] {
+	return func(c *Cache[V]) {
+
+		c.clone = fn
+	}
+}
+
 // WithClock 테스트용 시계.
 func WithClock[V any](now func() time.Time) Option[V] {
 	return func(c *Cache[V]) {
@@ -112,7 +160,7 @@ func New[V any](ttl time.Duration, opts ...Option[V]) *Cache[V] {
 func (c *Cache[V]) Get(ctx context.Context, key string, load func(context.Context) (V, error)) (V, error) {
 	if v, ok := c.lookup(key); ok {
 
-		return v, nil
+		return c.copyOf(v), nil
 	}
 
 	// 이미 끝난 호출자 때문에 최대 loadTimeout 동안 도는 조회를 새로 시작하지 않는다.
@@ -154,14 +202,78 @@ func (c *Cache[V]) Get(ctx context.Context, key string, load func(context.Contex
 		return loaded, err
 	})
 
+	return c.await(ctx, ch)
+}
+
+// Reload key 를 load 로 다시 읽어, 성공하면 바꾸고 실패하면 있던 항목을 그대로 둔다. 캐시한 값이 낡았다는 신호는
+// 있지만 대부분은 아직 맞을 때(예: 이름 -> ID 맵에서 한 이름만 바뀐 경우) 쓴다. Delete 뒤에 Get 하는 것과 달리,
+// 다시 읽는 동안에도 다른 호출자는 이전 값을 쓰고, 다시 읽기가 실패해도 이전 값이 남는다.
+//
+// 동시에 부른 Reload 는 load 를 한 번만 실행한다. Get 처럼 load 는 호출자 ctx 의 취소에 묶이지 않는다. 진행 중에
+// Delete 되면 결과를 저장하지 않는다.
+func (c *Cache[V]) Reload(ctx context.Context, key string, load func(context.Context) (V, error)) (V, error) {
+	if err := ctx.Err(); err != nil {
+
+		var zero V
+		return zero, err
+	}
+
+	fkey := reloadKey(key)
+	ch := c.group.DoChan(fkey, func() (v any, err error) {
+		defer func() {
+			if r := recover(); r != nil {
+
+				err = fmt.Errorf("lookup panicked: %v", r)
+			}
+		}()
+
+		f := c.begin(fkey)
+		defer c.end(fkey, f)
+
+		lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.loadTimeout)
+		defer cancel()
+
+		loaded, err := load(lctx)
+		if err == nil {
+
+			c.storeUnlessStale(key, f, loaded)
+		}
+
+		return loaded, err
+	})
+
+	return c.await(ctx, ch)
+}
+
+// reloadKey Reload 의 singleflight/flight 키. Get 의 load 와 섞이지 않게 키 공간을 나눈다(키에 NUL 은 쓰지 않는다).
+func reloadKey(key string) string { return "\x00reload\x00" + key }
+
+// await ch 의 결과를 복사해 돌려준다. ctx 가 먼저 끝나면 기다리지 않는다.
+func (c *Cache[V]) await(ctx context.Context, ch <-chan singleflight.Result) (V, error) {
+
 	select {
 	case <-ctx.Done():
 		var zero V
 		return zero, ctx.Err()
 	case res := <-ch:
 		v, _ := res.Val.(V)
-		return v, res.Err
+		if res.Err != nil {
+
+			return v, res.Err
+		}
+
+		return c.copyOf(v), nil
 	}
+}
+
+// copyOf WithClone 이 있으면 v 의 복사본, 없으면 v.
+func (c *Cache[V]) copyOf(v V) V {
+	if c.clone == nil {
+
+		return v
+	}
+
+	return c.clone(v)
 }
 
 func (c *Cache[V]) store(key string, v V) {
@@ -193,12 +305,14 @@ func (c *Cache[V]) store(key string, v V) {
 func (c *Cache[V]) Delete(key string) {
 
 	c.mu.Lock()
-	if f, ok := c.flights[key]; ok {
+	for _, k := range []string{key, reloadKey(key)} {
+		if f, ok := c.flights[k]; ok {
 
-		f.stale = true
-		delete(c.flights, key)
+			f.stale = true
+			delete(c.flights, k)
+		}
+		c.group.Forget(k)
 	}
-	c.group.Forget(key)
 	c.entries.DropIf(key, func(entry[V]) bool { return true })
 	c.mu.Unlock()
 }

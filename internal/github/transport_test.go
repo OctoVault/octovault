@@ -124,7 +124,7 @@ func TestAuthTransport_DoesNotSendTokenToOtherOrigins(t *testing.T) {
 }
 
 // rate limit 이 아닌 403 은 바디를 소비하지 않고 넘겨야 분류기가 too_large 같은 원인을 읽을 수 있다.
-func TestGateTransport_PassesNonRateLimit403BodyThrough(t *testing.T) {
+func TestDo_PassesNonRateLimit403BodyThrough(t *testing.T) {
 
 	stub := &stubRT{t: t}
 	stub.handler = func(r *http.Request) (*http.Response, error) {
@@ -140,7 +140,7 @@ func TestGateTransport_PassesNonRateLimit403BodyThrough(t *testing.T) {
 	req, err := newRequest(context.Background(), "https://api.github.com/x", "contents", "tok")
 	require.NoError(t, err)
 
-	resp, err := do(hc, req)
+	resp, err := hc.do(req)
 	require.NoError(t, err)
 	defer drainAndClose(resp)
 
@@ -273,6 +273,34 @@ func TestAPIClient_DoesNotFollowRedirectToAnotherOrigin(t *testing.T) {
 	}
 }
 
+// http 로 설정한 API 가 같은 호스트의 https 로 보내면 따라가지 않되, 무엇을 고칠지(GIT_API_URL) 알려 준다.
+func TestAPIClient_HTTPSUpgradeNamesTheFix(t *testing.T) {
+
+	stub := &stubRT{t: t}
+	stub.handler = func(r *http.Request) (*http.Response, error) {
+		if r.URL.Scheme == "http" {
+
+			resp := jsonResp(http.StatusMovedPermanently, nil)
+			resp.Header.Set("Location", "https://ghe.corp"+r.URL.RequestURI())
+			resp.Request = r // http.Transport 처럼 응답에 요청을 단다(Location 을 그 URL 기준으로 푼다).
+
+			return resp, nil
+		}
+
+		return jsonResp(http.StatusOK, []any{}), nil
+	}
+
+	c := NewAccessChecker(AccessOptions{BaseURL: "http://ghe.corp/api/v3", HTTPClient: &http.Client{Transport: stub}})
+
+	err := checkErr(c.CheckAccess(context.Background(), "github.com/acme", "secret-token"))
+	require.True(t, IsAccessDenied(err), "got %v", err)
+	require.Contains(t, err.Error(), "set GIT_API_URL to https")
+	for _, r := range stub.requests {
+
+		require.Equal(t, "http", r.URL.Scheme, "followed the redirect")
+	}
+}
+
 // 다른 origin 의 응답 본문은 values 로 쓰이지 않는다. https 에서 http 로 내려간 뒤 경로 위의 공격자가 돌려준
 // 내용이 ConfigMap/Secret 에 들어가는 경우다.
 func TestFetcher_IgnoresBodyBehindCrossOriginRedirect(t *testing.T) {
@@ -323,7 +351,7 @@ func TestAPIClient_UnknownBaseHost_FollowsNoRedirect(t *testing.T) {
 	req, err := newRequest(context.Background(), "https://api.github.com/x", "contents", "secret-token")
 	require.NoError(t, err)
 
-	resp, err := do(hc, req)
+	resp, err := hc.do(req)
 	require.NoError(t, err)
 	drainAndClose(resp)
 
@@ -356,7 +384,7 @@ func TestDo_CountsOneRequestPerCall_NotPerRedirectHop(t *testing.T) {
 	req, err := newRequest(context.Background(), "https://api.github.com/old", kind, "tok")
 	require.NoError(t, err)
 
-	resp, err := do(hc, req)
+	resp, err := hc.do(req)
 	require.NoError(t, err)
 	drainAndClose(resp)
 
@@ -389,7 +417,7 @@ func TestDo_CountsRateLimitedResponseOnce_NotGateRefusals(t *testing.T) {
 		req, err := newRequest(context.Background(), "https://api.github.com/x", kind, "tok")
 		require.NoError(t, err)
 
-		_, err = do(hc, req)
+		_, err = hc.do(req)
 		_, limited := AsRateLimitError(err)
 		require.True(t, limited)
 	}
@@ -414,4 +442,21 @@ func counterValue(c prometheus.Counter) float64 {
 	_ = c.Write(&m)
 
 	return m.GetCounter().GetValue()
+}
+
+// 성공 응답이 maxResponseBytes 를 넘으면 끝까지 읽지 않고 실패한다. GitHub 의 정상 응답일 수 없는 크기다.
+func TestFetcher_RejectsOversizedResponse(t *testing.T) {
+
+	stub := &stubRT{t: t}
+	stub.handler = func(r *http.Request) (*http.Response, error) {
+
+		return jsonResp(http.StatusOK, contentResp{Encoding: "base64", Content: strings.Repeat("A", maxResponseBytes),
+			SHA: "sha", Path: contentsPath(r)}), nil
+	}
+
+	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}})
+	_, _, err := f.Fetch(context.Background(), mustContentRef(t, ContentSpec{
+		Organization: "github.com/acme", Repository: "repo", Path: "values.yaml",
+	}), "tok")
+	require.ErrorIs(t, err, errResponseTooLarge)
 }

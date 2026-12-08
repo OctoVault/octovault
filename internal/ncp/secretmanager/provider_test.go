@@ -1,6 +1,8 @@
 package ncpsm
 
 import (
+	"github.com/octovault/octovault/internal/extsrc/ttlcache"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,6 +21,8 @@ import (
 	"github.com/octovault/octovault/internal/extsrc"
 	ovmetrics "github.com/octovault/octovault/internal/metrics"
 	"github.com/octovault/octovault/internal/ncp/signer"
+
+	"github.com/octovault/octovault/internal/apierr"
 )
 
 const (
@@ -322,10 +326,11 @@ func TestGetSecret_ErrorClassification(t *testing.T) {
 		{"secret scheduled for deletion", 400, "501007", "scheduled for deletion", false},
 		{"throttled", 429, "", "temporary", true},
 		{"server error", 503, "", "temporary", true},
+		{"request timeout", 408, "", "", true},
 	}
 	for _, tc := range cases {
 		f := &fakeNCP{handle: func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, tc.status, map[string]any{"error": map[string]any{"errorCode": tc.code, "message": "m"}})
+			writeJSON(w, tc.status, map[string]any{"error": map[string]any{"errorCode": tc.code, "message": "server-message"}})
 		}}
 		p := newTestProvider(t, f)
 
@@ -335,7 +340,10 @@ func TestGetSecret_ErrorClassification(t *testing.T) {
 		require.Equal(t, tc.status, apiErr.HTTPStatus, tc.name)
 		require.Equal(t, tc.code, apiErr.Code, tc.name)
 		require.Contains(t, err.Error(), tc.hint, tc.name)
-		require.Equal(t, tc.temporary, apiErr.Temporary(), tc.name)
+		// 일시적인지는 컨트롤러가 읽는 apierr 로 본다. 서버의 message 는 status 요약에 넣지 않고 로그(Detail)에만 남긴다.
+		require.Equal(t, tc.temporary, apierr.IsTemporary(err), tc.name)
+		require.NotContains(t, err.Error(), "server-message", tc.name)
+		require.Contains(t, apierr.Detail(err), "server-message", tc.name)
 	}
 }
 
@@ -424,7 +432,7 @@ func TestGetSecret_FailuresAreNotCached(t *testing.T) {
 func TestCacheEvictionsAreCounted(t *testing.T) {
 
 	f := &fakeNCP{chain: map[string]any{"active": "v"}}
-	p := newTestProvider(t, f, WithCache(CacheOptions{TTL: time.Minute, MaxEntries: 2}))
+	p := newTestProvider(t, f, WithCache(ttlcache.Config{TTL: time.Minute, MaxEntries: 2}))
 
 	counter := ovmetrics.ExternalCacheEvictionsTotal.WithLabelValues(extsrc.ProviderNcpSecretManager)
 	value := func() float64 {
@@ -524,7 +532,7 @@ func TestFetch_DoesNotFollowRedirects(t *testing.T) {
 	require.Zero(t, leaked.Load())
 }
 
-// 큰 오류 응답(예: 게이트웨이의 HTML 오류 페이지)도 APIError 로 분류돼야 Temporary 판단이 된다.
+// 큰 오류 응답(예: 게이트웨이의 HTML 오류 페이지)도 APIError 로 분류돼야 일시적인지 판단된다.
 func TestFetch_LargeErrorBodyIsStillAPIError(t *testing.T) {
 
 	f := &fakeNCP{handle: func(w http.ResponseWriter, _ *http.Request) {
@@ -536,5 +544,5 @@ func TestFetch_LargeErrorBodyIsStillAPIError(t *testing.T) {
 	_, _, err := p.GetSecret(context.Background(), testSecretID, "")
 	var apiErr *APIError
 	require.True(t, errors.As(err, &apiErr))
-	require.True(t, apiErr.Temporary())
+	require.True(t, apierr.IsTemporary(err))
 }

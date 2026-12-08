@@ -4,7 +4,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.23.0
-    octovault.it/schema-revision: "3"
+    octovault.it/schema-revision: "4"
   name: octorepositories.octovault.it
 spec:
   group: octovault.it
@@ -296,6 +296,9 @@ spec:
                   - type
                   type: object
                 type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
               lastHandledReconcileAt:
                 description: LastHandledReconcileAt 마지막으로 처리한 reconcile.octovault.it/requestedAt
                   annotation 의 값.

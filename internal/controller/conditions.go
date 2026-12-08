@@ -1,8 +1,12 @@
 package controller
 
 import (
+	"fmt"
 	"slices"
 	"unicode/utf8"
+
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/events"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -24,14 +28,50 @@ const (
 	ActionDelete = "Delete"
 )
 
-// MaxEventMessageLen 이벤트 메시지의 상한(문자 수). events.k8s.io/v1 의 note 상한(1KB)에 맞춘다. 실패 메시지는
-// status 에 온전히 남으므로 이벤트에는 앞부분만 싣는다.
-const MaxEventMessageLen = 1024
+// MaxEventNoteBytes 이벤트 note 의 상한(바이트). events.k8s.io/v1 은 note 를 바이트로 재서 1024 를 넘으면 이벤트를
+// 거부한다. 문자 수로 자르면 한글처럼 여러 바이트인 문자가 섞인 메시지가 상한을 넘는다. 실패 메시지는 status 에
+// 온전히 남으므로 이벤트에는 앞부분만 싣는다.
+const MaxEventNoteBytes = 1024
 
-// eventMessage 이벤트에 넣을 메시지. 상한을 넘으면 앞부분만 남기고 잘렸다고 표시한다.
-func eventMessage(msg string) string {
+// noteLimitedRecorder 모든 이벤트의 note 를 MaxEventNoteBytes 안으로 자른다. 상한을 넘는 이벤트는 API 서버가 거부하고
+// recorder 는 그 실패를 로그로만 남기므로, 이벤트가 소리 없이 사라진다. 메시지를 만드는 곳마다 자르지 않고 기록하는
+// 길목 하나에서 자른다.
+type noteLimitedRecorder struct {
+	events.EventRecorder
+}
 
-	return truncate(msg, MaxEventMessageLen)
+func (r noteLimitedRecorder) Eventf(regarding, related runtime.Object, eventtype, reason, action, note string, args ...any) {
+
+	r.EventRecorder.Eventf(regarding, related, eventtype, reason, action, "%s",
+		truncateBytes(fmt.Sprintf(note, args...), MaxEventNoteBytes))
+}
+
+// limitEventNotes rec 을 noteLimitedRecorder 로 감싼다. 이미 감쌌거나 nil 이면 그대로 둔다. 컨트롤러의
+// SetupWithManager 가 부른다.
+func limitEventNotes(rec events.EventRecorder) events.EventRecorder {
+	if _, done := rec.(noteLimitedRecorder); done || rec == nil {
+
+		return rec
+	}
+
+	return noteLimitedRecorder{rec}
+}
+
+// truncateBytes msg 가 limit 바이트를 넘으면 앞부분과 truncatedSuffix 를 합쳐 limit 바이트 이하로 만든다. UTF-8
+// 문자 중간에서 자르지 않는다.
+func truncateBytes(msg string, limit int) string {
+	if len(msg) <= limit {
+
+		return msg
+	}
+
+	cut := limit - len(truncatedSuffix)
+	for cut > 0 && !utf8.RuneStart(msg[cut]) {
+
+		cut--
+	}
+
+	return msg[:cut] + truncatedSuffix
 }
 
 // statusMessage status 에 넣을 메시지. 상한을 넘으면 앞부분만 남기고 잘렸다고 표시한다. 메시지는 외부 응답,
@@ -41,7 +81,7 @@ func statusMessage(msg string) string {
 	return truncate(msg, MaxStatusMessageLen)
 }
 
-// truncate msg 가 limit 문자를 넘으면 앞부분과 truncatedSuffix 를 합쳐 limit 문자로 만든다.
+// truncate msg 가 limit 문자(CRD 의 maxLength 가 세는 단위)를 넘으면 앞부분과 truncatedSuffix 를 합쳐 limit 문자로 만든다.
 func truncate(msg string, limit int) string {
 	if utf8.RuneCountInString(msg) <= limit {
 
