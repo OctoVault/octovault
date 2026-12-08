@@ -162,10 +162,15 @@ type OctoRepositoryStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
-	Phase            OctoRepositoryPhase `json:"phase,omitempty"`
-	Message          string              `json:"message,omitempty"`
-	Conditions       []metav1.Condition  `json:"conditions,omitempty"`
-	SyncedSecretName string              `json:"syncedSecretName,omitempty"`
+	Phase   OctoRepositoryPhase `json:"phase,omitempty"`
+	Message string              `json:"message,omitempty"`
+
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+
+	SyncedSecretName string `json:"syncedSecretName,omitempty"`
 
 	// LastHandledReconcileAt 마지막으로 처리한 reconcile.octovault.it/requestedAt annotation 의 값.
 	// +optional
@@ -174,7 +179,7 @@ type OctoRepositoryStatus struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Cluster,shortName=orepo;or
-// +kubebuilder:metadata:annotations="octovault.it/schema-revision=3"
+// +kubebuilder:metadata:annotations="octovault.it/schema-revision=4"
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Owner",type=string,JSONPath=`.spec.organization`
 // +kubebuilder:printcolumn:name="Secret",type=string,JSONPath=`.spec.credentialsRef.name`
