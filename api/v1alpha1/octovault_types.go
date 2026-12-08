@@ -90,8 +90,11 @@ type OctoVaultSpec struct {
 	// +kubebuilder:validation:Pattern=^[A-Za-z0-9._\/\-]+$
 	GitRef string `json:"gitRef,omitempty"`
 
-	// 적용 대상 리소스 이름/네임스페이스
+	// 적용 대상 리소스 이름/네임스페이스. ConfigMap/Secret 이름이므로 DNS-1123 subdomain 이어야 한다(253자 이하,
+	// 소문자, 숫자, '-', '.'). 다른 이름은 API 서버가 대상을 만들 때 거부해, 받아 두어도 동기화되지 않는다.
 	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	TargetName string `json:"targetName"`
 
 	// TargetNamespace Deprecated: 대상은 언제나 OctoVault 의 네임스페이스에 만든다. 호환을 위해 비었거나 그
@@ -107,6 +110,7 @@ type OctoVaultSpec struct {
 	// +optional
 	// +kubebuilder:default="5m"
 	// +kubebuilder:validation:Pattern=^([0-9]+(s|m|h))+$
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="pollInterval is out of range"
 	PollInterval string `json:"pollInterval,omitempty"`
 }
 
@@ -124,6 +128,8 @@ type OctoVaultStatus struct {
 	Message string `json:"message,omitempty"`
 
 	// +optional
+	// +listType=map
+	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
 	// LastSyncedTime 지금의 동기화 결과(리비전, 대상, 외부 참조, Ready)를 처음 기록한 시각. 같은 결과를
@@ -163,7 +169,7 @@ type OctoVaultStatus struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Namespaced,shortName=ov;ovl
-// +kubebuilder:metadata:annotations="octovault.it/schema-revision=3"
+// +kubebuilder:metadata:annotations="octovault.it/schema-revision=4"
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="OctoRepositoryRef",type=string,JSONPath=`.spec.octoRepositoryRef.name`
 // +kubebuilder:printcolumn:name="Repo",type=string,JSONPath=`.spec.repository`

@@ -370,6 +370,13 @@ controller:
 
 Breaking changes to check before upgrading:
 
+- **The CRDs must be upgraded first (schema revision 4).** Revision 4 rejects at admission what could never sync:
+  a `spec.targetName` that is not a valid ConfigMap/Secret name (DNS-1123 subdomain: lowercase letters, digits,
+  `-` and `.`, at most 253 characters) and a `spec.pollInterval` too large to be a duration. `status.conditions`
+  is now a map keyed by `type`. Existing objects keep working: Kubernetes only checks the new rules on fields that
+  change. The controller refuses to start until both CRDs carry `octovault.it/schema-revision: "4"`; apply
+  `charts/octovault/crds/` before the new controller.
+
 - **Invalid environment settings stop the controller.** A value that could not be read used to fall back to the
   default without notice (`AWS_SM_TTL=30` ran with `1m`, `MAX_WORKERS=four` with `1`, an oversized cache size was
   capped); the controller now refuses to start and names each bad variable. `controller.env` takes only the keys
