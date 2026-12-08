@@ -244,17 +244,22 @@ func TestOctoVault_TypeSwitch_SecretMissingFromMetadataCacheIsStillCleaned(t *te
 	assert.True(t, err != nil && client.IgnoreNotFound(err) == nil, "the previous Secret must be deleted even if the metadata cache cannot see it")
 }
 
-func TestStaleSecretExpected(t *testing.T) {
+// 남은 대상이 있을 법한지는 종류와 상관없는 규칙이다: 이전 출력이 그 종류였거나 지난 정리가 실패했다.
+func TestStaleTargetExpected(t *testing.T) {
 
 	ov := &octovaultv1alpha1.OctoVault{}
-	assert.False(t, staleSecretExpected(ov))
+	assert.False(t, staleTargetExpected(ov, secretKind{}))
+	assert.False(t, staleTargetExpected(ov, configMapKind{}))
 
 	ov.Status.ResolvedType = "Secret"
-	assert.True(t, staleSecretExpected(ov))
+	assert.True(t, staleTargetExpected(ov, secretKind{}))
+	assert.False(t, staleTargetExpected(ov, configMapKind{}))
 
 	ov.Status.ResolvedType = string(octovaultv1alpha1.OutputConfigMap)
+	assert.True(t, staleTargetExpected(ov, configMapKind{}))
+
 	ov.Status.Conditions = []metav1.Condition{{Type: CondReady, Reason: ReasonStaleTargetCleanupFailed}}
-	assert.True(t, staleSecretExpected(ov))
+	assert.True(t, staleTargetExpected(ov, secretKind{}))
 }
 
 // metadataSecretCache fake client 의 Secret 메타데이터를 돌려주는 메타데이터 캐시. Get 횟수를 센다.

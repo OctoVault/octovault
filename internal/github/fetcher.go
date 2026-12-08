@@ -3,9 +3,7 @@ package github
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,7 +12,6 @@ import (
 	"net/url"
 	"path"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/octovault/octovault/internal/lru"
@@ -25,6 +22,13 @@ import (
 // 바디를 끝까지 읽지 않으면 Go transport 가 커넥션을 재사용하지 않으므로
 // 오류 경로에서도 반드시 드레인해야 한다.
 const maxErrorBodyBytes = 4 << 10
+
+// 요청 종류. 메트릭 라벨이자, 응답을 어떻게 해석할지 정하는 데 쓴다.
+const (
+	kindContents = "contents"
+	kindSchema   = "schema"
+	kindCommits  = "commits"
+)
 
 // errNotFound 요청한 경로가 저장소에 없다(404).
 var errNotFound = errors.New("404 not found")
@@ -52,8 +56,10 @@ type Options struct {
 	// DisableConditionalRequests true 면 If-None-Match 를 보내지 않는다. 디버깅용.
 	DisableConditionalRequests bool
 
-	// Now 테스트 주입용. nil 이면 time.Now.
-	Now func() time.Time
+	// RateLimitGate 토큰별 rate limit 기억. AccessChecker 와 같은 값을 넘기면 한쪽이 받은 제한을 함께 지킨다.
+	// nil 이면 실제 시계를 쓰는 이 Fetcher 전용 게이트를 만든다. 시계는 게이트가 가진다. 테스트는
+	// NewRateLimitGate(가짜 시계)를 넘긴다.
+	RateLimitGate *RateLimitGate
 }
 
 type Fetcher struct {
@@ -61,18 +67,9 @@ type Fetcher struct {
 	httpClient         *http.Client
 	schemaFileName     string
 	ref                string
-	userAgent          string
 	revisionFromCommit bool
 	conditional        bool
 	cache              *lru.Cache[etagEntry]
-	now                func() time.Time
-
-	// limited 토큰 지문 → rate limit 이 풀리는 시각까지의 마지막 거절.
-	// 그 전에는 GitHub 를 다시 부르지 않는다. 대상 변경 이벤트나 status 기록 재시도처럼
-	// poll 주기와 무관하게 reconcile 이 돌아도 한도가 풀리기 전에는 요청이 나가지 않는다.
-	limitedMu sync.Mutex
-	limited   map[string]*RateLimitError
-	limitedAt map[string]time.Time
 }
 
 // etagEntry 조건부 요청에 필요한 ETag 와, 304 응답 시 되돌려줄 원본 바디.
@@ -104,24 +101,22 @@ func NewFetcher(opts Options) *Fetcher {
 		ua = "octovault-operator"
 	}
 
-	nowFn := opts.Now
-	if nowFn == nil {
+	// rate limit 에 걸린 토큰은 리셋 전까지 GitHub 를 다시 부르지 않는다. 대상 변경 이벤트나 status 기록
+	// 재시도처럼 poll 주기와 무관하게 reconcile 이 돌아도 한도가 풀리기 전에는 요청이 나가지 않는다.
+	gate := opts.RateLimitGate
+	if gate == nil {
 
-		nowFn = time.Now
+		gate = NewRateLimitGate(nil)
 	}
 
 	return &Fetcher{
 		baseURL:            base,
-		httpClient:         hc,
+		httpClient:         newAPIClient(hc, base, ua, gate),
 		schemaFileName:     strings.TrimSpace(opts.SchemaFileName),
 		ref:                strings.TrimSpace(opts.Ref),
-		userAgent:          ua,
 		revisionFromCommit: opts.RevisionFromCommit,
 		conditional:        !opts.DisableConditionalRequests,
 		cache:              lru.New[etagEntry](opts.CacheEntries),
-		now:                nowFn,
-		limited:            map[string]*RateLimitError{},
-		limitedAt:          map[string]time.Time{},
 	}
 }
 
@@ -151,7 +146,7 @@ func (f *Fetcher) Fetch(ctx context.Context, org, repo, filePath, ref, token str
 	// 1) values.yaml
 	contentURL := f.contentURL(owner, repoName, fp, refParam)
 
-	values, blobSHA, err := f.fetchContentBase64(ctx, contentRequest{url: contentURL, token: token, kind: "contents"})
+	values, blobSHA, err := f.fetchContentBase64(ctx, contentRequest{url: contentURL, token: token, kind: kindContents})
 	if err != nil {
 
 		return nil, nil, "", fmt.Errorf("fetch values.yaml failed: %w", err)
@@ -166,7 +161,7 @@ func (f *Fetcher) Fetch(ctx context.Context, org, repo, filePath, ref, token str
 
 		// 스키마 파일이 없으면(404) 검증 없이 진행한다. 그 밖의 오류(1MB 초과, symlink, 권한, rate limit)를
 		// 무시하면 검증이 아무 표시 없이 꺼지므로 동기화를 실패시킨다.
-		s, _, sErr := f.fetchContentBase64(ctx, contentRequest{url: schemaURL, token: token, kind: "schema"})
+		s, _, sErr := f.fetchContentBase64(ctx, contentRequest{url: schemaURL, token: token, kind: kindSchema})
 		switch {
 		case sErr == nil:
 			schema = s
@@ -176,21 +171,61 @@ func (f *Fetcher) Fetch(ctx context.Context, org, repo, filePath, ref, token str
 	}
 
 	// 3) revision — 기본은 blob SHA. RevisionFromCommit 일 때만 커밋을 추가 조회한다.
+	//
+	// 커밋 조회가 실패해도 blob SHA 로 대신하지 않는다. revision 은 대상의 라벨이 되므로, 조회가 한 번
+	// 실패할 때마다 commit SHA 와 blob SHA 를 오가며 내용이 같아도 대상을 갱신하고 롤아웃을 일으킨다.
+	// 그렇다고 동기화까지 실패시키지도 않는다. 내용은 이미 받았고, 커밋 조회는 revision 표시를 위한 부가
+	// 정보일 뿐이다. 내용과 함께 RevisionLookupError 를 돌려주고, revision 을 어떻게 기록할지는 이전에
+	// 적용한 내용을 아는 컨트롤러가 정한다.
 	rev := blobSHA
 	if f.revisionFromCommit {
-		if sha, cErr := f.fetchLatestCommitSHA(ctx, commitRequest{
+
+		sha, cErr := f.fetchLatestCommitSHA(ctx, commitRequest{
 			owner: owner,
 			repo:  repoName,
 			path:  fp,
 			ref:   refParam,
 			token: token,
-		}); cErr == nil && sha != "" {
+		})
+		if cErr != nil {
 
-			rev = sha
+			return values, schema, "", &RevisionLookupError{Err: cErr}
 		}
+
+		rev = sha
 	}
 
 	return values, schema, rev, nil
+}
+
+// RevisionLookupError 내용은 받았지만 커밋 revision 을 알아내지 못했다(RevisionFromCommit).
+//
+// Fetch 는 이 에러를 받은 내용과 함께 돌려준다. 호출자는 내용을 그대로 동기화하고 revision 만 미확정으로
+// 다뤄야 한다. 커밋 조회 실패로 동기화를 막으면 부가 정보 하나 때문에 values.yaml 변경이 반영되지 않는다.
+type RevisionLookupError struct {
+	Err error
+}
+
+func (e *RevisionLookupError) Error() string {
+
+	return "commit revision lookup failed: " + e.Err.Error()
+}
+
+func (e *RevisionLookupError) Unwrap() error {
+
+	return e.Err
+}
+
+// AsRevisionLookupError 에러 체인에서 RevisionLookupError 를 꺼낸다.
+func AsRevisionLookupError(err error) (*RevisionLookupError, bool) {
+
+	var rle *RevisionLookupError
+	if errors.As(err, &rle) {
+
+		return rle, true
+	}
+
+	return nil, false
 }
 
 func (f *Fetcher) contentURL(owner, repo, fp, refParam string) string {
@@ -285,7 +320,7 @@ func (f *Fetcher) fetchLatestCommitSHA(ctx context.Context, cr commitRequest) (s
 
 	u += "?" + v.Encode()
 
-	body, err := f.doJSON(ctx, contentRequest{url: u, token: cr.token, kind: "commits"})
+	body, err := f.doJSON(ctx, contentRequest{url: u, token: cr.token, kind: kindCommits})
 	if err != nil {
 
 		return "", err
@@ -297,34 +332,25 @@ func (f *Fetcher) fetchLatestCommitSHA(ctx context.Context, cr commitRequest) (s
 		return "", err
 	}
 
-	if len(commits) > 0 && commits[0].SHA != "" {
+	if len(commits) == 0 || commits[0].SHA == "" {
 
-		return commits[0].SHA, nil
+		return "", fmt.Errorf("no commit found for path %q", cr.path)
 	}
 
-	return "", nil
+	return commits[0].SHA, nil
 }
 
-// doJSON 조건부 요청과 rate limit 관측을 담당하는 단일 진입점.
+// doJSON 조건부 요청을 담당하는 단일 진입점. 헤더, rate limit, 메트릭은 transport 체인이 맡는다.
 // 200 이면 바디를 ETag 와 함께 캐시하고, 304 면 캐시된 바디를 되돌려준다.
 func (f *Fetcher) doJSON(ctx context.Context, cr contentRequest) ([]byte, error) {
 
-	if rle := f.stillLimited(cr.token); rle != nil {
-
-		return nil, rle
-	}
-
-	key := credentialScopedKey(cr.url, cr.token)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cr.url, nil)
+	req, err := newRequest(ctx, cr.url, cr.kind, cr.token)
 	if err != nil {
 
 		return nil, err
 	}
 
-	req.Header.Set("Authorization", "Bearer "+cr.token)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", f.userAgent)
+	key := fingerprintOf(cr.token).scopedKey(cr.url)
 
 	cached, hasCached := f.cache.Get(key)
 	if f.conditional && hasCached {
@@ -332,18 +358,12 @@ func (f *Fetcher) doJSON(ctx context.Context, cr contentRequest) ([]byte, error)
 		req.Header.Set("If-None-Match", cached.etag)
 	}
 
-	resp, err := f.httpClient.Do(req)
+	resp, err := do(f.httpClient, req)
 	if err != nil {
 
 		return nil, err
 	}
-	defer func() {
-		// 커넥션 재사용을 위해 남은 바디를 버린다.
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBodyBytes))
-		_ = resp.Body.Close()
-	}()
-
-	observeRateLimit(cr.kind, cr.token, resp)
+	defer drainAndClose(resp)
 
 	switch resp.StatusCode {
 	case http.StatusOK:
@@ -372,45 +392,22 @@ func (f *Fetcher) doJSON(ctx context.Context, cr contentRequest) ([]byte, error)
 		f.cache.Drop(key)
 
 		return nil, errors.New("304 not modified but no cached body available")
-
-	case http.StatusNotFound:
-		return nil, fmt.Errorf("%w: %s", errNotFound, cr.url)
-
-	case http.StatusUnauthorized:
-		return nil, errors.New("401 unauthorized")
-
-	case http.StatusForbidden, http.StatusTooManyRequests:
-		return nil, f.limitOrPermissionError(cr, resp)
-
-	default:
-		return nil, fmt.Errorf("%d unexpected", resp.StatusCode)
-	}
-}
-
-// limitOrPermissionError 403/429 를 rate limit 과 권한 오류로 구분해 반환한다.
-func (f *Fetcher) limitOrPermissionError(cr contentRequest, resp *http.Response) error {
-
-	peek, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
-
-	if rle, limited := rateLimitErrorFrom(cr.kind, resp, peek, f.now()); limited {
-
-		f.rememberLimit(cr.token, rle)
-		return rle
 	}
 
-	// 기본 미디어 타입으로 1MB 를 넘는 파일을 요청하면 GitHub 는 403 과 함께 code "too_large" 를 돌려준다.
-	// 권한 문제로 보고하면 원인을 찾기 어렵다.
-	if resp.StatusCode == http.StatusForbidden && bytes.Contains(peek, []byte("too_large")) {
+	// 1MB 초과는 파일 내용을 받는 요청에서만 생긴다. 공통 분류기에 두면 접근 프로브나 /commits 의 403 까지
+	// 파일 크기 문제로 보고한다.
+	if resp.StatusCode == http.StatusForbidden && (cr.kind == kindContents || cr.kind == kindSchema) && isTooLarge(resp) {
 
-		return errors.New("file is larger than 1MB: GitHub's contents API does not return it inline, and a ConfigMap or Secret cannot exceed 1MiB")
+		return nil, errTooLarge
 	}
 
-	if resp.StatusCode == http.StatusForbidden {
+	err = responseError(resp)
+	if errors.Is(err, errNotFound) {
 
-		return errors.New("403 forbidden: token lacks access to the resource")
+		return nil, fmt.Errorf("%w: %s", err, cr.url)
 	}
 
-	return fmt.Errorf("%d unexpected", resp.StatusCode)
+	return nil, err
 }
 
 func (f *Fetcher) apiURL(p string) string {
@@ -470,64 +467,4 @@ type contentResp struct {
 
 type commitResp struct {
 	SHA string `json:"sha"`
-}
-
-// rememberLimit 이 토큰은 RetryAfter 가 지날 때까지 다시 부르지 않는다.
-func (f *Fetcher) rememberLimit(token string, rle *RateLimitError) {
-
-	cred := limitKey(token)
-	now := f.now()
-
-	f.limitedMu.Lock()
-	defer f.limitedMu.Unlock()
-
-	// 다시 쓰이지 않는 토큰의 기록이 쌓이지 않도록, 새로 넣을 때 이미 풀린 기록을 지운다.
-	for k, until := range f.limitedAt {
-		if !until.After(now) {
-
-			delete(f.limited, k)
-			delete(f.limitedAt, k)
-		}
-	}
-
-	f.limited[cred] = rle
-	f.limitedAt[cred] = now.Add(rle.RetryAfter)
-}
-
-// limitKey rate limit 기억의 키. 메트릭 라벨용 지문(credentialLabel, 32비트)은 짧아서 두 토큰이 겹치면
-// 다른 토큰까지 막히므로, 전체 해시를 쓴다. 토큰 원문은 남기지 않는다.
-func limitKey(token string) string {
-
-	sum := sha256.Sum256([]byte(token))
-
-	return hex.EncodeToString(sum[:])
-}
-
-// stillLimited 이 토큰이 아직 rate limit 에 걸려 있으면, 요청을 보내지 않고 돌려줄 에러.
-// 남은 시간을 RetryAfter 로 다시 계산한다. 풀렸으면 기록을 지우고 nil.
-func (f *Fetcher) stillLimited(token string) *RateLimitError {
-
-	cred := limitKey(token)
-
-	f.limitedMu.Lock()
-	defer f.limitedMu.Unlock()
-
-	until, ok := f.limitedAt[cred]
-	if !ok {
-
-		return nil
-	}
-
-	remaining := until.Sub(f.now())
-	if remaining <= 0 {
-
-		delete(f.limited, cred)
-		delete(f.limitedAt, cred)
-		return nil
-	}
-
-	cached := *f.limited[cred]
-	cached.RetryAfter = clampBackoff(remaining)
-
-	return &cached
 }

@@ -314,6 +314,12 @@ func isName(ref string) bool {
 	return len(ref) <= maxNameLen
 }
 
+// IsSecretIDRef ref 를 이름이 아니라 시크릿 ID 로 읽는지(이름은 15자 이하). 허용 목록처럼 이 provider 가
+// 무엇을 읽을지 미리 판단하는 곳이 같은 기준을 쓰게 한다.
+func IsSecretIDRef(ref string) bool {
+	return !isName(ref)
+}
+
 // isStaleTarget 서비스가 시크릿이 없다(501001)거나 지금 상태로는 읽을 수 없다(501007)고 답했다. 게이트웨이의
 // 경로 없음(300)은 엔드포인트 문제라 들지 않는다.
 func isStaleTarget(err error) bool {
@@ -383,6 +389,9 @@ func (p *Provider) lookupNames(ctx context.Context) (map[string]listedSecret, er
 	return names, err
 }
 
+// codeSuccess 성공 응답(목록, 상세, 값)의 code 값.
+const codeSuccess = "SUCCESS"
+
 type listResponse struct {
 	Code string `json:"code"`
 	Data struct {
@@ -449,7 +458,7 @@ func (p *Provider) listOnce(ctx context.Context, key signer.Key) (map[string]lis
 
 			return nil, false, err
 		}
-		if out.Code != "SUCCESS" {
+		if out.Code != codeSuccess {
 
 			return nil, false, fmt.Errorf("ncp sm: list secrets: unexpected response code %q", out.Code)
 		}
@@ -531,7 +540,7 @@ func (p *Provider) fetch(ctx context.Context, id string) (secretEntry, error) {
 
 		return secretEntry{}, err
 	}
-	if detail.Code != "SUCCESS" {
+	if detail.Code != codeSuccess {
 
 		return secretEntry{}, fmt.Errorf("ncp sm: secret %q: unexpected detail response code %q", id, detail.Code)
 	}
@@ -551,7 +560,7 @@ func (p *Provider) fetch(ctx context.Context, id string) (secretEntry, error) {
 
 		return secretEntry{}, err
 	}
-	if values.Code != "SUCCESS" {
+	if values.Code != codeSuccess {
 
 		return secretEntry{}, fmt.Errorf("ncp sm: secret %q: unexpected response code %q", id, values.Code)
 	}
@@ -623,11 +632,6 @@ func (p *Provider) getJSON(ctx context.Context, key signer.Key, id, path string,
 	}
 
 	return nil
-}
-
-// ExtractJSONKey 패키지 함수 ExtractJSONKey 와 같다.
-func (p *Provider) ExtractJSONKey(value []byte, jsonKey string) ([]byte, error) {
-	return ExtractJSONKey(value, jsonKey)
 }
 
 // ExtractJSONKey NCP 시크릿 값은 평평한 JSON key-value 다(키와 값 모두 문자열). 그래서 jsonKey 를 먼저

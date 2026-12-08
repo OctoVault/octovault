@@ -59,9 +59,13 @@ spec:
                 description: |-
                   AllowedNamespaces lists the namespaces whose OctoVaults may use this OctoRepository.
                   The credentials can read every repository the token can, so restrict this in
-                  multi-tenant clusters. When empty, OctoVaults in any namespace may use it.
+                  multi-tenant clusters. Entries are exact namespace names; "*" allows every namespace.
+                  When empty, OctoVaults in any namespace may use it, unless the controller runs with
+                  --require-allowed-namespaces, in which case an empty list allows no namespace.
                 items:
+                  maxLength: 63
                   minLength: 1
+                  pattern: ^(\*|[a-z0-9]([-a-z0-9]*[a-z0-9])?)$
                   type: string
                 type: array
                 x-kubernetes-list-type: set
@@ -78,6 +82,131 @@ spec:
                 required:
                 - name
                 - namespace
+                type: object
+              externalSecrets:
+                description: |-
+                  ExternalSecrets limits which external secrets the values.yaml files fetched with this
+                  OctoRepository may reference, per provider and per namespace. Without it, anyone who can
+                  edit such a values.yaml can read any secret the controller's cloud identity can read.
+                  An absent or empty list allows every name for that provider, unless the controller runs
+                  with --require-external-secret-allowlist, in which case it allows none.
+                  Every entry names the namespaces it applies to, so tenants that share one OctoRepository
+                  can be given different secrets. The lists do not tell apart the repositories an
+                  OctoVault in the same namespace fetches from.
+                properties:
+                  awsParameterStore:
+                    description: AwsParameterStore entries for AwsParameterStore items
+                      (a parameter name or ARN, as written).
+                    items:
+                      description: |-
+                        ExternalSecretRule allows the external secrets whose name matches Pattern to the OctoVaults
+                        in Namespaces.
+                      properties:
+                        namespaces:
+                          description: |-
+                            Namespaces the entry applies to: exact namespace names, or "*" for every namespace the
+                            OctoRepository's allowedNamespaces lets in. Required, so that an entry written for one
+                            tenant is not opened to the other namespaces sharing the OctoRepository by accident.
+                          items:
+                            maxLength: 63
+                            minLength: 1
+                            pattern: ^(\*|[a-z0-9]([-a-z0-9]*[a-z0-9])?)$
+                            type: string
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: set
+                        pattern:
+                          description: |-
+                            Pattern the item's name must match (see ExternalSecretsAllowlist). "**" is only allowed at
+                            the end, with no glob characters before it.
+                          maxLength: 2048
+                          minLength: 1
+                          pattern: ^([^*?\[\\]*\*\*|(\*?[^*])*\*?)$
+                          type: string
+                      required:
+                      - namespaces
+                      - pattern
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - pattern
+                    x-kubernetes-list-type: map
+                  awsSecretsManager:
+                    description: AwsSecretsManager entries for AwsSecretManager items
+                      (a secret name or ARN, as written).
+                    items:
+                      description: |-
+                        ExternalSecretRule allows the external secrets whose name matches Pattern to the OctoVaults
+                        in Namespaces.
+                      properties:
+                        namespaces:
+                          description: |-
+                            Namespaces the entry applies to: exact namespace names, or "*" for every namespace the
+                            OctoRepository's allowedNamespaces lets in. Required, so that an entry written for one
+                            tenant is not opened to the other namespaces sharing the OctoRepository by accident.
+                          items:
+                            maxLength: 63
+                            minLength: 1
+                            pattern: ^(\*|[a-z0-9]([-a-z0-9]*[a-z0-9])?)$
+                            type: string
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: set
+                        pattern:
+                          description: |-
+                            Pattern the item's name must match (see ExternalSecretsAllowlist). "**" is only allowed at
+                            the end, with no glob characters before it.
+                          maxLength: 2048
+                          minLength: 1
+                          pattern: ^([^*?\[\\]*\*\*|(\*?[^*])*\*?)$
+                          type: string
+                      required:
+                      - namespaces
+                      - pattern
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - pattern
+                    x-kubernetes-list-type: map
+                  ncpSecretManager:
+                    description: |-
+                      NcpSecretManager entries for NcpSecretManager items. Patterns match the value written in
+                      `name`, which is either a secret name or a secret ID: an item that references a secret by
+                      ID is allowed only by an entry equal to that ID.
+                    items:
+                      description: |-
+                        ExternalSecretRule allows the external secrets whose name matches Pattern to the OctoVaults
+                        in Namespaces.
+                      properties:
+                        namespaces:
+                          description: |-
+                            Namespaces the entry applies to: exact namespace names, or "*" for every namespace the
+                            OctoRepository's allowedNamespaces lets in. Required, so that an entry written for one
+                            tenant is not opened to the other namespaces sharing the OctoRepository by accident.
+                          items:
+                            maxLength: 63
+                            minLength: 1
+                            pattern: ^(\*|[a-z0-9]([-a-z0-9]*[a-z0-9])?)$
+                            type: string
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-type: set
+                        pattern:
+                          description: |-
+                            Pattern the item's name must match (see ExternalSecretsAllowlist). "**" is only allowed at
+                            the end, with no glob characters before it.
+                          maxLength: 2048
+                          minLength: 1
+                          pattern: ^([^*?\[\\]*\*\*|(\*?[^*])*\*?)$
+                          type: string
+                      required:
+                      - namespaces
+                      - pattern
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - pattern
+                    x-kubernetes-list-type: map
                 type: object
               organization:
                 description: Organization is the GitHub organization or user that
@@ -152,6 +281,12 @@ spec:
                 type: string
               message:
                 type: string
+              observedGeneration:
+                description: |-
+                  ObservedGeneration 이 status 를 계산한 OctoRepository 의 metadata.generation.
+                  metadata.generation 과 다르면 status 가 아직 최신 spec 을 반영하지 않은 것이다.
+                format: int64
+                type: integer
               phase:
                 type: string
               syncedSecretName:

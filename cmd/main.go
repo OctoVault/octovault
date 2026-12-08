@@ -80,6 +80,8 @@ func main() {
 	var secureMetrics bool
 	var enableHTTP2 bool
 	var maxWorkers int
+	var requireAllowedNamespaces bool
+	var requireExternalSecretAllowlist bool
 	var tlsOpts []func(*tls.Config)
 
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
@@ -101,6 +103,14 @@ func main() {
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
 	flag.IntVar(&maxWorkers, "max-workers", 1,
 		"Number of workers for each controller.")
+	flag.BoolVar(&requireAllowedNamespaces, "require-allowed-namespaces", false,
+		"If set, an OctoRepository with an empty spec.allowedNamespaces may not be used from any namespace "+
+			"(list \"*\" to allow every namespace). Also enabled by REQUIRE_ALLOWED_NAMESPACES=true.")
+	flag.BoolVar(&requireExternalSecretAllowlist, "require-external-secret-allowlist", false,
+		"If set, an external secret is fetched only if the OctoRepository's spec.externalSecrets has an entry for its "+
+			"provider whose pattern matches the name and whose namespaces include the OctoVault's namespace "+
+			"(pattern \"**\" allows every name, namespace \"*\" every namespace). Also enabled by "+
+			"REQUIRE_EXTERNAL_SECRET_ALLOWLIST=true.")
 
 	opts := zap.Options{
 		Development: true,
@@ -128,6 +138,22 @@ func main() {
 	}
 
 	ovMaxWorkers := resolveWorkers(maxWorkers, "MAX_WORKERS", 1)
+
+	requireNamespaces, err := securityToggle(requireAllowedNamespaces, os.Getenv, "REQUIRE_ALLOWED_NAMESPACES")
+	if err != nil {
+
+		setupLog.Error(err, "invalid security setting")
+		os.Exit(1)
+	}
+	requireSecretAllowlist, err := securityToggle(requireExternalSecretAllowlist, os.Getenv,
+		"REQUIRE_EXTERNAL_SECRET_ALLOWLIST")
+	if err != nil {
+
+		setupLog.Error(err, "invalid security setting")
+		os.Exit(1)
+	}
+	setupLog.Info("OctoRepository access policy",
+		"requireAllowedNamespaces", requireNamespaces, "requireExternalSecretAllowlist", requireSecretAllowlist)
 
 	// Create watchers for metrics and webhooks certificates
 	var metricsCertWatcher, webhookCertWatcher *certwatcher.CertWatcher
@@ -286,10 +312,15 @@ func main() {
 	// GitHub 프로브는 최대 1회만 발생한다.
 	credTTL := controller.ParseDurationOr(os.Getenv("GIT_CRED_TTL"), github.DefaultAccessTTL)
 
+	// GitHub 의 rate limit 은 토큰 단위이고 OctoVault 는 OctoRepository 의 토큰을 그대로 쓴다.
+	// 검증기와 fetcher 가 기억을 공유해야 한쪽이 받은 제한을 다른 쪽도 리셋 전까지 지킨다.
+	rateLimitGate := github.NewRateLimitGate(nil)
+
 	orgChecker := github.NewAccessChecker(github.AccessOptions{
-		BaseURL:   gitBase,
-		UserAgent: gitUA,
-		TTL:       credTTL,
+		BaseURL:       gitBase,
+		UserAgent:     gitUA,
+		TTL:           credTTL,
+		RateLimitGate: rateLimitGate,
 	})
 
 	if err := (&controller.OctoRepositoryReconciler{
@@ -331,6 +362,7 @@ func main() {
 		Ref:                gitRef,
 		UserAgent:          gitUA,
 		RevisionFromCommit: revisionFromCommit,
+		RateLimitGate:      rateLimitGate,
 	})
 
 	setupLog.Info("github fetcher configured",
@@ -349,7 +381,8 @@ func main() {
 	// 인터페이스에 넣으면 nil 이 아닌 인터페이스가 되어, 컨트롤러의 "설정되지 않음" 확인을 지나쳐
 	// nil 포인터로 호출하다 panic 난다.
 	var awsSMProv controller.AwsSecretsProvider
-	if p, err := awssm.New(context.Background(), region, awssm.CacheOptions{TTL: AwsSMTtl, MaxEntries: awsCacheMax}); err != nil {
+	smOpts := awssm.CacheOptions{TTL: AwsSMTtl, MaxEntries: awsCacheMax}
+	if p, err := awssm.New(context.Background(), region, smOpts); err != nil {
 
 		setupLog.Error(err, "AWS Secrets Manager provider init failed; AwsSecretManager type will be unavailable")
 	} else {
@@ -358,7 +391,8 @@ func main() {
 	}
 
 	var awsPSProv controller.AwsParamProvider
-	if p, err := awsps.New(context.Background(), region, awsps.CacheOptions{TTL: AwsPSTtl, MaxEntries: awsCacheMax}); err != nil {
+	psOpts := awsps.CacheOptions{TTL: AwsPSTtl, MaxEntries: awsCacheMax}
+	if p, err := awsps.New(context.Background(), region, psOpts); err != nil {
 
 		setupLog.Error(err, "AWS Parameter Store provider init failed; AwsParameterStore type will be unavailable")
 	} else {
@@ -398,6 +432,9 @@ func main() {
 
 		Validator:  validator,
 		DefaultRef: gitRef,
+
+		RequireAllowedNamespaces:       requireNamespaces,
+		RequireExternalSecretAllowlist: requireSecretAllowlist,
 
 		SecretCache: mgr.GetCache(),
 
@@ -525,7 +562,8 @@ func cacheMaxEntriesEnv(getenv func(string) string, key string) int {
 	n, ok := positiveIntEnv(getenv, key, ttlcache.DefaultMaxEntries)
 	if !ok {
 
-		setupLog.Info(key+" is not a positive integer; using the default", "value", getenv(key), "default", ttlcache.DefaultMaxEntries)
+		setupLog.Info(key+" is not a positive integer; using the default",
+			"value", getenv(key), "default", ttlcache.DefaultMaxEntries)
 	}
 	if n > maxExternalCacheEntries {
 
@@ -552,6 +590,19 @@ func positiveIntEnv(getenv func(string) string, key string, def int) (int, bool)
 	}
 
 	return def, false
+}
+
+// securityToggle 플래그나 환경 변수 중 하나라도 true 면 켜진다. 보안을 강화하는 설정이라, 한쪽에서 켠 것을
+// 다른 쪽이 끄지 못하게 한다(fail-closed). 환경 변수가 bool 이 아니면 에러다(boolEnv): 오타로 조용히 꺼지면 안 된다.
+func securityToggle(flagVal bool, getenv func(string) string, envKey string) (bool, error) {
+
+	envVal, err := boolEnv(getenv, envKey)
+	if err != nil {
+
+		return false, err
+	}
+
+	return flagVal || envVal, nil
 }
 
 // resolveWorkers: env(>0) flag(>0) > def

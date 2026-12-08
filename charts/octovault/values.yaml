@@ -77,6 +77,9 @@ controller:
     GIT_REF: "main" # empty if you want to use default branch
     # true 로 두면 observedRevision 을 커밋 SHA 로 기록하되 폴링마다 GitHub 요청이
     # 1개 추가된다. false 면 contents 응답에 포함된 blob SHA 를 그대로 쓴다.
+    # 커밋 조회가 실패해도 values 는 동기화된다(blob SHA 로 대신하지 않음). 적용할 내용이
+    # 그대로면 이전 revision 을 유지하고, 바뀌었으면 revision 을 "unresolved" 로 기록했다가
+    # 다음 조회가 성공하면 커밋 SHA 로 바꾼다. 그동안 Ready reason 은 RevisionUnresolved.
     GIT_REVISION_FROM_COMMIT: "false"
     # values.yaml 과 함께 조회할 스키마 파일명. 비우면 요청하지 않는다.
     # 스키마 검증기가 주입되기 전까지는 비워 둘 것. 현재 빌드에는 검증기가 없어 값을 넣어도

@@ -51,7 +51,7 @@ func TestLive_GetSecret(t *testing.T) {
 
 	if k := os.Getenv("NCP_LIVE_JSON_KEY"); k != "" {
 
-		out, err := p.ExtractJSONKey(v, k)
+		out, err := ExtractJSONKey(v, k)
 		require.NoError(t, err)
 		t.Logf("jsonKey=%q value length=%d", k, len(out))
 	}
