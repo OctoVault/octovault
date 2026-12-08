@@ -98,7 +98,7 @@ func truncate(msg string, limit int) string {
 // generation 은 이 condition 을 계산한 객체의 metadata.generation 이다(ObservedGeneration).
 //
 // 입력 슬라이스는 건드리지 않는다. 제자리에서 고치면 호출자가 들고 있는 이전 상태까지
-// 바뀌어, 이전/다음 상태를 비교하는 statusEqual 류가 변경을 감지하지 못한다.
+// 바뀌어, 이전/다음 상태를 비교하는 statusRules.equal 이 변경을 감지하지 못한다.
 // Kubernetes 관례대로 LastTransitionTime 은 Status 가 바뀔 때만 갱신한다(meta.SetStatusCondition).
 // Reason/Message 만 바뀐 것(예: Failed 사유 변경)은 전이가 아니다.
 func upsertReadyCondition(conds []metav1.Condition, generation int64, status metav1.ConditionStatus,

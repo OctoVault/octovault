@@ -237,9 +237,10 @@ func managerOptions(metrics metricsserver.Options, probeAddr string, leaderElect
 // 에러를 돌려준다(main 은 이 에러로 끝나기만 한다). 시작하는 중에 ctx 가 끝나면 실패 로그 없이 ctx 의 에러
 // (context.Canceled)를 돌려준다.
 //
-// OctoVault 의 메트릭은 metrics 에 등록한다. main 은 manager 의 metrics 서버가 내보내는 ctrlmetrics.Registry 를
-// 넘긴다. run 이 그 전역 registry 에 직접 등록하면 한 프로세스에서 run 을 한 번만 부를 수 있다(두 번째 등록은
-// 실패한다).
+// run 이 만드는 collector(토큰 게이트)는 metrics 에 등록한다. main 은 manager 의 metrics 서버가 내보내는
+// ctrlmetrics.Registry 를 넘긴다. run 이 그 전역 registry 에 직접 등록하면 한 프로세스에서 run 을 한 번만 부를 수
+// 있다(두 번째 등록은 실패한다). internal/metrics 의 패키지 수준 지표는 그 패키지의 init 이 ctrlmetrics.Registry 에
+// 한 번 등록하므로 metrics 와 상관없이 늘 그 registry 에 있다.
 func run(ctx context.Context, restCfg *rest.Config, opts ctrl.Options, cfg config.Config,
 	metrics prometheus.Registerer) error {
 
