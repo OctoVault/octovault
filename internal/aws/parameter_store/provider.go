@@ -19,12 +19,9 @@ import (
 	"github.com/octovault/octovault/internal/aws/awserr"
 )
 
+// Meta 파라미터 버전. 값이 바뀌었는지 판단하는 데 쓴다.
 type Meta struct {
-	Version         int64
-	Type            string // String | StringList | SecureString
-	ARN             string
-	LastModified    *time.Time
-	LastModifiedStr string
+	Version int64
 }
 
 type Provider struct {
@@ -122,13 +119,7 @@ func (p *Provider) fetch(ctx context.Context, name string, withDecryption bool) 
 		return cacheEntry{}, fmt.Errorf("aws ssm: parameter %q has no value", name)
 	}
 
-	meta := Meta{
-		Version:         aws.ToInt64(&out.Parameter.Version),
-		Type:            string(out.Parameter.Type),
-		ARN:             aws.ToString(out.Parameter.ARN),
-		LastModified:    out.Parameter.LastModifiedDate,
-		LastModifiedStr: "",
-	}
+	meta := Meta{Version: out.Parameter.Version}
 
 	return cacheEntry{value: []byte(aws.ToString(out.Parameter.Value)), meta: meta}, nil
 }

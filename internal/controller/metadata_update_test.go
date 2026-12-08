@@ -130,7 +130,6 @@ func newUpdateMetaReconciler(t *testing.T, path string, fetcher *staticFetcher) 
 	cl := newFakeClient(t, scheme, cred, orepo, ov)
 	rec := &OctoVaultReconciler{
 		Client:   cl,
-		Scheme:   scheme,
 		Recorder: events.NewFakeRecorder(64),
 		Git:      fetcher,
 	}

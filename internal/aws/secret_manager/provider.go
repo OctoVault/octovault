@@ -23,10 +23,6 @@ type Meta struct {
 	VersionStages []string
 }
 
-type AWSSecretsProvider interface {
-	GetSecret(ctx context.Context, name string) (value []byte, meta Meta, err error)
-}
-
 type Provider struct {
 	client *sm.Client
 	cache  *ttlcache.Cache[cacheEntry]

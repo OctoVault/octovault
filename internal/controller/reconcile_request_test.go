@@ -77,7 +77,7 @@ func TestOctoRepository_RecordsHandledReconcileRequest(t *testing.T) {
 		},
 	}
 	cl := fakeClientRepo(t, scheme, orepo)
-	r := &OctoRepositoryReconciler{Client: cl, Scheme: scheme, Recorder: events.NewFakeRecorder(64)}
+	r := &OctoRepositoryReconciler{Client: cl, Recorder: events.NewFakeRecorder(64)}
 
 	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}})
 	require.NoError(t, err)

@@ -134,7 +134,6 @@ func TestOctoVault_Reconcile_ConfigMap_Success(t *testing.T) {
 	cl := newFakeClient(t, scheme, cred, orepo, ov)
 	rec := &OctoVaultReconciler{
 		Client:   cl,
-		Scheme:   scheme,
 		Recorder: events.NewFakeRecorder(64),
 		Git: &staticFetcher{
 			files: map[string][]byte{
@@ -214,7 +213,6 @@ func TestOctoVault_Reconcile_Secret_Success(t *testing.T) {
 	cl := newFakeClient(t, scheme, cred, orepo, ov)
 	rec := &OctoVaultReconciler{
 		Client:   cl,
-		Scheme:   scheme,
 		Recorder: events.NewFakeRecorder(64),
 		Git: &staticFetcher{
 			files: map[string][]byte{

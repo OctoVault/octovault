@@ -50,7 +50,6 @@ func TestOctoRepository_PublicOnlyToken_IsFlagged(t *testing.T) {
 	cl := fakeClientRepo(t, scheme, sec, orepo)
 	r := &OctoRepositoryReconciler{
 		Client:   cl,
-		Scheme:   scheme,
 		Recorder: recorder,
 		Checker:  fixedChecker{result: ghclient.AccessResult{LimitedToPublic: true}},
 	}

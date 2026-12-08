@@ -103,7 +103,7 @@ var _ = Describe("target Server-Side Apply", func() {
 		targetKey = client.ObjectKey{Namespace: ns, Name: "target"}
 
 		fetcher = &staticFetcher{}
-		rec = &OctoVaultReconciler{Client: k8sClient, Scheme: scheme.Scheme, Recorder: events.NewFakeRecorder(100), Git: fetcher}
+		rec = &OctoVaultReconciler{Client: k8sClient, Recorder: events.NewFakeRecorder(100), Git: fetcher}
 	})
 
 	It("keeps labels and annotations added by other field managers", func() {

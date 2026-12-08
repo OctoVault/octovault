@@ -69,7 +69,6 @@ func TestManagerWiring(t *testing.T) {
 
 	require.NoError(t, (&controller.OctoRepositoryReconciler{
 		Client:      mgr.GetClient(),
-		Scheme:      mgr.GetScheme(),
 		Recorder:    mgr.GetEventRecorder("octorepository-controller"),
 		Checker:     checker,
 		SecretCache: mgr.GetCache(),
@@ -77,7 +76,6 @@ func TestManagerWiring(t *testing.T) {
 	require.NoError(t, (&controller.OctoVaultReconciler{
 		Client:         mgr.GetClient(),
 		APIReader:      mgr.GetAPIReader(),
-		Scheme:         mgr.GetScheme(),
 		Recorder:       mgr.GetEventRecorder("octovault"),
 		Git:            fetcher,
 		SecretCache:    mgr.GetCache(),

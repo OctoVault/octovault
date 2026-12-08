@@ -60,7 +60,6 @@ func newCrossNSReconciler(t *testing.T, ovNS, targetNS string, fetcher *staticFe
 	cl := newFakeClient(t, scheme, cred, orepo, ov)
 	rec := &OctoVaultReconciler{
 		Client:   cl,
-		Scheme:   scheme,
 		Recorder: events.NewFakeRecorder(64),
 		Git:      fetcher,
 	}

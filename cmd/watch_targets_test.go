@@ -84,7 +84,6 @@ func TestDeletedTargetsAreRestoredByWatch(t *testing.T) {
 
 	require.NoError(t, (&controller.OctoVaultReconciler{
 		Client:         mgr.GetClient(),
-		Scheme:         mgr.GetScheme(),
 		Recorder:       mgr.GetEventRecorder("octovault"),
 		Git:            fetcher,
 		TargetMetadata: targetMetadata,

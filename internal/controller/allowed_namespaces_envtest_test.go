@@ -10,7 +10,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -60,7 +59,6 @@ var _ = Describe("OctoRepository allowedNamespaces", func() {
 
 		rec := &OctoVaultReconciler{
 			Client:   k8sClient,
-			Scheme:   scheme.Scheme,
 			Recorder: events.NewFakeRecorder(100),
 			Git:      &staticFetcher{files: map[string][]byte{valuesPath: sampleConfigMapYAML}, rev: "rev1"},
 

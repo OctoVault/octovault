@@ -329,7 +329,7 @@ func TestTokenGate_SecondaryStreak(t *testing.T) {
 	waits := make([]time.Duration, 0, 3)
 	for range 3 {
 
-		rle, ok := AsRateLimitError(c.Check(context.Background(), "github.com/acme", "tok"))
+		rle, ok := AsRateLimitError(checkErr(c.CheckAccess(context.Background(), "github.com/acme", "tok")))
 		require.True(t, ok)
 		waits = append(waits, rle.RetryAfter)
 		now = now.Add(rle.RetryAfter)
@@ -337,11 +337,11 @@ func TestTokenGate_SecondaryStreak(t *testing.T) {
 	require.Equal(t, []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute}, waits)
 
 	limited = false
-	require.NoError(t, c.Check(context.Background(), "github.com/acme", "tok"))
+	require.NoError(t, checkErr(c.CheckAccess(context.Background(), "github.com/acme", "tok")))
 
 	// acme 의 성공은 캐시되므로 다른 owner 로 같은 토큰을 다시 보낸다.
 	limited = true
-	rle, ok := AsRateLimitError(c.Check(context.Background(), "github.com/other", "tok"))
+	rle, ok := AsRateLimitError(checkErr(c.CheckAccess(context.Background(), "github.com/other", "tok")))
 	require.True(t, ok)
 	require.Equal(t, time.Minute, rle.RetryAfter, "a request that got through resets the streak")
 }

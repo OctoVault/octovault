@@ -256,7 +256,7 @@ func TestOctoRepository_NonConflictStatusWriteFailure_IsReturned(t *testing.T) {
 		}).
 		Build()
 
-	r := &OctoRepositoryReconciler{Client: cl, Scheme: scheme, Recorder: events.NewFakeRecorder(64), Checker: deniedChecker{}}
+	r := &OctoRepositoryReconciler{Client: cl, Recorder: events.NewFakeRecorder(64), Checker: deniedChecker{}}
 
 	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}})
 	require.ErrorIs(t, err, errForbidden)

@@ -56,7 +56,7 @@ func TestTokenGate_SharedBetweenFetcherAndChecker(t *testing.T) {
 
 	now = now.Add(4 * time.Minute)
 
-	err = c.Check(ctx, "github.com/acme", "limited")
+	err = checkErr(c.CheckAccess(ctx, "github.com/acme", "limited"))
 	retryAfter, limited := RetryAfterFor(err)
 	require.True(t, limited)
 	require.Equal(t, 6*time.Minute, retryAfter, "RetryAfter 는 남은 시간이어야 한다")
@@ -64,7 +64,7 @@ func TestTokenGate_SharedBetweenFetcherAndChecker(t *testing.T) {
 	require.False(t, transient, "게이트의 거절은 전송 실패가 아니라 rate limit 이다")
 	require.Len(t, stub.requests, 1, "검증기도 리셋 전에는 요청을 보내지 않아야 한다")
 
-	require.NoError(t, c.Check(ctx, "github.com/acme", "other"))
+	require.NoError(t, checkErr(c.CheckAccess(ctx, "github.com/acme", "other")))
 	require.Len(t, stub.requests, 2, "다른 토큰은 막지 않는다")
 }
 
@@ -81,7 +81,7 @@ func TestAPIClient_SetsHeadersWithoutMutatingCallerClient(t *testing.T) {
 	hc := &http.Client{Transport: stub}
 	c := NewAccessChecker(AccessOptions{HTTPClient: hc, UserAgent: "ua-test"})
 
-	require.NoError(t, c.Check(ctx, "github.com/acme", "tok"))
+	require.NoError(t, checkErr(c.CheckAccess(ctx, "github.com/acme", "tok")))
 	require.Same(t, stub, hc.Transport, "호출자의 Transport 를 갈아끼우면 안 된다")
 
 	require.Len(t, stub.requests, 1)
@@ -111,7 +111,7 @@ func TestAPIClient_DoesNotSendTokenToOtherHosts(t *testing.T) {
 
 	c := NewAccessChecker(AccessOptions{HTTPClient: &http.Client{Transport: stub}})
 
-	require.NoError(t, c.Check(ctx, "github.com/acme", "secret-token"))
+	require.NoError(t, checkErr(c.CheckAccess(ctx, "github.com/acme", "secret-token")))
 	require.Len(t, stub.requests, 2)
 	require.Equal(t, "Bearer secret-token", stub.requests[0].Header.Get("Authorization"))
 	require.Empty(t, stub.requests[1].Header.Get("Authorization"))
@@ -198,7 +198,7 @@ func TestAccessChecker_TooLargeBodyOnProbe_IsAccessDenied(t *testing.T) {
 
 	c := NewAccessChecker(AccessOptions{HTTPClient: &http.Client{Transport: stub}})
 
-	err := c.Check(ctx, "github.com/acme", "tok")
+	err := checkErr(c.CheckAccess(ctx, "github.com/acme", "tok"))
 	require.True(t, IsAccessDenied(err), "got %v", err)
 	require.NotErrorIs(t, err, errTooLarge)
 }
@@ -222,7 +222,7 @@ func TestAPIClient_KeepsTokenOnSameHostRedirect_IgnoringDefaultPortAndCase(t *te
 
 	c := NewAccessChecker(AccessOptions{BaseURL: "https://ghe.corp:443/api/v3", HTTPClient: &http.Client{Transport: stub}})
 
-	require.NoError(t, c.Check(ctx, "github.com/acme", "secret-token"))
+	require.NoError(t, checkErr(c.CheckAccess(ctx, "github.com/acme", "secret-token")))
 	require.Len(t, stub.requests, 2)
 	require.Equal(t, "Bearer secret-token", stub.requests[1].Header.Get("Authorization"))
 }
@@ -245,7 +245,7 @@ func TestAPIClient_NoTokenOnSchemeDowngradeRedirect(t *testing.T) {
 
 	c := NewAccessChecker(AccessOptions{BaseURL: "https://ghe.corp/api/v3", HTTPClient: &http.Client{Transport: stub}})
 
-	_ = c.Check(context.Background(), "github.com/acme", "secret-token")
+	_ = checkErr(c.CheckAccess(context.Background(), "github.com/acme", "secret-token"))
 	require.GreaterOrEqual(t, len(stub.requests), 2)
 	require.Equal(t, "Bearer secret-token", stub.requests[0].Header.Get("Authorization"))
 	require.Equal(t, "http", stub.requests[1].URL.Scheme)

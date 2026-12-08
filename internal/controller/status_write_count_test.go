@@ -59,7 +59,6 @@ func TestOctoRepository_FirstSync_WritesStatusOnce(t *testing.T) {
 
 	r := &OctoRepositoryReconciler{
 		Client:   cl,
-		Scheme:   scheme,
 		Recorder: events.NewFakeRecorder(64),
 		Checker:  fixedChecker{result: ghclient.AccessResult{}},
 	}
@@ -130,7 +129,6 @@ func TestOctoRepository_StatusWriteFailure_EmitsNoEventAndRetriesSoon(t *testing
 			recorder := events.NewFakeRecorder(64)
 			r := &OctoRepositoryReconciler{
 				Client:   conflictingRepoClient(t, sec(), orepo(tc.org)),
-				Scheme:   schemeForRepoTests(t),
 				Recorder: recorder,
 				Checker:  tc.checker,
 			}

@@ -64,7 +64,6 @@ func reconcileWithNamespacePolicy(t *testing.T, ovNS string, allowed []string, r
 	cl := newFakeClient(t, scheme, cred, orepo, ov)
 	rec := &OctoVaultReconciler{
 		Client:   cl,
-		Scheme:   scheme,
 		Recorder: events.NewFakeRecorder(64),
 		Git:      &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"},
 
@@ -147,7 +146,6 @@ func TestOctoVault_AllowedNamespaces_RejectsBeforeReadingCredentials(t *testing.
 	})
 	rec := &OctoVaultReconciler{
 		Client:   cl,
-		Scheme:   scheme,
 		Recorder: events.NewFakeRecorder(64),
 		Git:      &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"},
 	}

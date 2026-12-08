@@ -91,7 +91,6 @@ func newConfigMapUserMetaReconciler(t *testing.T, yaml []byte) (*OctoVaultReconc
 	cl := newFakeClient(t, scheme, cred, orepo, ov)
 	rec := &OctoVaultReconciler{
 		Client:   cl,
-		Scheme:   scheme,
 		Recorder: events.NewFakeRecorder(64),
 		Git: &staticFetcher{
 			files: map[string][]byte{path: yaml},

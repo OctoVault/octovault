@@ -26,7 +26,7 @@ func (p *recordingParamProvider) GetParameter(ctx context.Context, name string, 
 
 	p.calls[name] = withDecryption
 
-	return []byte("value-of-" + name), awsps.Meta{Version: 7, Type: "SecureString"}, nil
+	return []byte("value-of-" + name), awsps.Meta{Version: 7}, nil
 }
 
 var parameterStoreYAML = []byte(`

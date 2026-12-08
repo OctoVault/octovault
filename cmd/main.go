@@ -227,7 +227,6 @@ func main() {
 
 	if err := (&controller.OctoRepositoryReconciler{
 		Client:   mgr.GetClient(),
-		Scheme:   mgr.GetScheme(),
 		Recorder: mgr.GetEventRecorder("octorepository-controller"),
 		Workers:  ovMaxWorkers,
 		Checker:  orgChecker,
@@ -309,7 +308,6 @@ func main() {
 	if err := (&controller.OctoVaultReconciler{
 		Client:    mgr.GetClient(),
 		APIReader: mgr.GetAPIReader(),
-		Scheme:    mgr.GetScheme(),
 		Recorder:  mgr.GetEventRecorder("octovault"),
 		Git:       gitFetcher,
 		Workers:   ovMaxWorkers,

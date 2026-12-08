@@ -238,14 +238,6 @@ func NewAccessChecker(opts AccessOptions) *AccessChecker {
 	}
 }
 
-// Check 접근 가능 여부만 필요한 호출자를 위한 래퍼.
-func (a *AccessChecker) Check(ctx context.Context, org, token string) error {
-
-	_, err := a.CheckAccess(ctx, org, token)
-
-	return err
-}
-
 // CheckAccess controller.OrgAccessChecker 를 만족한다.
 //
 // 캐시가 빈 키를 여러 호출자가 동시에 검증하면 프로브는 한 번만 나간다. 프로브는 어느 한 호출자의

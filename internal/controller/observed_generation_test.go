@@ -76,7 +76,7 @@ func TestOctoRepository_ObservedGeneration(t *testing.T) {
 		},
 	}
 	cl := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(orepo).WithObjects(sec, orepo).Build()
-	r := &OctoRepositoryReconciler{Client: cl, Scheme: scheme, Recorder: events.NewFakeRecorder(64), Checker: fixedChecker{}}
+	r := &OctoRepositoryReconciler{Client: cl, Recorder: events.NewFakeRecorder(64), Checker: fixedChecker{}}
 
 	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}})
 	require.NoError(t, err)
@@ -224,7 +224,7 @@ func TestOctoRepository_ObservedGeneration_TransientAndGenerationOnly(t *testing
 			return c.Get(ctx, key, obj, opts...)
 		},
 	})
-	r := &OctoRepositoryReconciler{Client: cl, Scheme: scheme, Recorder: events.NewFakeRecorder(64), Checker: fixedChecker{}}
+	r := &OctoRepositoryReconciler{Client: cl, Recorder: events.NewFakeRecorder(64), Checker: fixedChecker{}}
 	req := reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}}
 
 	_, err := r.Reconcile(ctx, req)

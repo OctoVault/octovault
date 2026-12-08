@@ -16,6 +16,11 @@ import (
 	"github.com/octovault/octovault/internal/apierr"
 )
 
+// checkErr 접근 검증 결과에서 오류만 본다.
+func checkErr(_ AccessResult, err error) error {
+	return err
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -53,7 +58,7 @@ func TestAccessChecker_CachesSuccessWithinTTL(t *testing.T) {
 	c := newTestChecker(t, stub, &now)
 
 	for range 5 {
-		require.NoError(t, c.Check(ctx, "github.com/acme", "tok"))
+		require.NoError(t, checkErr(c.CheckAccess(ctx, "github.com/acme", "tok")))
 	}
 
 	require.Len(t, stub.requests, 1, "TTL 안에서는 프로브가 1회만 나가야 한다")
@@ -72,11 +77,11 @@ func TestAccessChecker_ReprobesAfterTTL(t *testing.T) {
 
 	c := newTestChecker(t, stub, &now)
 
-	require.NoError(t, c.Check(ctx, "github.com/acme", "tok"))
+	require.NoError(t, checkErr(c.CheckAccess(ctx, "github.com/acme", "tok")))
 	require.Len(t, stub.requests, 1)
 
 	now = now.Add(11 * time.Minute)
-	require.NoError(t, c.Check(ctx, "github.com/acme", "tok"))
+	require.NoError(t, checkErr(c.CheckAccess(ctx, "github.com/acme", "tok")))
 	require.Len(t, stub.requests, 2)
 }
 
@@ -98,8 +103,8 @@ func TestAccessChecker_TokenChangeInvalidatesCache(t *testing.T) {
 
 	c := newTestChecker(t, stub, &now)
 
-	require.Error(t, c.Check(ctx, "github.com/acme", "bad"))
-	require.NoError(t, c.Check(ctx, "github.com/acme", "good"),
+	require.Error(t, checkErr(c.CheckAccess(ctx, "github.com/acme", "bad")))
+	require.NoError(t, checkErr(c.CheckAccess(ctx, "github.com/acme", "good")),
 		"토큰을 고치면 TTL 을 기다리지 않고 재검증돼야 한다")
 }
 
@@ -121,11 +126,11 @@ func TestAccessChecker_RemembersUserAccountToSaveARequest(t *testing.T) {
 
 	c := newTestChecker(t, stub, &now)
 
-	require.NoError(t, c.Check(ctx, "github.com/eugene", "tok"))
+	require.NoError(t, checkErr(c.CheckAccess(ctx, "github.com/eugene", "tok")))
 	require.Equal(t, 2, len(stub.requests), "첫 검증은 org 프로브 실패 후 user 프로브로 폴백한다")
 
 	now = now.Add(11 * time.Minute)
-	require.NoError(t, c.Check(ctx, "github.com/eugene", "tok"))
+	require.NoError(t, checkErr(c.CheckAccess(ctx, "github.com/eugene", "tok")))
 	require.Equal(t, 3, len(stub.requests), "두 번째 검증은 user 프로브만 써야 한다")
 	require.Contains(t, stub.requests[2].URL.Path, "/users/eugene/repos")
 }
@@ -149,7 +154,7 @@ func TestAccessChecker_RateLimit_SkipsUserFallback(t *testing.T) {
 
 	c := newTestChecker(t, stub, &now)
 
-	err := c.Check(ctx, "github.com/acme", "tok")
+	err := checkErr(c.CheckAccess(ctx, "github.com/acme", "tok"))
 	require.Error(t, err)
 	require.Len(t, stub.requests, 1, "rate limit 이면 폴백 프로브를 보내지 않아야 한다")
 
@@ -177,17 +182,17 @@ func TestAccessChecker_CachesRateLimitUntilReset(t *testing.T) {
 
 	c := newTestChecker(t, stub, &now)
 
-	require.Error(t, c.Check(ctx, "github.com/acme", "tok"))
+	require.Error(t, checkErr(c.CheckAccess(ctx, "github.com/acme", "tok")))
 	require.Len(t, stub.requests, 1)
 
 	// 리셋 전에는 다시 찔러보지 않는다
 	now = now.Add(5 * time.Minute)
-	require.Error(t, c.Check(ctx, "github.com/acme", "tok"))
+	require.Error(t, checkErr(c.CheckAccess(ctx, "github.com/acme", "tok")))
 	require.Len(t, stub.requests, 1, "리셋 전에는 프로브를 재시도하지 않아야 한다")
 
 	// 리셋 후에는 다시 시도한다
 	now = now.Add(5 * time.Minute)
-	require.Error(t, c.Check(ctx, "github.com/acme", "tok"))
+	require.Error(t, checkErr(c.CheckAccess(ctx, "github.com/acme", "tok")))
 	require.Greater(t, len(stub.requests), 1)
 }
 
@@ -210,11 +215,11 @@ func TestAccessChecker_CachesFailureWithinNegativeTTL(t *testing.T) {
 		TokenGate:   NewTokenGate(func() time.Time { return now }),
 	})
 
-	require.Error(t, c.Check(ctx, "github.com/nope", "tok"))
+	require.Error(t, checkErr(c.CheckAccess(ctx, "github.com/nope", "tok")))
 	before := len(stub.requests)
 
 	now = now.Add(2 * time.Minute)
-	require.Error(t, c.Check(ctx, "github.com/nope", "tok"))
+	require.Error(t, checkErr(c.CheckAccess(ctx, "github.com/nope", "tok")))
 	require.Equal(t, before, len(stub.requests), "negative TTL 안에서는 재프로브하지 않아야 한다")
 }
 
@@ -231,7 +236,7 @@ func TestAccessChecker_RejectsEmptyOwner(t *testing.T) {
 
 	c := newTestChecker(t, stub, &now)
 
-	require.Error(t, c.Check(ctx, "github.com/", "tok"))
+	require.Error(t, checkErr(c.CheckAccess(ctx, "github.com/", "tok")))
 	require.Empty(t, stub.requests)
 }
 
@@ -332,13 +337,13 @@ func TestAccessChecker_CachedRateLimit_RecomputesRetryAfter(t *testing.T) {
 
 	c := newTestChecker(t, stub, &now)
 
-	first := c.Check(ctx, "github.com/acme", "tok")
+	first := checkErr(c.CheckAccess(ctx, "github.com/acme", "tok"))
 	retryAfter, limited := RetryAfterFor(first)
 	require.True(t, limited)
 	require.Equal(t, 9*time.Minute, retryAfter)
 
 	now = now.Add(5 * time.Minute)
-	cached := c.Check(ctx, "github.com/acme", "tok")
+	cached := checkErr(c.CheckAccess(ctx, "github.com/acme", "tok"))
 	require.Len(t, stub.requests, 1, "리셋 전에는 캐시에서 돌려줘야 한다")
 
 	retryAfter, limited = RetryAfterFor(cached)
@@ -382,7 +387,7 @@ func TestAccessChecker_TransientFailure_CachedBrieflyNotDenied(t *testing.T) {
 
 			c := newTestChecker(t, stub, &now)
 
-			err := c.Check(ctx, "github.com/acme", "tok")
+			err := checkErr(c.CheckAccess(ctx, "github.com/acme", "tok"))
 			require.Error(t, err)
 			require.False(t, IsAccessDenied(err), "일시적 실패를 접근 거부로 분류하면 안 된다")
 
@@ -398,7 +403,7 @@ func TestAccessChecker_TransientFailure_CachedBrieflyNotDenied(t *testing.T) {
 			failing = false
 			now = now.Add(20 * time.Second)
 
-			err = c.Check(ctx, "github.com/acme", "tok")
+			err = checkErr(c.CheckAccess(ctx, "github.com/acme", "tok"))
 			te, ok = AsTransientAccessError(err)
 			require.True(t, ok, "got %v", err)
 			require.Equal(t, DefaultAccessTransientTTL-20*time.Second, te.RetryAfter)
@@ -406,7 +411,7 @@ func TestAccessChecker_TransientFailure_CachedBrieflyNotDenied(t *testing.T) {
 
 			// 기간이 지나면 다시 프로브해 회복을 확인한다.
 			now = now.Add(DefaultAccessTransientTTL)
-			require.NoError(t, c.Check(ctx, "github.com/acme", "tok"))
+			require.NoError(t, checkErr(c.CheckAccess(ctx, "github.com/acme", "tok")))
 			require.Len(t, stub.requests, 2)
 		})
 	}
@@ -434,7 +439,7 @@ func TestAccessChecker_DefinitiveDenials(t *testing.T) {
 
 			c := newTestChecker(t, stub, &now)
 
-			err := c.Check(ctx, "github.com/acme", "tok")
+			err := checkErr(c.CheckAccess(ctx, "github.com/acme", "tok"))
 			require.True(t, IsAccessDenied(err), "got %v", err)
 		})
 	}
@@ -457,16 +462,16 @@ func TestAccessChecker_MixedFailure_IsNotDenied(t *testing.T) {
 
 	c := newTestChecker(t, stub, &now)
 
-	err := c.Check(ctx, "github.com/someone", "tok")
+	err := checkErr(c.CheckAccess(ctx, "github.com/someone", "tok"))
 	require.Error(t, err)
 	require.False(t, IsAccessDenied(err))
 	require.Len(t, stub.requests, 2)
 
-	require.Error(t, c.Check(ctx, "github.com/someone", "tok"))
+	require.Error(t, checkErr(c.CheckAccess(ctx, "github.com/someone", "tok")))
 	require.Len(t, stub.requests, 2, "transient TTL 안에서는 다시 프로브하지 않는다")
 
 	now = now.Add(DefaultAccessTransientTTL)
-	require.Error(t, c.Check(ctx, "github.com/someone", "tok"))
+	require.Error(t, checkErr(c.CheckAccess(ctx, "github.com/someone", "tok")))
 	require.Len(t, stub.requests, 4, "transient TTL 이 지나면 다시 프로브한다")
 }
 
@@ -489,7 +494,7 @@ func TestAccessChecker_TransientSummary_IsStable(t *testing.T) {
 	summaries := make([]string, 0, 2)
 	for range 2 {
 
-		err := c.Check(ctx, "github.com/acme", "tok")
+		err := checkErr(c.CheckAccess(ctx, "github.com/acme", "tok"))
 		te, ok := AsTransientAccessError(err)
 		require.True(t, ok, "got %v", err)
 		require.Contains(t, apierr.Detail(err), "140.82.", "원본 에러는 로그용으로 남아야 한다")
@@ -529,7 +534,7 @@ func TestAccessChecker_ConcurrentChecks_ShareOneProbe(t *testing.T) {
 	for range callers {
 		go func() {
 
-			errs <- c.Check(ctx, "github.com/acme", "tok")
+			errs <- checkErr(c.CheckAccess(ctx, "github.com/acme", "tok"))
 		}()
 	}
 
@@ -568,13 +573,13 @@ func TestAccessChecker_PreferUser_Denied_DoesNotRepeatUserProbe(t *testing.T) {
 
 	c := newTestChecker(t, stub, &now)
 
-	require.NoError(t, c.Check(ctx, "github.com/eugene", "tok"))
+	require.NoError(t, checkErr(c.CheckAccess(ctx, "github.com/eugene", "tok")))
 	require.Len(t, stub.requests, 2)
 
 	now = now.Add(11 * time.Minute)
 	revoked = true
 
-	err := c.Check(ctx, "github.com/eugene", "tok")
+	err := checkErr(c.CheckAccess(ctx, "github.com/eugene", "tok"))
 	require.True(t, IsAccessDenied(err), "got %v", err)
 	require.Len(t, stub.requests, 4, "사용자 프로브와 조직 프로브를 한 번씩만 보낸다")
 	require.Contains(t, stub.requests[2].URL.Path, "/users/eugene/repos")
@@ -596,7 +601,7 @@ func TestAccessChecker_RejectsDotOwner(t *testing.T) {
 
 	for _, org := range []string{"github.com/.", "github.com/..", "github.com/.hidden"} {
 
-		require.Error(t, c.Check(ctx, org, "tok"), org)
+		require.Error(t, checkErr(c.CheckAccess(ctx, org, "tok")), org)
 	}
 
 	require.Empty(t, stub.requests)
@@ -631,13 +636,13 @@ func TestAccessChecker_PreferUser_RateLimit_SkipsOrgProbe(t *testing.T) {
 
 	c := newTestChecker(t, stub, &now)
 
-	require.NoError(t, c.Check(ctx, "github.com/eugene", "tok"))
+	require.NoError(t, checkErr(c.CheckAccess(ctx, "github.com/eugene", "tok")))
 	require.Len(t, stub.requests, 2)
 
 	now = now.Add(11 * time.Minute)
 	limitedNow = true
 
-	err := c.Check(ctx, "github.com/eugene", "tok")
+	err := checkErr(c.CheckAccess(ctx, "github.com/eugene", "tok"))
 	_, limited := RetryAfterFor(err)
 	require.True(t, limited)
 	require.Len(t, stub.requests, 3, "사용자 프로브가 rate limit 이면 조직 프로브를 보내지 않아야 한다")
@@ -657,6 +662,6 @@ func TestAccessChecker_RejectsOwnerWithSlash(t *testing.T) {
 
 	c := newTestChecker(t, stub, &now)
 
-	require.ErrorIs(t, c.Check(ctx, "github.com/acme/x", "tok"), ErrInvalidReference)
+	require.ErrorIs(t, checkErr(c.CheckAccess(ctx, "github.com/acme/x", "tok")), ErrInvalidReference)
 	require.Empty(t, stub.requests)
 }

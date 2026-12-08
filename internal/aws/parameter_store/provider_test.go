@@ -102,8 +102,6 @@ func TestProvider_GetParameter_Success_AndCache(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []byte("hello-secret"), v1)
 	require.EqualValues(t, 3, meta1.Version)
-	require.Equal(t, "SecureString", meta1.Type)
-	require.Equal(t, "arn:aws:ssm:us-east-1:123456789012:parameter/my/param", meta1.ARN)
 	require.Equal(t, 1, callCount)
 
 	// 두 번째 호출: 캐시 적중 → HTTP 호출 증가 없음
