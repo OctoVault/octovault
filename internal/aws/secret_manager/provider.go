@@ -37,7 +37,7 @@ type cacheEntry struct {
 func New(cfg aws.Config, cache ttlcache.Config) *Provider {
 
 	return &Provider{
-		client: sm.NewFromConfig(cfg),
+		client: sm.NewFromConfig(awserr.WithCredentialErrors(cfg)),
 		cache: ttlcache.NewFromConfig(cache,
 			ttlcache.WithEvictHook[cacheEntry](ovmetrics.CacheEvictHook(extsrc.ProviderAwsSecretsManager)),
 			ttlcache.WithClone(cacheEntry.clone)),
@@ -82,7 +82,7 @@ func (p *Provider) fetch(ctx context.Context, name string) (cacheEntry, error) {
 		var pe *types.InvalidRequestException
 		switch {
 		case errors.As(err, &rnfe):
-			return cacheEntry{}, fmt.Errorf("aws sm: secret %q not found", name)
+			return cacheEntry{}, fmt.Errorf("aws sm: secret %q not found: %w", name, awserr.Classify(err))
 		case errors.As(err, &ne):
 			return cacheEntry{}, fmt.Errorf("aws sm: decryption failure for %q: %w", name, awserr.Classify(err))
 		case errors.As(err, &pe):

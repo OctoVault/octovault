@@ -3,17 +3,22 @@ package awserr
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/octovault/octovault/internal/apierr"
+	"github.com/octovault/octovault/internal/aws/awstest"
 )
 
 // sdkError SDK 가 돌려주는 모양(OperationError → ResponseError(RequestID) → 서비스 에러).
@@ -60,24 +65,31 @@ func TestClassify_Temporary(t *testing.T) {
 }
 
 // 응답을 받지 못한 에러 중 일시적이라고 확인된 것만 일시적 실패다. 자격증명이나 리전이 없어 SDK 가 요청을
-// 보내지도 못한 실패는 설정을 고칠 때까지 같으므로 영구 실패이고, 요약은 늘 같다. 모양은 SDK v1.49 가 실제로
-// 돌려주는 것과 같다(타입 없이 문자열로 감싼다).
+// 보내지도 못한 실패는 설정을 고칠 때까지 같으므로 영구 실패이고, 요약은 늘 같다. 에러는 실제 SDK 가 만든다.
 func TestClassify_NotSent(t *testing.T) {
 
-	notSent := func(cause string) error {
-		return &smithy.OperationError{ServiceID: "Secrets Manager", OperationName: "GetSecretValue",
-			Err: fmt.Errorf("get identity: %w", fmt.Errorf("get credentials: %w", errors.New(cause)))}
+	call := func(cfg aws.Config) error {
+		_, err := secretsmanager.NewFromConfig(WithCredentialErrors(cfg)).
+			GetSecretValue(context.Background(), &secretsmanager.GetSecretValueInput{SecretId: aws.String("s")})
+
+		return err
 	}
 
-	for _, cause := range []string{
-		"failed to refresh cached credentials, no EC2 IMDS role found",
-		"failed to resolve service endpoint, endpoint rule error, Invalid Configuration: Missing Region",
-	} {
+	// IRSA 도 Pod Identity 도 없고 노드의 IMDS 에도 닿지 않는다. SDK 는 IMDS 의 접속 거부(*net.OpError)를 %w 로
+	// 감싸 돌려주므로 표시가 없으면 네트워크 오류로 보인다.
+	noCredentials := call(awstest.LoadDefaultConfig(t, awsconfig.WithRegion("us-east-1")))
+	require.ErrorAs(t, noCredentials, new(net.Error), "the IMDS dial error is in the chain")
 
-		err := Classify(notSent(cause))
-		assert.False(t, apierr.IsTemporary(err), cause)
-		assert.Equal(t, ErrNotSent, err.Error(), cause)
-		assert.Contains(t, apierr.Detail(err), cause, "the cause stays available for logs")
+	// 자격증명은 있지만 리전이 없다. 엔드포인트를 리전으로 정하게 테스트 서버 주소를 지운다.
+	noRegion := call(awstest.LoadDefaultConfig(t, awsconfig.WithBaseEndpoint(""),
+		awsconfig.WithCredentialsProvider(credentials.NewStaticCredentialsProvider("AKID", "SECRET", ""))))
+
+	for name, raw := range map[string]error{"no credentials": noCredentials, "no region": noRegion} {
+
+		err := Classify(raw)
+		assert.False(t, apierr.IsTemporary(err), name)
+		assert.Equal(t, ErrNotSent, err.Error(), name)
+		assert.Equal(t, raw.Error(), apierr.Detail(err), "%s: the cause stays available for logs", name)
 	}
 
 	// 네트워크 오류와 타임아웃은 일시적이다.
@@ -85,4 +97,38 @@ func TestClassify_NotSent(t *testing.T) {
 	assert.True(t, apierr.IsTemporary(Classify(&smithy.OperationError{Err: dial})))
 	assert.Equal(t, "network error", Classify(&smithy.OperationError{Err: dial}).Error())
 	assert.Equal(t, "timeout", Classify(&smithy.OperationError{Err: context.DeadlineExceeded}).Error())
+}
+
+// 자격증명을 기다리던 호출자의 ctx 가 끝난 것은 자격증명 출처의 실패가 아니다.
+func TestWithCredentialErrors_CallerContextIsNotACredentialFailure(t *testing.T) {
+
+	ctx, cancel := context.WithTimeout(context.Background(), 0)
+	defer cancel()
+
+	provider := WithCredentialErrors(aws.Config{Credentials: aws.CredentialsProviderFunc(
+		func(ctx context.Context) (aws.Credentials, error) { return aws.Credentials{}, ctx.Err() },
+	)}).Credentials
+	_, err := provider.Retrieve(ctx)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Equal(t, "timeout", Classify(err).Error())
+	assert.True(t, apierr.IsTemporary(Classify(err)))
+
+	// 익명 자격증명은 그대로 알아볼 수 있어야 한다. SDK 는 그때 서명을 건너뛴다.
+	anonymous := WithCredentialErrors(aws.Config{Credentials: aws.AnonymousCredentials{}}).Credentials
+	assert.True(t, aws.IsCredentialsProvider(anonymous, (*aws.AnonymousCredentials)(nil)))
+	assert.Nil(t, WithCredentialErrors(aws.Config{}).Credentials)
+}
+
+// 감싼 provider 도 자격증명 출처를 그대로 알린다. SDK 는 aws.CredentialProviderSource 로 User-Agent 에 출처를 적는데,
+// 감싸면서 그 정보가 사라지면 안 된다.
+func TestWithCredentialErrors_KeepsTheProviderSources(t *testing.T) {
+
+	inner := aws.NewCredentialsCache(credentials.NewStaticCredentialsProvider("AKID", "SECRET", ""))
+	want := inner.ProviderSources()
+	require.NotEmpty(t, want)
+
+	cfg := WithCredentialErrors(aws.Config{Credentials: inner})
+	src, ok := cfg.Credentials.(aws.CredentialProviderSource)
+	require.True(t, ok, "the wrapper hides aws.CredentialProviderSource")
+	assert.Equal(t, want, src.ProviderSources())
 }

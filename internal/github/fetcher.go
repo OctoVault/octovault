@@ -28,8 +28,22 @@ const maxErrorBodyBytes = 4 << 10
 // (잘못된 프록시 등) 끝까지 읽어 메모리에 올리거나 ETag 캐시에 넣지 않는다.
 const maxResponseBytes = 2 << 20
 
-// errResponseTooLarge 성공 응답이 maxResponseBytes 를 넘었다.
+// errResponseTooLarge 성공 응답이 maxResponseBytes 를 넘었다. 영구 실패다. 같은 응답이면 다시 받아도 같다.
 var errResponseTooLarge = fmt.Errorf("GitHub response is larger than %d bytes", maxResponseBytes)
+
+// errUnexpectedNotModified If-None-Match 없이 보낸 요청에 304 가 왔다. 되돌려줄 본문이 없다.
+var errUnexpectedNotModified = errors.New("GitHub answered 304 Not Modified to a request without If-None-Match")
+
+// malformedResponse 200 응답을 끝까지 받았는데 GitHub 의 JSON 이 아니다(프록시의 오류 페이지, 잘린 본문). 영구
+// 실패다. 일시적 실패는 같은 요청이 그대로 성공할 수 있고 원인이 알려진 일시적 원인(전송 오류, 타임아웃, 5xx,
+// 429)일 때만이다. 응답 내용이 틀린 것은 그렇지 않다. 일시적으로 보면 원인이 계속되는 동안 Ready=Unknown 으로
+// 남는다. 영구 실패도
+// 다음 poll 에 다시 받고, 이 바디는 캐시하지 않으므로 그때 새로 받는다(doJSON).
+// 요약은 늘 같고, 디코드 에러는 로그로 간다. 내용 때문에 쓸 수 없는 파일(디렉터리, symlink, 경로 불일치, 1MB
+// 초과, 인코딩)은 GitHub 의 정상 응답이라 여기에 들지 않는다.
+func malformedResponse(err error) error {
+	return apierr.New("malformed GitHub response", err)
+}
 
 // 요청 종류. 메트릭 라벨이자, 응답을 어떻게 해석할지 정하는 데 쓴다.
 const (
@@ -213,23 +227,17 @@ type contentRequest struct {
 
 func (f *Fetcher) fetchContentBase64(ctx context.Context, cr contentRequest) ([]byte, string, error) {
 
-	body, err := f.doJSON(ctx, cr)
-	if err != nil {
+	var cb contentsBody
+	if err := f.doJSON(ctx, cr, &cb); err != nil {
 
 		return nil, "", err
 	}
 
-	// 디렉터리 경로면 contents API 는 항목 배열을 돌려준다.
-	if trimmed := bytes.TrimSpace(body); len(trimmed) > 0 && trimmed[0] == '[' {
+	if cb.dir {
 
 		return nil, "", errors.New("path is a directory, not a file")
 	}
-
-	var c contentResp
-	if err := json.Unmarshal(body, &c); err != nil {
-
-		return nil, "", err
-	}
+	c := cb.file
 
 	// 저장소 밖을 가리키는 symlink, submodule 등은 type 이 file 이 아니고 내용도 없다.
 	// 아래 1MB 판정보다 먼저 걸러야 원인과 다른 메시지가 나가지 않는다.
@@ -291,14 +299,8 @@ func (f *Fetcher) fetchLatestCommitSHA(ctx context.Context, cr commitRequest) (s
 
 	u += "?" + v.Encode()
 
-	body, err := f.doJSON(ctx, contentRequest{url: u, token: cr.token, kind: kindCommits})
-	if err != nil {
-
-		return "", err
-	}
-
 	var commits []commitResp
-	if err := json.Unmarshal(body, &commits); err != nil {
+	if err := f.doJSON(ctx, contentRequest{url: u, token: cr.token, kind: kindCommits}, &commits); err != nil {
 
 		return "", err
 	}
@@ -312,27 +314,47 @@ func (f *Fetcher) fetchLatestCommitSHA(ctx context.Context, cr commitRequest) (s
 }
 
 // doJSON 조건부 요청을 담당하는 단일 진입점. 헤더, rate limit, 메트릭은 transport 체인이 맡는다.
-// 200 이면 바디를 ETag 와 함께 캐시하고, 304 면 캐시된 바디를 되돌려준다.
-func (f *Fetcher) doJSON(ctx context.Context, cr contentRequest) ([]byte, error) {
+// 바디를 out 에 푼다. 200 이면 바디를 ETag 와 함께 캐시하고, 304 면 캐시된 바디를 푼다.
+//
+// If-None-Match 는 304 에 되돌려줄 바디가 있을 때만 보낸다. 그런데도 조건 없이 보낸 요청에 304 가 오면(스스로
+// 조건부 요청을 붙이는 중간 캐시 등) 같은 호출 안에서 한 번만 다시 조건 없이 요청한다. 다음 poll 까지 미루면
+// 그동안 쓸 내용이 없다. 다시 304 면 그 에러를 돌려준다.
+func (f *Fetcher) doJSON(ctx context.Context, cr contentRequest, out any) error {
+
+	key := fingerprintOf(cr.token).scopedKey(cr.url)
+
+	var cond *etagEntry
+	if cached, ok := f.cache.Get(key); ok && f.conditional && len(cached.body) > 0 {
+
+		cond = &cached
+	}
+
+	err := f.request(ctx, cr, key, cond, out)
+	if errors.Is(err, errUnexpectedNotModified) {
+
+		err = f.request(ctx, cr, key, nil, out)
+	}
+
+	return err
+}
+
+// request 요청 하나. cond 가 있으면 그 ETag 로 조건부로 보내고, 304 에는 그 바디를 푼다.
+func (f *Fetcher) request(ctx context.Context, cr contentRequest, key string, cond *etagEntry, out any) error {
 
 	req, err := newRequest(ctx, cr.url, cr.kind, cr.token)
 	if err != nil {
 
-		return nil, err
+		return err
 	}
+	if cond != nil {
 
-	key := fingerprintOf(cr.token).scopedKey(cr.url)
-
-	cached, hasCached := f.cache.Get(key)
-	if f.conditional && hasCached {
-
-		req.Header.Set("If-None-Match", cached.etag)
+		req.Header.Set("If-None-Match", cond.etag)
 	}
 
 	resp, err := f.api.do(req)
 	if err != nil {
 
-		return nil, err
+		return err
 	}
 	defer drainAndClose(resp)
 
@@ -341,11 +363,17 @@ func (f *Fetcher) doJSON(ctx context.Context, cr contentRequest) ([]byte, error)
 		body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 		if err != nil {
 
-			return nil, apierr.Transport(err)
+			return apierr.Transport(err)
 		}
 		if len(body) > maxResponseBytes {
 
-			return nil, errResponseTooLarge
+			return errResponseTooLarge
+		}
+
+		// 풀리지 않는 바디는 캐시하지 않는다. 캐시하면 다음 poll 부터 304 로 같은 바디를 되돌려 받는다.
+		if err := json.Unmarshal(body, out); err != nil {
+
+			return malformedResponse(err)
 		}
 
 		if etag := strings.TrimSpace(resp.Header.Get("ETag")); etag != "" {
@@ -353,36 +381,39 @@ func (f *Fetcher) doJSON(ctx context.Context, cr contentRequest) ([]byte, error)
 			f.cache.Put(key, etagEntry{etag: etag, body: body})
 		}
 
-		return body, nil
+		return nil
 
 	case http.StatusNotModified:
-		ovmetrics.ConditionalHitsTotal.WithLabelValues(cr.kind).Inc()
+		if cond == nil {
 
-		if hasCached && len(cached.body) > 0 {
-
-			return cached.body, nil
+			return errUnexpectedNotModified
 		}
 
-		// ETag 는 보냈지만 되돌려줄 바디가 없는 상태. 캐시를 버리고 다음 폴링에서 200 을 받는다.
-		f.cache.Drop(key)
+		ovmetrics.ConditionalHitsTotal.WithLabelValues(cr.kind).Inc()
 
-		return nil, errors.New("304 not modified but no cached body available")
+		// 캐시한 바디는 풀린 것만 넣었다.
+		if err := json.Unmarshal(cond.body, out); err != nil {
+
+			return malformedResponse(err)
+		}
+
+		return nil
 	}
 
 	// 1MB 초과는 파일 내용을 받는 요청에서만 생긴다. 공통 분류기에 두면 접근 프로브나 /commits 의 403 까지
 	// 파일 크기 문제로 보고한다.
 	if resp.StatusCode == http.StatusForbidden && cr.kind == kindContents && isTooLarge(resp) {
 
-		return nil, errTooLarge
+		return errTooLarge
 	}
 
 	err = responseError(resp)
 	if errors.Is(err, errNotFound) {
 
-		return nil, fmt.Errorf("%w: %s", err, cr.url)
+		return fmt.Errorf("%w: %s", err, cr.url)
 	}
 
-	return nil, err
+	return err
 }
 
 func (f *Fetcher) apiURL(p string) string {
@@ -405,6 +436,23 @@ func escapePath(pth string) string {
 	}
 
 	return strings.Join(parts, "/")
+}
+
+// contentsBody contents API 응답. 파일이면 객체가, 디렉터리 경로면 항목 배열이 온다. 둘 다 GitHub 의 정상
+// 응답이라 풀리는 것으로 본다(디렉터리는 fetchContentBase64 가 영구 실패로 다룬다).
+type contentsBody struct {
+	dir  bool
+	file contentResp
+}
+
+func (b *contentsBody) UnmarshalJSON(data []byte) error {
+	if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 && trimmed[0] == '[' {
+
+		b.dir = true
+		return nil
+	}
+
+	return json.Unmarshal(data, &b.file)
 }
 
 // payloads

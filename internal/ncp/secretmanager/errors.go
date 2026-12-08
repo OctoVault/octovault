@@ -38,6 +38,9 @@ type APIError struct {
 	Code       string
 	Message    string
 	Hint       string
+
+	// keyReplaced 인증 실패로 키를 버렸고 다음 요청은 다른 키를 쓴다(KeySource.Invalidate).
+	keyReplaced bool
 }
 
 // Error 로그용 문자열. 서버가 준 message 를 담는다.

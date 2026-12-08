@@ -15,9 +15,13 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	ssmtypes "github.com/aws/aws-sdk-go-v2/service/ssm/types"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 
+	"github.com/octovault/octovault/internal/apierr"
+	"github.com/octovault/octovault/internal/aws/awserr"
+	"github.com/octovault/octovault/internal/aws/awstest"
 	"github.com/octovault/octovault/internal/extsrc"
 	ovmetrics "github.com/octovault/octovault/internal/metrics"
 
@@ -159,6 +163,7 @@ func TestProvider_GetParameter_NotFound(t *testing.T) {
 			// AWS 오류 매핑: x-amzn-errortype 헤더로 에러 타입 전달
 			h := make(http.Header)
 			h.Set("x-amzn-errortype", "ParameterNotFound")
+			h.Set("x-amzn-RequestId", "req-not-found")
 			return jsonResp(400, map[string]any{
 				"message": "Parameter not found",
 			}, h), nil
@@ -171,6 +176,12 @@ func TestProvider_GetParameter_NotFound(t *testing.T) {
 	_, _, err := p.GetParameter(context.Background(), "/not/exist", false)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), `aws ssm: parameter "/not/exist" not found`)
+
+	// status 에는 바뀌지 않는 요약만 가고, SDK 에러(RequestID 포함)는 로그용으로 체인에 남는다.
+	require.NotContains(t, err.Error(), "req-not-found")
+	require.ErrorAs(t, err, new(*ssmtypes.ParameterNotFound))
+	require.Contains(t, apierr.Detail(err), "req-not-found")
+	require.False(t, apierr.IsTemporary(err))
 }
 
 func TestProvider_GetParameter_InvalidKMSKey(t *testing.T) {
@@ -316,4 +327,15 @@ func TestProvider_ReturnedValueIsACopy(t *testing.T) {
 	v2, _, err := p.GetParameter(context.Background(), "/p", false)
 	require.NoError(t, err)
 	require.Equal(t, []byte("v"), v2)
+}
+
+// IRSA 도 Pod Identity 도 없고 노드의 IMDS 에도 닿지 않으면 요청을 보내지 못한 영구 실패다. SDK 가 감싼 IMDS 의
+// 접속 거부를 네트워크 오류(일시적)로 보면 설정을 고칠 때까지 Ready=Unknown 이 이어진다.
+func TestProvider_NoCredentialsIsNotSent(t *testing.T) {
+	p := New(awstest.LoadDefaultConfig(t, config.WithRegion("us-east-1")), ttlcache.Config{TTL: time.Minute})
+
+	_, _, err := p.GetParameter(context.Background(), "/p", false)
+	require.ErrorContains(t, err, awserr.ErrNotSent)
+	require.False(t, apierr.IsTemporary(err))
+	require.Contains(t, apierr.Detail(err), "EC2 IMDS", "the cause stays available for logs")
 }

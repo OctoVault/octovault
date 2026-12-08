@@ -459,4 +459,5 @@ func TestFetcher_RejectsOversizedResponse(t *testing.T) {
 		Organization: "github.com/acme", Repository: "repo", Path: "values.yaml",
 	}), "tok")
 	require.ErrorIs(t, err, errResponseTooLarge)
+	require.False(t, apierr.IsTemporary(err), "the same response gives the same result")
 }

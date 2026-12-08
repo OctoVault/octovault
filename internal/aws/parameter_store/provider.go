@@ -37,7 +37,7 @@ type cacheEntry struct {
 func New(cfg aws.Config, cache ttlcache.Config) *Provider {
 
 	return &Provider{
-		client: ssm.NewFromConfig(cfg),
+		client: ssm.NewFromConfig(awserr.WithCredentialErrors(cfg)),
 		cache: ttlcache.NewFromConfig(cache,
 			ttlcache.WithEvictHook[cacheEntry](ovmetrics.CacheEvictHook(extsrc.ProviderAwsParameterStore)),
 			// 값은 슬라이스라 그대로 넘기면 호출자가 고친 내용이 캐시와 다른 호출자에게 보인다.
@@ -78,7 +78,7 @@ func (p *Provider) fetch(ctx context.Context, name string, withDecryption bool) 
 
 		switch {
 		case errors.As(err, &nf):
-			return cacheEntry{}, fmt.Errorf("aws ssm: parameter %q not found", name)
+			return cacheEntry{}, fmt.Errorf("aws ssm: parameter %q not found: %w", name, awserr.Classify(err))
 		case errors.As(err, &iae):
 			return cacheEntry{}, fmt.Errorf("aws ssm: invalid kms key for %q: %w", name, awserr.Classify(err))
 		default:

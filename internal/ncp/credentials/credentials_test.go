@@ -589,3 +589,115 @@ func TestFileSource_FailureIsPermanent(t *testing.T) {
 	require.True(t, ok, "classified through apierr")
 	require.False(t, apierr.IsTemporary(err))
 }
+
+// Invalidate 는 다음 Key 가 다른 키인지 알린다. 거절된 임시 키는 버리고 새로 받으므로 다르다. 그 대신 받은 키도
+// 거절되면(같은 키가 다시 왔거나 새 키도 틀렸다) 키를 바꿔서 풀리는 실패가 아니다.
+func TestExpiringKeys_InvalidateReportsWhetherTheKeyChanges(t *testing.T) {
+
+	clk := &clock{t: time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)}
+	exp := clk.now().Add(time.Hour)
+	fp := &fakeProvider{values: []sdkcred.Value{
+		{AccessKey: "A1", SecretKey: "S1", Expiration: exp},
+		{AccessKey: "A2", SecretKey: "S2", Expiration: exp},
+		{AccessKey: "A2", SecretKey: "S2", Expiration: exp},
+		{AccessKey: "A3", SecretKey: "S3", Expiration: exp.Add(time.Hour)},
+	}}
+	c := newExpiring(fp, clk)
+
+	k1, err := c.Key(context.Background())
+	require.NoError(t, err)
+	require.True(t, c.Invalidate(k1), "a rejected key is dropped and a new one is fetched")
+
+	k2, err := c.Key(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "A2", k2.AccessKey)
+	require.True(t, c.Invalidate(k1), "a late failure of the old key: the next key is already another one")
+	require.False(t, c.Invalidate(k2), "the replacement was rejected too")
+
+	// 거절된 키 대신 다시 받았는데 같은 키가 왔다.
+	k, err := c.Key(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, k2, k)
+	require.False(t, c.Invalidate(k))
+
+}
+
+// 거절된 키 대신 받은 키도 평소의 갱신(만료 전)으로 바뀌면, 새 키가 거절될 때 다시 한 번 바꿔 볼 수 있다.
+func TestExpiringKeys_InvalidateAfterARegularRefresh(t *testing.T) {
+
+	clk := &clock{t: time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)}
+	fp := &fakeProvider{values: []sdkcred.Value{
+		{AccessKey: "A1", SecretKey: "S1", Expiration: clk.now().Add(time.Hour)},
+		{AccessKey: "A2", SecretKey: "S2", Expiration: clk.now().Add(time.Hour)},
+		{AccessKey: "A3", SecretKey: "S3", Expiration: clk.now().Add(2 * time.Hour)},
+	}}
+	c := newExpiring(fp, clk)
+
+	k1, err := c.Key(context.Background())
+	require.NoError(t, err)
+	require.True(t, c.Invalidate(k1))
+	k2, err := c.Key(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "A2", k2.AccessKey)
+
+	// 갱신 시각이 지나 백그라운드에서 A3 를 받는다.
+	clk.add(55 * time.Minute)
+	_, err = c.Key(context.Background())
+	require.NoError(t, err)
+	waitFor(t, func() bool { return fp.callCount() == 3 })
+
+	k3, err := c.Key(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "A3", k3.AccessKey)
+	require.True(t, c.Invalidate(k3))
+}
+
+// 같은 키의 거절이 새 키를 받기 전에 여러 번 와도(동시에 나간 요청들) 답은 같다. 그 키가 거절된 키 대신 받은
+// 키인지로만 정한다. 다음 Key 는 어느 쪽이든 새로 받는다.
+func TestExpiringKeys_InvalidateIsIdempotentPerKey(t *testing.T) {
+
+	clk := &clock{t: time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)}
+	exp := clk.now().Add(time.Hour)
+	fp := &fakeProvider{values: []sdkcred.Value{
+		{AccessKey: "A1", SecretKey: "S1", Expiration: exp},
+		{AccessKey: "A2", SecretKey: "S2", Expiration: exp},
+	}}
+	c := newExpiring(fp, clk)
+
+	k1, err := c.Key(context.Background())
+	require.NoError(t, err)
+	require.True(t, c.Invalidate(k1))
+	require.True(t, c.Invalidate(k1), "a second rejection of the same key before the refresh: the next key is still a new one")
+
+	k2, err := c.Key(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "A2", k2.AccessKey)
+	require.False(t, c.Invalidate(k2), "the replacement was rejected")
+	require.False(t, c.Invalidate(k2), "and stays rejected for every request that used it")
+}
+
+// 정적 키도 같은 키의 거절이 여러 번 오면 같은 답을 준다. 파일이 바뀌었으면 모두 true, 환경변수 키는 모두 false 다.
+func TestStaticKeys_InvalidateIsIdempotentPerKey(t *testing.T) {
+
+	dir := t.TempDir()
+	akf := writeFile(t, dir, "ak", "AK1")
+	skf := writeFile(t, dir, "sk", "SK1")
+	c, err := New(Config{AccessKeyFile: akf, SecretKeyFile: skf, Getenv: envOf(nil)})
+	require.NoError(t, err)
+	k1, err := c.Key(context.Background())
+	require.NoError(t, err)
+
+	require.False(t, c.Invalidate(k1), "the files did not change")
+	require.False(t, c.Invalidate(k1))
+
+	writeFile(t, dir, "ak", "AK2")
+	require.True(t, c.Invalidate(k1), "the mounted Secret was updated")
+	require.True(t, c.Invalidate(k1))
+
+	env, err := New(Config{Getenv: envOf(map[string]string{"NCLOUD_ACCESS_KEY_ID": "a", "NCLOUD_SECRET_KEY": "s"})})
+	require.NoError(t, err)
+	ke, err := env.Key(context.Background())
+	require.NoError(t, err)
+	require.False(t, env.Invalidate(ke))
+	require.False(t, env.Invalidate(ke))
+}

@@ -7,11 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/octovault/octovault/internal/apierr"
+	"github.com/octovault/octovault/internal/ncp/signer"
 )
 
 func secretsNamed(n int) []map[string]any {
@@ -394,4 +398,43 @@ func TestGetSecret_ByNameRelistHasACooldown(t *testing.T) {
 	_, _, err := p.GetSecret(context.Background(), "db-pass", "")
 	require.ErrorContains(t, err, "501007")
 	require.Equal(t, 3, f.countPaths(listPath))
+}
+
+// 다음 요청이 다른 키를 쓰는 401 은 목록 조회 실패로 listRetry 동안 붙잡아 두지 않는다. 붙잡으면 키가 바뀐
+// 뒤에도 그동안 이름을 쓰는 조회가 모두 같은 401 로 실패한다. 다른 키도 거절되면 그때부터 붙잡는다.
+func TestGetSecret_ByNameRejectedKeyIsNotHeldWhenTheNextKeyDiffers(t *testing.T) {
+
+	now := time.Unix(1_800_000_000, 0)
+	f := &fakeNCP{chain: map[string]any{"active": "v"}, list: []map[string]any{secret(1, "db-pass")}}
+	srv := httptest.NewTLSServer(f)
+	defer srv.Close()
+
+	old := signer.Key{AccessKey: "OLD", SecretKey: "OLD"}
+	good := signer.Key{AccessKey: testAK, SecretKey: testSK}
+	p, err := New(srv.URL+"/secretmanager", &rotatingKeys{keys: []signer.Key{old, good}},
+		WithHTTPClient(srv.Client()), WithClock(func() time.Time { return now }))
+	require.NoError(t, err)
+
+	_, _, err = p.GetSecret(context.Background(), "db-pass", "")
+	require.ErrorContains(t, err, "authentication failed")
+	require.True(t, apierr.IsTemporary(err))
+
+	v, _, err := p.GetSecret(context.Background(), "db-pass", "")
+	require.NoError(t, err)
+	require.Equal(t, "v", string(v))
+
+	wrong := signer.Key{AccessKey: "WRONG", SecretKey: "WRONG"}
+	p, err = New(srv.URL+"/secretmanager", &rotatingKeys{keys: []signer.Key{old, wrong}},
+		WithHTTPClient(srv.Client()), WithClock(func() time.Time { return now }))
+	require.NoError(t, err)
+
+	_, _, err = p.GetSecret(context.Background(), "db-pass", "")
+	require.True(t, apierr.IsTemporary(err))
+	_, _, err = p.GetSecret(context.Background(), "db-pass", "")
+	require.False(t, apierr.IsTemporary(err))
+
+	calls := f.calls.Load()
+	_, _, err = p.GetSecret(context.Background(), "db-pass", "")
+	require.ErrorContains(t, err, "not retried for")
+	require.Equal(t, calls, f.calls.Load())
 }

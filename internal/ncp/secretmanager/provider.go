@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -106,13 +107,14 @@ type KeySource interface {
 	// Key 지금 쓸 키. 키를 새로 받아야 하면 ctx 가 끝날 때까지 기다린다.
 	Key(ctx context.Context) (signer.Key, error)
 
-	// Invalidate NCP 가 key 로 서명한 요청을 인증 실패로 거절했다. 다음 Key 에서 새로 받게 한다.
-	Invalidate(key signer.Key)
+	// Invalidate NCP 가 key 로 서명한 요청을 인증 실패로 거절했다. 다음 Key 에서 새로 받게 하고, 다음 Key 가
+	// key 와 다른 키일지 알린다(교체된 임시 키, 바뀐 키 파일). 그 키 대신 받은 키도 거절됐으면 false 다.
+	Invalidate(key signer.Key) bool
 }
 
 type Option func(*Provider)
 
-// WithCache 캐시 설정. 값 캐시와 이름 맵이 같은 TTL 을 쓴다. Now 는 쓰지 않는다(시계는 WithClock).
+// WithCache 캐시 설정. 값 캐시와 이름 맵이 같은 TTL 과 시계를 쓴다. Now 가 없으면 WithClock 의 시계를 쓴다.
 func WithCache(o ttlcache.Config) Option {
 	return func(p *Provider) {
 		p.cacheOpts = o
@@ -127,7 +129,8 @@ func WithHTTPClient(c *http.Client) Option {
 	}
 }
 
-// WithClock 서명 timestamp 에 쓸 시계(테스트용).
+// WithClock 시계(테스트용). 서명 timestamp, 목록 실패 기억, 다시 읽기 간격과 캐시 만료(WithCache 에 Now 가
+// 없을 때)에 쓴다.
 func WithClock(now func() time.Time) Option {
 	return func(p *Provider) {
 		p.now = now
@@ -206,10 +209,19 @@ func New(endpoint string, keys KeySource, opts ...Option) (*Provider, error) {
 	// 5분 안에 같은 경로로 재전송해 시크릿을 꺼낼 수 있다. 3xx 응답은 그대로 받아 오류로 처리한다.
 	p.http = redirect.Never(p.http)
 
-	ttl := p.cacheOpts.EffectiveTTL()
-	p.cache = ttlcache.NewFromConfig(ttlcache.Config{TTL: ttl, MaxEntries: p.cacheOpts.MaxEntries},
+	// 두 캐시는 서명, listFailUntil, relistAfter 와 같은 시계로 만료를 판단한다. 시계가 갈라지면 테스트가 캐시
+	// 만료와 backoff 를 함께 옮길 수 없다.
+	cacheCfg := ttlcache.Config{TTL: p.cacheOpts.EffectiveTTL(), MaxEntries: p.cacheOpts.MaxEntries, Now: p.cacheOpts.Now}
+	if cacheCfg.Now == nil {
+
+		cacheCfg.Now = p.now
+	}
+	ttl := cacheCfg.TTL
+	p.cache = ttlcache.NewFromConfig(cacheCfg,
 		ttlcache.WithEvictHook[secretEntry](ovmetrics.CacheEvictHook(extsrc.ProviderNcpSecretManager)))
-	p.names = ttlcache.New(ttl, ttlcache.WithLoadTimeout[map[string]listedSecret](namesLoadTimeout))
+	p.names = ttlcache.New(ttl,
+		ttlcache.WithLoadTimeout[map[string]listedSecret](namesLoadTimeout),
+		ttlcache.WithClock[map[string]listedSecret](cacheCfg.Now))
 	p.listRetry = min(listRetryAfter, ttl)
 	p.relistEvery = min(relistInterval, ttl)
 
@@ -390,8 +402,9 @@ func (p *Provider) lookupNames(ctx context.Context) (map[string]listedSecret, er
 	p.listFailMu.Unlock()
 
 	names, err := p.names.Get(ctx, namesKey, p.listNames)
-	// 호출자의 ctx 가 끝나서 난 에러는 목록 조회의 실패가 아니므로 기억하지 않는다.
-	if err != nil && ctx.Err() == nil {
+	// 호출자의 ctx 가 끝나서 난 에러는 목록 조회의 실패가 아니므로 기억하지 않는다. 다음 요청이 다른 키를 쓰는
+	// 401 도 기억하지 않는다. 기억하면 키가 바뀐 뒤에도 listRetry 동안 이름 조회가 모두 같은 401 로 실패한다.
+	if err != nil && ctx.Err() == nil && !isKeyReplaced(err) {
 
 		p.listFailMu.Lock()
 		// 다시 시도할 시각을 문구에 넣지 않는다. 그 시각은 실패할 때마다 달라져, 같은 실패인데도 status 를 매번 다시 쓴다.
@@ -401,6 +414,14 @@ func (p *Provider) lookupNames(ctx context.Context) (map[string]listedSecret, er
 	}
 
 	return names, err
+}
+
+// isKeyReplaced NCP 가 키를 거절했고 다음 요청은 다른 키를 쓴다(getJSON 참고).
+func isKeyReplaced(err error) bool {
+
+	var apiErr *APIError
+
+	return errors.As(err, &apiErr) && apiErr.keyReplaced
 }
 
 // codeSuccess 성공 응답(목록, 상세, 값)의 code 값.
@@ -468,7 +489,7 @@ func (p *Provider) listOnce(ctx context.Context, key signer.Key) (map[string]lis
 
 		var out listResponse
 		q := url.Values{"pageNo": {strconv.Itoa(page)}}
-		if err := p.getJSON(ctx, key, "", "/api/v1/secrets", q, &out); err != nil {
+		if err := p.getJSON(ctx, key, "", secretsPath, q, &out); err != nil {
 
 			return nil, false, err
 		}
@@ -570,7 +591,7 @@ func (p *Provider) fetch(ctx context.Context, id string) (secretEntry, error) {
 	}
 
 	var values valuesResponse
-	if err := p.getJSON(ctx, key, id, secretPath(id)+"/values", nil, &values); err != nil {
+	if err := p.getJSON(ctx, key, id, append(secretPath(id), "values"), nil, &values); err != nil {
 
 		return secretEntry{}, err
 	}
@@ -590,17 +611,31 @@ func (p *Provider) fetch(ctx context.Context, id string) (secretEntry, error) {
 	return secretEntry{chain: chain, version: time.UnixMilli(changed).UTC().Format(versionLayout)}, nil
 }
 
-func secretPath(id string) string {
-	return "/api/v1/secrets/" + url.PathEscape(id)
+// secretsPath 목록 API 의 경로 조각.
+var secretsPath = []string{"api", "v1", "secrets"}
+
+// secretPath 시크릿 상세 API 의 경로 조각. 새 슬라이스라 뒤에 붙여도 secretsPath 를 바꾸지 않는다.
+func secretPath(id string) []string {
+	return append(slices.Clone(secretsPath), id)
 }
 
-// getJSON 엔드포인트 경로 뒤의 path(와 query)를 서명해 GET 하고 200 응답을 out 에 푼다. id 는 에러에 쓸
-// 시크릿 ID 다(목록 조회면 빈 값). 값 응답 본문에는 평문 시크릿이 들어 있으므로, 어떤 에러 메시지에도
-// 본문을 넣지 않는다.
-func (p *Provider) getJSON(ctx context.Context, key signer.Key, id, path string, query url.Values, out any) error {
+// getJSON 엔드포인트 경로 뒤에 segments(이스케이프하지 않은 경로 조각)와 query 를 붙여 서명해 GET 하고 200
+// 응답을 out 에 푼다. id 는 에러에 쓸 시크릿 ID 다(목록 조회면 빈 값). 값 응답 본문에는 평문 시크릿이 들어
+// 있으므로, 어떤 에러 메시지에도 본문을 넣지 않는다.
+//
+// 조각은 하나씩 한 번만 이스케이프해 RawPath(보낼 형태)로 두고, Path 에는 풀린 형태를 둔다. 이스케이프한 값을
+// Path 에 넣으면 URL 이 보낼 때 다시 이스케이프해(% 가 %25 가 된다) 다른 경로로 나간다. 서명도 보낸 그대로의
+// RequestURI 로 한다.
+func (p *Provider) getJSON(ctx context.Context, key signer.Key, id string, segments []string, query url.Values, out any) error {
 
 	u := *p.endpoint
-	u.Path = p.endpoint.Path + path
+	var escaped strings.Builder
+	for _, s := range segments {
+		u.Path += "/" + s
+		escaped.WriteString("/" + url.PathEscape(s))
+	}
+	path := escaped.String()
+	u.RawPath = p.endpoint.EscapedPath() + path
 	u.RawQuery = query.Encode()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
@@ -624,13 +659,18 @@ func (p *Provider) getJSON(ctx context.Context, key signer.Key, id, path string,
 
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 		apiErr := newAPIError(id, resp.StatusCode, body)
+		// 키를 버려서 다음 요청이 다른 키를 쓰면(교체된 임시 키, 바뀐 키 파일) 키가 바뀌는 사이의 401 이라 일시적이다.
+		// 여기서 다시 요청하지 않는다. 컨트롤러가 일시적 실패의 backoff 로 곧 다시 부른다. 그 키도 거절되면
+		// Invalidate 가 false 라 영구 실패다(잘못된 키, 어긋난 시계).
 		if apiErr.AuthenticationFailed() {
 
-			p.keys.Invalidate(key)
+			apiErr.keyReplaced = p.keys.Invalidate(key)
 		}
 
 		// 일시적인지는 apierr 의 규칙 하나로 정한다(408, 429, 5xx). errors.As 로 APIError 를 꺼낼 수 있다.
-		return &apierr.Error{Msg: apiErr.Summary(), Temporary: apierr.TemporaryStatus(resp.StatusCode), Err: apiErr}
+		temporary := apierr.TemporaryStatus(resp.StatusCode) || apiErr.keyReplaced
+
+		return &apierr.Error{Msg: apiErr.Summary(), Temporary: temporary, Err: apiErr}
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes+1))

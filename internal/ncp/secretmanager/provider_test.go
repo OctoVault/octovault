@@ -45,11 +45,42 @@ type staticKeys struct {
 
 func (s staticKeys) Key(context.Context) (signer.Key, error) { return s.key, s.err }
 
-func (s staticKeys) Invalidate(k signer.Key) {
+// Invalidate 키가 하나뿐이라 버려도 다음 키는 같다.
+func (s staticKeys) Invalidate(k signer.Key) bool {
 	if s.invalidated != nil {
 
 		*s.invalidated = append(*s.invalidated, k)
 	}
+
+	return false
+}
+
+// rotatingKeys 거절된 키를 버리면 다음 키를 준다(교체된 임시 키, 바뀐 키 파일). 마지막 키는 바꿀 키가 없다.
+type rotatingKeys struct {
+	mu   sync.Mutex
+	keys []signer.Key
+}
+
+func (r *rotatingKeys) Key(context.Context) (signer.Key, error) {
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.keys[0], nil
+}
+
+func (r *rotatingKeys) Invalidate(k signer.Key) bool {
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if len(r.keys) > 1 && r.keys[0] == k {
+
+		r.keys = r.keys[1:]
+		return true
+	}
+
+	return false
 }
 
 // testUpdateDate 상세 응답의 updateDate 기본값(2025-07-22T04:37:01.411Z, 문서 예시와 같은 값).
@@ -545,4 +576,85 @@ func TestFetch_LargeErrorBodyIsStillAPIError(t *testing.T) {
 	var apiErr *APIError
 	require.True(t, errors.As(err, &apiErr))
 	require.True(t, apierr.IsTemporary(err))
+}
+
+// 키를 버리면 다음 요청이 다른 키를 쓰는 401(교체된 임시 키, 바뀐 키 파일)은 일시적이다. 영구 실패로 보면
+// 다음 poll 까지 Ready=False 로 남는다. 다른 키도 거절되면 키를 바꿔서 풀리는 실패가 아니므로 영구 실패다.
+// 요청 안에서 다시 시도하지 않는다.
+func TestGetSecret_RejectedKeyIsTemporaryOnlyWhenTheNextKeyDiffers(t *testing.T) {
+
+	good := signer.Key{AccessKey: testAK, SecretKey: testSK}
+	old := signer.Key{AccessKey: "OLD", SecretKey: "OLD"}
+	wrong := signer.Key{AccessKey: "WRONG", SecretKey: "WRONG"}
+
+	f := &fakeNCP{chain: map[string]any{"active": "v"}}
+	srv := httptest.NewTLSServer(f)
+	defer srv.Close()
+
+	p, err := New(srv.URL+"/secretmanager", &rotatingKeys{keys: []signer.Key{old, good}}, WithHTTPClient(srv.Client()))
+	require.NoError(t, err)
+
+	_, _, err = p.GetSecret(context.Background(), testSecretID, "")
+	require.ErrorContains(t, err, "authentication failed")
+	require.True(t, apierr.IsTemporary(err))
+	require.EqualValues(t, 1, f.calls.Load(), "no hidden retry inside the request")
+
+	v, _, err := p.GetSecret(context.Background(), testSecretID, "")
+	require.NoError(t, err)
+	require.Equal(t, "v", string(v))
+
+	p, err = New(srv.URL+"/secretmanager", &rotatingKeys{keys: []signer.Key{old, wrong}}, WithHTTPClient(srv.Client()))
+	require.NoError(t, err)
+
+	_, _, err = p.GetSecret(context.Background(), testSecretID, "")
+	require.True(t, apierr.IsTemporary(err))
+	_, _, err = p.GetSecret(context.Background(), testSecretID, "")
+	require.ErrorContains(t, err, "authentication failed")
+	require.False(t, apierr.IsTemporary(err), "the next key was rejected too")
+}
+
+// 경로에 넣는 ID 는 한 번만 이스케이프한다. 이스케이프한 값을 URL.Path(풀린 형태)에 넣으면 보낼 때 다시
+// 이스케이프해 다른 경로(% 가 %25)로 나간다. 지금은 ID 규칙(영문자와 숫자)이 막지만, 경로를 만드는 곳이 규칙에
+// 기대지 않게 한다.
+func TestFetch_EscapesThePathOnce(t *testing.T) {
+
+	f := &fakeNCP{chain: map[string]any{"active": "v"}}
+	f.handle = func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.EscapedPath(), "/values") {
+
+			writeJSON(w, http.StatusOK, map[string]any{"code": "SUCCESS", "data": map[string]any{"decryptedSecretChain": f.chain}})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"code": "SUCCESS", "data": map[string]any{"updateDate": testUpdateDate}})
+	}
+	p := newTestProvider(t, f)
+
+	_, err := p.fetch(context.Background(), "a b%/c")
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		"/secretmanager/api/v1/secrets/a%20b%25%2Fc",
+		"/secretmanager/api/v1/secrets/a%20b%25%2Fc/values",
+	}, f.paths)
+}
+
+// 값 캐시와 이름 맵도 서명, 목록 실패 기억(listFailUntil), 다시 읽기 간격(relistAfter)과 같은 시계로 만료를
+// 판단한다. 시계가 갈라지면 테스트가 캐시 만료와 backoff 를 함께 옮길 수 없다.
+func TestCachesUseTheProviderClock(t *testing.T) {
+
+	now := time.Unix(1_800_000_000, 0)
+	f := &fakeNCP{chain: map[string]any{"active": "v"}, list: []map[string]any{{"secretId": testSecretID, "secretName": "db-pass", "secretStatus": statusEnabled}}}
+	p := newTestProvider(t, f, WithCache(ttlcache.Config{TTL: time.Minute}), WithClock(func() time.Time { return now }))
+
+	_, _, err := p.GetSecret(context.Background(), "db-pass", "")
+	require.NoError(t, err)
+	require.EqualValues(t, 3, f.calls.Load(), "list, detail, values")
+
+	_, _, err = p.GetSecret(context.Background(), "db-pass", "")
+	require.NoError(t, err)
+	require.EqualValues(t, 3, f.calls.Load(), "cached")
+
+	now = now.Add(time.Minute)
+	_, _, err = p.GetSecret(context.Background(), "db-pass", "")
+	require.NoError(t, err)
+	require.EqualValues(t, 6, f.calls.Load(), "both caches expired on the provider's clock")
 }

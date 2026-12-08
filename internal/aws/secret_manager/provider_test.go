@@ -17,9 +17,14 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
 
 	dto "github.com/prometheus/client_model/go"
 
+	"github.com/octovault/octovault/internal/apierr"
+	"github.com/octovault/octovault/internal/aws/awserr"
+	"github.com/octovault/octovault/internal/aws/awstest"
 	"github.com/octovault/octovault/internal/extsrc"
 	ovmetrics "github.com/octovault/octovault/internal/metrics"
 )
@@ -224,6 +229,7 @@ func TestGetSecret_NotFound(t *testing.T) {
 			return httpResponse(400, map[string]string{
 				// AWS는 4xx에 x-amzn-ErrorType 헤더로 에러 타입을 전달
 				"x-amzn-errortype": "ResourceNotFoundException",
+				"x-amzn-RequestId": "req-not-found",
 			}, map[string]any{
 				"__type":  "ResourceNotFoundException",
 				"message": "not found",
@@ -236,6 +242,12 @@ func TestGetSecret_NotFound(t *testing.T) {
 	if err == nil || !contains(err.Error(), "not found") {
 		t.Fatalf("expected not found error, got %v", err)
 	}
+
+	// status 에는 바뀌지 않는 요약만 가고, SDK 에러(RequestID 포함)는 로그용으로 체인에 남는다.
+	require.NotContains(t, err.Error(), "req-not-found")
+	require.ErrorAs(t, err, new(*types.ResourceNotFoundException))
+	require.Contains(t, apierr.Detail(err), "req-not-found")
+	require.False(t, apierr.IsTemporary(err))
 }
 
 func TestGetSecret_GenericServerError(t *testing.T) {
@@ -369,4 +381,16 @@ func TestGetSecret_ReturnedValueIsACopy(t *testing.T) {
 
 		t.Fatalf("cached value changed through a returned slice: %q", v2)
 	}
+}
+
+// IRSA 도 Pod Identity 도 없고 노드의 IMDS 에도 닿지 않으면 요청을 보내지 못한 영구 실패다. SDK 가 감싼 IMDS 의
+// 접속 거부를 네트워크 오류(일시적)로 보면 설정을 고칠 때까지 Ready=Unknown 이 이어진다.
+func TestGetSecret_NoCredentialsIsNotSent(t *testing.T) {
+
+	p := New(awstest.LoadDefaultConfig(t, config.WithRegion("us-east-1")), ttlcache.Config{TTL: time.Minute})
+
+	_, _, err := p.GetSecret(context.Background(), "s")
+	require.ErrorContains(t, err, awserr.ErrNotSent)
+	require.False(t, apierr.IsTemporary(err))
+	require.Contains(t, apierr.Detail(err), "EC2 IMDS", "the cause stays available for logs")
 }
