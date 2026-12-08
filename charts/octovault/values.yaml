@@ -168,3 +168,16 @@ metrics:
   #   name: prometheus-k8s
   #   namespace: monitoring
   readerSubjects: []
+  # Object state (Ready status and reason, phase) as octovault_resource_info, exported by kube-state-metrics from the
+  # API server rather than by the controller. enabled renders the kube-state-metrics CustomResourceState config as a
+  # ConfigMap and, with rbac.create, a ClusterRole that may list and watch OctoVaults and OctoRepositories.
+  # See README "Status metrics".
+  kubeStateMetrics:
+    enabled: false
+    namespace: ""        # kube-state-metrics' namespace, where it can mount the ConfigMap; empty: the release namespace
+    # kube-state-metrics' ServiceAccount to bind the ClusterRole to, e.g.
+    # - kind: ServiceAccount
+    #   name: kube-prometheus-stack-kube-state-metrics
+    #   namespace: monitoring
+    # Leave empty when kube-state-metrics gets the permission another way (its chart's rbac.extraRules).
+    subjects: []

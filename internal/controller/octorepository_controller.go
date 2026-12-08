@@ -153,11 +153,11 @@ func (r *OctoRepositoryReconciler) sync(ctx context.Context, orepo *octovaultv1a
 
 // ---- Helpers (same file) ----------------------------------------------------
 
-// validateOrganization organization 이 github.com/<owner> 형식이 아니면 실패. 검증한 Secret 기록도 지운다.
+// validateOrganization organization 이 github.com/<owner> 형식이 아니면 실패. 다른 실패와 마찬가지로
+// SyncedSecretName(마지막으로 검증에 성공한 Secret)은 지우지 않는다(statusRules.failed).
 func validateOrganization(o *octovaultv1alpha1.OctoRepository) error {
 	if _, err := ghclient.ParseOwner(o.Spec.Organization); err != nil {
 
-		o.Status.SyncedSecretName = ""
 		return permanentFailure(octovaultv1alpha1.ReasonInvalidOrganization, err.Error())
 	}
 

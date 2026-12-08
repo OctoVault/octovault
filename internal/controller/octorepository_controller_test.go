@@ -450,8 +450,8 @@ func TestOctoRepository_Success_Synced(t *testing.T) {
 	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: "orepo"}, &got))
 	require.Equal(t, octovaultv1alpha1.OctoRepoPhaseSynced, got.Status.Phase)
 	require.Contains(t, got.Status.Message, `organization "octovault" is accessible`)
-	// SyncedSecretName 구현이 "creds" 혹은 "devops/creds" 인 경우를 모두 수용
-	require.Contains(t, got.Status.SyncedSecretName, "creds")
+	// SyncedSecretName 은 Secret 이름만 담는다(네임스페이스는 spec.credentialsRef.namespace).
+	require.Equal(t, "creds", got.Status.SyncedSecretName)
 	ready := getReady(got.Status.Conditions)
 	require.NotNil(t, ready)
 	require.Equal(t, metav1.ConditionTrue, ready.Status)

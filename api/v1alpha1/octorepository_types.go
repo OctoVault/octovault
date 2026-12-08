@@ -175,6 +175,11 @@ type OctoRepositoryStatus struct {
 
 	ReconcileStatus `json:",inline"`
 
+	// SyncedSecretName 마지막으로 접근 검증에 성공했을 때 쓴 자격증명 Secret 의 이름(spec.credentialsRef.name)만
+	// 담는다. 네임스페이스(spec.credentialsRef.namespace)는 담지 않으므로 이 값만으로는 어느 Secret 을 검증했는지 알 수
+	// 없다. spec.credentialsRef.namespace 를 바꾼 뒤에는 마지막 성공이 옛 네임스페이스의 Secret 으로 검증한 것이든 새
+	// 네임스페이스의 Secret 으로 검증한 것이든 값이 같다. 마지막으로 성공한 결과의 기록이므로 실패(InvalidOrganization, CredentialsNotFound,
+	// AccessDenied 등)해도 바꾸지 않는다. 지금의 결과는 Ready condition 이 보여 준다.
 	SyncedSecretName string `json:"syncedSecretName,omitempty"`
 }
 
@@ -185,6 +190,8 @@ type OctoRepositoryStatus struct {
 // +kubebuilder:printcolumn:name="Owner",type=string,JSONPath=`.spec.organization`
 // +kubebuilder:printcolumn:name="Secret",type=string,JSONPath=`.spec.credentialsRef.name`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
+// +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].reason`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // OctoRepository is the connection for the GItHub repository.
 type OctoRepository struct {

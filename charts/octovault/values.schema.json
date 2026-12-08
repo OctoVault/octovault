@@ -461,6 +461,26 @@
           "items": {
             "type": "object"
           }
+        },
+        "kubeStateMetrics": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "namespace": {
+              "description": "kube-state-metrics' namespace; empty: the release namespace.",
+              "type": "string",
+              "pattern": "^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)?$"
+            },
+            "subjects": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            }
+          },
+          "additionalProperties": false
         }
       }
     }

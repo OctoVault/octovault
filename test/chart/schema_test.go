@@ -112,6 +112,13 @@ func TestSchema_RejectsInvalidValues(t *testing.T) {
 		{"serviceMonitor scheme", map[string]any{"prometheus": map[string]any{
 			"serviceMonitor": map[string]any{"scheme": "tcp"},
 		}}, "prometheus.serviceMonitor.scheme"},
+		{"kubeStateMetrics enabled string", ksmValues(map[string]any{"enabled": "true"}),
+			"metrics.kubeStateMetrics.enabled"},
+		{"kubeStateMetrics namespace not a name", ksmValues(map[string]any{"namespace": "Monitoring"}),
+			"metrics.kubeStateMetrics.namespace"},
+		{"kubeStateMetrics subjects not a list", ksmValues(map[string]any{"subjects": "kube-state-metrics"}),
+			"metrics.kubeStateMetrics.subjects"},
+		{"kubeStateMetrics unknown key", ksmValues(map[string]any{"enable": true}), "metrics.kubeStateMetrics"},
 	}
 	for _, tc := range cases {
 

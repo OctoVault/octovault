@@ -1,0 +1,95 @@
+{{- with .Values.metrics.kubeStateMetrics }}
+{{- if .enabled }}
+{{- $name := printf "%s-kube-state-metrics" (include "octovault.fullname" $) }}
+# kube-state-metrics CustomResourceState config exporting each OctoVault's and OctoRepository's state as
+# octovault_resource_info (see README "Status metrics"). kube-state-metrics mounts it, so it lives in kube-state-metrics'
+# namespace; point kube-state-metrics at it with customResourceState.enabled=true, create=false, name=<this name>
+# (key config.yaml). kube-state-metrics reads one such config, so if it already has one, copy spec.resources from here
+# into it instead.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name | quote }}
+  namespace: {{ .namespace | default $.Release.Namespace | quote }}
+  labels:
+    {{- include "octovault.labels" $ | nindent 4 }}
+data:
+  config.yaml: |
+    kind: CustomResourceStateMetrics
+    spec:
+      resources:
+        # Labels are values that stay put for an object (one series per object at a time): reason and phase are the
+        # fixed sets in api/v1alpha1, resolved_type is ConfigMap or Secret. observedRevision (a new value per commit),
+        # message and timestamps are left out because each change would start a new series.
+        - groupVersionKind:
+            group: octovault.it
+            version: v1alpha1
+            kind: OctoVault
+          resourcePlural: octovaults
+          metricNamePrefix: octovault
+          metrics:
+            - name: resource_info
+              help: "The current state of an OctoVault: its Ready condition (status, reason) and phase."
+              each:
+                type: Info
+                info:
+                  labelsFromPath:
+                    name: [metadata, name]
+              labelsFromPath:
+                namespace: [metadata, namespace]
+                ready: [status, conditions, "[type=Ready]", status]
+                reason: [status, conditions, "[type=Ready]", reason]
+                phase: [status, phase]
+                resolved_type: [status, resolvedType]
+                octorepository: [spec, octoRepositoryRef, name]
+        - groupVersionKind:
+            group: octovault.it
+            version: v1alpha1
+            kind: OctoRepository
+          resourcePlural: octorepositories
+          metricNamePrefix: octovault
+          metrics:
+            - name: resource_info
+              help: "The current state of an OctoRepository: its Ready condition (status, reason) and phase."
+              each:
+                type: Info
+                info:
+                  labelsFromPath:
+                    name: [metadata, name]
+              labelsFromPath:
+                ready: [status, conditions, "[type=Ready]", status]
+                reason: [status, conditions, "[type=Ready]", reason]
+                phase: [status, phase]
+{{- if $.Values.rbac.create }}
+---
+# Lets kube-state-metrics list and watch both kinds. kube-state-metrics also needs list/watch on
+# customresourcedefinitions, which its own chart grants when customResourceState is enabled.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name | quote }}
+  labels:
+    {{- include "octovault.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: ["octovault.it"]
+    resources: ["octovaults", "octorepositories"]
+    verbs: ["list", "watch"]
+{{- with .subjects }}
+---
+# Binds the ClusterRole to metrics.kubeStateMetrics.subjects (kube-state-metrics' ServiceAccount).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name | quote }}
+  labels:
+    {{- include "octovault.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name | quote }}
+subjects:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

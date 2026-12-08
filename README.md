@@ -156,6 +156,7 @@ stringData:
 
 - Label: `octovault.it/repository: "true"` — required. The controller can read every Secret, and an `OctoRepository` is cluster-scoped, so without this opt-in anyone allowed to create an `OctoRepository` could point it at a token Secret they cannot read and have its private repositories copied into their namespace. A Secret without the label is reported as `CredentialsNotFound`. A change to a labelled Secret's data (a rotated token, say) re-verifies the `OctoRepository`s that reference it right away, and re-syncs the `OctoVault`s that use those `OctoRepository`s without waiting for their poll. Metadata-only edits to the Secret do not. Leading and trailing whitespace (such as the newline `kubectl create secret --from-file` keeps) is removed from the token.
 - The `OctoRepository` must be created explicitly; the operator does not create one from the Secret.
+- `status.syncedSecretName` is only the name of the credentials Secret used by the last successful access check (`spec.credentialsRef.name`); it holds no namespace. On its own it therefore does not say which Secret was verified: after `spec.credentialsRef.namespace` changes, the value looks the same whether the last successful check used the Secret in the old namespace or the one in the new namespace. A failure leaves it unchanged, so after a failure it can name a Secret the spec no longer points at; the `Ready` condition shows the current result.
 
 ### OctoVault (namespaced)
 
@@ -443,8 +444,13 @@ Breaking changes to check before upgrading:
     ] | select(length > 0) | "OctoVault \($n): \(join(", "))"'
   ```
 
-  The controller refuses to start until both CRDs carry `octovault.it/schema-revision: "5"`; apply
-  `charts/octovault/crds/` before the new controller.
+  Revision 5 also adds `Ready` and `Reason` columns (the `Ready` condition's status and reason) to
+  `kubectl get octovaults` and `kubectl get octorepositories`, before `Age`; the other columns are unchanged.
+  The columns need nothing from existing objects.
+
+  The controller refuses to start (and a running one exits) while either installed CRD carries a revision below
+  `octovault.it/schema-revision: "5"` or none; a newer revision is accepted. Apply `charts/octovault/crds/`
+  before the new controller.
 
 - **`GIT_API_URL` must be an `https` URL.** The value was used as written, so a URL without a scheme
   (`ghe.example.com/api/v3`) left every `OctoVault` retrying a network error, and `http://` sent the token in plain
@@ -1032,6 +1038,79 @@ spec:
     unless you set `prometheus.serviceMonitor.tlsConfig.insecureSkipVerify: true`. That skips server
     verification while still sending the ServiceAccount token, so prefer your own certificate outside
     test clusters.
+
+### Status metrics
+
+The controller does not export each object's state as a metric. kube-state-metrics reads it from the API server, the
+way Flux moved from its controller-side `gotk_reconcile_condition` to `gotk_resource_info` from kube-state-metrics
+(Flux 2.1). The chart ships the kube-state-metrics
+[CustomResourceState](https://github.com/kubernetes/kube-state-metrics/blob/main/docs/metrics/extend/customresourcestate-metrics.md)
+config and the permission it needs; it is off by default:
+
+```yaml
+# OctoVault chart values
+metrics:
+  kubeStateMetrics:
+    enabled: true
+    namespace: monitoring              # kube-state-metrics' namespace; it mounts the ConfigMap from there
+    subjects:                          # optional: bind the list/watch ClusterRole to kube-state-metrics
+      - kind: ServiceAccount
+        name: kube-prometheus-stack-kube-state-metrics
+        namespace: monitoring
+```
+
+```yaml
+# kube-prometheus-stack values (or the kube-state-metrics chart's, without the top-level key)
+kube-state-metrics:
+  customResourceState:
+    enabled: true
+    create: false                      # use the ConfigMap the OctoVault chart renders
+    name: octovault-kube-state-metrics # <fullname>-kube-state-metrics
+    key: config.yaml
+```
+
+Without `subjects`, grant the permission in kube-state-metrics' chart instead, as Flux's
+[monitoring example](https://github.com/fluxcd/flux2-monitoring-example) does:
+
+```yaml
+kube-state-metrics:
+  rbac:
+    extraRules:
+      - apiGroups: ["octovault.it"]
+        resources: ["octovaults", "octorepositories"]
+        verbs: ["list", "watch"]
+```
+
+kube-state-metrics reads one CustomResourceState config. If yours already has one (Flux's, say), copy the
+`spec.resources` entries from the rendered ConfigMap (`helm template ... --set metrics.kubeStateMetrics.enabled=true
+-s templates/kube-state-metrics.yaml`) into its `customResourceState.config` instead of setting `create: false`.
+
+| Metric | Type | Meaning |
+|---|---|---|
+| `octovault_resource_info{customresource_kind="OctoVault",namespace,name,ready,reason,phase,resolved_type,octorepository}` | info | One series per `OctoVault`, value `1`: its `Ready` condition's `status` (`ready`: `True`, `False` or `Unknown`) and `reason`, `status.phase`, `status.resolvedType` and `spec.octoRepositoryRef.name` |
+| `octovault_resource_info{customresource_kind="OctoRepository",name,ready,reason,phase}` | info | One series per `OctoRepository` (cluster-scoped, so no `namespace`) |
+
+kube-state-metrics also adds `customresource_group` and `customresource_version`. An object that has no `Ready`
+condition yet has no `ready` or `reason` label, and a deleted object's series disappears with it.
+`status.observedRevision` is not a label: it changes with every commit, and each value would start a new series.
+`namespace` is the object's namespace when the scrape keeps kube-state-metrics' labels (`honorLabels: true`, as
+kube-prometheus-stack configures it); otherwise Prometheus renames it to `exported_namespace`.
+
+Failures that a retry cannot fix (`ParseFailed`, `TargetNotOwned`, `AccessDenied`, ...) are retried at the poll
+interval rather than returned as reconcile errors, so controller-runtime's `controller_runtime_reconcile_errors_total`
+does not count them; this metric shows them. A change of `reason` or `phase` replaces the object's series, so
+aggregate those labels away in alerts, or `for:` starts over whenever the reason changes:
+
+```yaml
+- alert: OctoVaultNotReady
+  # Needs fixing: values.yaml, the spec, a missing secret, permissions. See the Reason column of kubectl get.
+  expr: max by (customresource_kind, namespace, name) (octovault_resource_info{ready="False"}) == 1
+  for: 10m
+- alert: OctoVaultNotChecked
+  # GitHub or an external source could not be reached for several poll intervals.
+  expr: max by (customresource_kind, namespace, name) (octovault_resource_info{ready="Unknown"}) == 1
+  for: 30m
+```
 
 ### GitHub rate-limit metrics
 

@@ -72,6 +72,56 @@ func TestOctoRepository_FirstSync_WritesStatusOnce(t *testing.T) {
 	assert.Equal(t, "creds", got.Status.SyncedSecretName)
 }
 
+// syncedSecretName 은 마지막으로 접근 검증에 성공한 자격증명 Secret 의 이름이다. 실패는 다른 실패(CredentialsNotFound,
+// AccessDenied)와 마찬가지로 InvalidOrganization 도 이 기록을 지우지 않는다.
+func TestOctoRepository_InvalidOrganization_KeepsSyncedSecretName(t *testing.T) {
+
+	ctx := context.Background()
+	scheme := schemeForRepoTests(t)
+
+	sec := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{LabelRepo: LabelRepoTrue}, Name: "creds", Namespace: "devops"},
+		Data:       map[string][]byte{"password": []byte("dummy")},
+	}
+	orepo := &octovaultv1alpha1.OctoRepository{
+		ObjectMeta: metav1.ObjectMeta{Name: "orepo"},
+		Spec: octovaultv1alpha1.OctoRepositorySpec{
+			Organization:   "github.com/octovault",
+			CredentialsRef: octovaultv1alpha1.NamespacedObjectRef{Name: "creds", Namespace: "devops"},
+		},
+	}
+
+	cl := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&octovaultv1alpha1.OctoRepository{}).
+		WithObjects(sec, orepo).
+		Build()
+	r := &OctoRepositoryReconciler{
+		Client:   cl,
+		Recorder: events.NewFakeRecorder(64),
+		Checker:  fixedChecker{result: ghclient.AccessResult{}},
+	}
+	key := client.ObjectKey{Name: "orepo"}
+
+	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	require.NoError(t, err)
+
+	var got octovaultv1alpha1.OctoRepository
+	require.NoError(t, cl.Get(ctx, key, &got))
+	require.Equal(t, "creds", got.Status.SyncedSecretName)
+
+	got.Spec.Organization = "gitlab.com/octovault"
+	require.NoError(t, cl.Update(ctx, &got))
+
+	_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	require.NoError(t, err)
+
+	require.NoError(t, cl.Get(ctx, key, &got))
+	assert.Equal(t, octovaultv1alpha1.OctoRepoPhaseFailed, got.Status.Phase)
+	assert.Equal(t, octovaultv1alpha1.ReasonInvalidOrganization, getReady(got.Status.Conditions).Reason)
+	assert.Equal(t, "creds", got.Status.SyncedSecretName)
+}
+
 type deniedChecker struct{}
 
 func (deniedChecker) CheckAccess(ctx context.Context, org, pwd string) (ghclient.AccessResult, error) {
