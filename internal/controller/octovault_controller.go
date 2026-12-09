@@ -180,7 +180,7 @@ func (r *OctoVaultReconciler) finalize(ctx context.Context, ov *octovaultv1alpha
 		if err := r.orphanTargets(ctx, ov); err != nil {
 
 			// 삭제가 끝나지 않는 이유를 kubectl describe 로 볼 수 있게 남긴다(같은 이벤트는 모아서 센다).
-			r.Recorder.Eventf(ov, nil, corev1.EventTypeWarning, "ReleaseTargetsFailed", ActionDelete,
+			r.Recorder.Eventf(ov, nil, corev1.EventTypeWarning, octovaultv1alpha1.EventReasonReleaseTargetsFailed, ActionDelete,
 				"deletion is waiting: could not release targets: %v", err)
 
 			return fmt.Errorf("release targets (keeping the finalizer): %w", err)

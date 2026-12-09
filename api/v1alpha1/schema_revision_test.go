@@ -44,8 +44,8 @@ var schemaFingerprints = map[string]map[int]string{
 		3: "90fd28af2757a8622056ff67416e007dcff41c4d30f443c5df84928ff3f3799c",
 		// conditions listType=map, targetName DNS-1123, pollInterval 범위
 		4: "23d66e6c154a1ccf9cd08147000ed6dd2dbeec429e42b0a9a1994f423e56a8bf",
-		// octoRepositoryRef.name DNS-1123, repository owner 39자, kubectl get 의 Ready, Reason 열
-		5: "37eb910a3e59fe54248f9b70fbafdcb15b532f21735e833ace11597093379a05",
+		// octoRepositoryRef.name DNS-1123, repository owner 39자, kubectl get 의 Ready, Reason 열, -o wide 의 External 열
+		5: "be837dadf96aa4390cfc8de1315dc5e76d598737bdbdca41733dc71e98c8e2e4",
 	},
 }
 

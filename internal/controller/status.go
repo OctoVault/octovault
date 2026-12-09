@@ -102,6 +102,6 @@ func summarizeExtRefs(refs []octovaultv1alpha1.ExternalRefStatus) string {
 		parts = append(parts, fmt.Sprintf("%s=%s%s%s", r.Key, r.Name, vid, st))
 	}
 
-	// 너무 길어지는 경우, k8s printer가 자르겠지만 기본 합침
+	// kubectl 은 열을 자르지 않는다. -o wide 에서만 보이는 열이라 길어도 기본 출력은 그대로다.
 	return strings.Join(parts, "; ")
 }

@@ -459,8 +459,9 @@ Breaking changes to check before upgrading:
   ```
 
   Revision 5 also adds `Ready` and `Reason` columns (the `Ready` condition's status and reason) to
-  `kubectl get octovaults` and `kubectl get octorepositories`, before `Age`; the other columns are unchanged.
-  The columns need nothing from existing objects.
+  `kubectl get octovaults` and `kubectl get octorepositories`, before `Age`, and an `External` column to
+  `kubectl get octovaults -o wide` (the external references and their versions, `status.externalRefsSummary`);
+  the other columns are unchanged. The columns need nothing from existing objects.
 
   The controller refuses to start (and a running one exits) while either installed CRD carries a revision below
   `octovault.it/schema-revision: "5"` or none; a newer revision is accepted. Apply `charts/octovault/crds/`
@@ -1101,6 +1102,10 @@ spec:
   `status.phase` is limited to `Pending`, `Synced` and `Failed`.
 - Kubernetes Events when the result changes: `Synced` (OctoVault) or `Accessible` (OctoRepository), and a
   Warning with the `Ready` reason when a reconcile fails. A failure that repeats unchanged is not reported again.
+  Three Warnings on an `OctoVault` leave `Ready` as it is (also constants in `reasons.go`):
+  `ReleaseTargetsFailed` (it is being deleted, and deletion waits until its targets can be released),
+  `InvalidPollInterval` (`spec.pollInterval` is not a usable duration, so it polls at the default interval)
+  and `ReservedKeysIgnored` (`values.yaml` metadata uses `octovault.it` keys, which were ignored).
 - Prometheus metrics endpoint (HTTP/HTTPS) with optional authz. With `controller.metrics.secure: true` (the
   default), scrapes must present a ServiceAccount token: bind the chart's `<fullname>-metrics-reader`
   ClusterRole (`octovault-metrics-reader` with the default `fullnameOverride`) to your Prometheus

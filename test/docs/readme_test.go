@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -103,7 +104,7 @@ func reasonConstants(t *testing.T) []string {
 		for _, spec := range gen.Specs {
 			vs := spec.(*ast.ValueSpec)
 			for i, name := range vs.Names {
-				if !strings.HasPrefix(name.Name, "Reason") {
+				if !strings.HasPrefix(name.Name, "Reason") && !strings.HasPrefix(name.Name, "EventReason") {
 
 					continue
 				}
@@ -142,6 +143,51 @@ func TestReadme_DocumentsEveryReadyReason(t *testing.T) {
 	for _, r := range tableFirstCells(t, doc, "Reason") {
 		assert.Contains(t, reasons, r, "README's reason table lists %s, which api/v1alpha1/reasons.go does not define", r)
 	}
+}
+
+// 이벤트의 reason 도 경보와 스크립트가 쓰는 API 다. 컨트롤러는 문자열 리터럴이 아니라 reasons.go 의 상수만 써야,
+// 위 테스트가 그 값들을 README 와 맞춰 볼 수 있다. Eventf 의 reason 인자와 warning{reason: ...} 를 본다.
+func TestControllerEventReasonsAreConstants(t *testing.T) {
+
+	dir := filepath.Join(repoRoot, "internal", "controller")
+	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	require.NoError(t, err)
+
+	checked := 0
+	for _, path := range files {
+		if strings.HasSuffix(path, "_test.go") {
+
+			continue
+		}
+
+		f, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		require.NoError(t, err)
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.CallExpr:
+				if sel, ok := n.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Eventf" && len(n.Args) > 3 {
+
+					checked++
+					_, literal := n.Args[3].(*ast.BasicLit)
+					assert.False(t, literal, "%s: Eventf with a string literal reason; add a constant to reasons.go", path)
+				}
+			case *ast.CompositeLit:
+				if id, ok := n.Type.(*ast.Ident); ok && id.Name == "warning" {
+					for _, el := range n.Elts {
+						if kv, ok := el.(*ast.KeyValueExpr); ok && fmt.Sprint(kv.Key) == "reason" {
+
+							checked++
+							_, literal := kv.Value.(*ast.BasicLit)
+							assert.False(t, literal, "%s: warning with a string literal reason", path)
+						}
+					}
+				}
+			}
+
+			return true
+		})
+	}
+	assert.Positive(t, checked, "found no event reasons to check; teach this test the new call shape")
 }
 
 // 환경 변수 표는 컨트롤러가 읽는 변수(config.Keys: config.Load 를 실제로 불러 모은 이름)를 모두 담고, 그 밖에는 NCP

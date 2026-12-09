@@ -99,3 +99,14 @@ const (
 	// ReasonNcpSecretJSONKeyError NCP Secret Manager 값에서 jsonKey 를 꺼내지 못했다.
 	ReasonNcpSecretJSONKeyError = "NcpSecretJSONKeyError"
 )
+
+// Warning 이벤트에만 쓰는 reason. Ready condition 의 reason 이 아니다(Ready 는 그대로 두고 알리기만 한다). 이벤트를
+// 거르는 경보와 스크립트가 쓰므로 Ready reason 과 같이 지우거나 이름을 바꾸지 않는다.
+const (
+	// EventReasonReleaseTargetsFailed OctoVault 를 지우는 중인데 대상의 소유 표시를 지우지 못해 삭제가 기다린다.
+	EventReasonReleaseTargetsFailed = "ReleaseTargetsFailed"
+	// EventReasonInvalidPollInterval spec.pollInterval 을 duration 으로 읽지 못해 기본 주기로 poll 한다.
+	EventReasonInvalidPollInterval = "InvalidPollInterval"
+	// EventReasonReservedKeysIgnored values.yaml 의 metadata 가 컨트롤러 전용(octovault.it) 키를 써서 무시했다.
+	EventReasonReservedKeysIgnored = "ReservedKeysIgnored"
+)

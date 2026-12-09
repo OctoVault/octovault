@@ -152,7 +152,8 @@ type OctoVaultStatus struct {
 	// +optional
 	ExternalRefs []ExternalRefStatus `json:"externalRefs,omitempty"`
 
-	// 출력용 요약 문자열 (printer column)
+	// ExternalRefsSummary 외부 참조를 한 줄로 요약한 것(key=name@버전[stage]; ...). kubectl get -o wide 의
+	// External 열에 보인다. 자세한 값은 externalRefs 에 있다.
 	// +optional
 	ExternalRefsSummary string `json:"externalRefsSummary,omitempty"`
 }
@@ -170,6 +171,7 @@ type OctoVaultStatus struct {
 // +kubebuilder:printcolumn:name="Rev",type=string,JSONPath=`.status.observedRevision`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].reason`
+// +kubebuilder:printcolumn:name="External",type=string,JSONPath=`.status.externalRefsSummary`,priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // OctoVault is the Schema for the octovaults API
 type OctoVault struct {

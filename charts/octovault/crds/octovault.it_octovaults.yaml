@@ -46,6 +46,10 @@ spec:
     - jsonPath: .status.conditions[?(@.type=="Ready")].reason
       name: Reason
       type: string
+    - jsonPath: .status.externalRefsSummary
+      name: External
+      priority: 1
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -223,7 +227,9 @@ spec:
                   type: object
                 type: array
               externalRefsSummary:
-                description: 출력용 요약 문자열 (printer column)
+                description: |-
+                  ExternalRefsSummary 외부 참조를 한 줄로 요약한 것(key=name@버전[stage]; ...). kubectl get -o wide 의
+                  External 열에 보인다. 자세한 값은 externalRefs 에 있다.
                 type: string
               lastHandledReconcileAt:
                 description: LastHandledReconcileAt 마지막으로 처리한 reconcile.octovault.it/requestedAt
