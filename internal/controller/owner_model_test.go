@@ -155,11 +155,14 @@ func TestMapTargetToOctoVault(t *testing.T) {
 	}
 
 	assert.Equal(t, []string{"short"},
-		names(target(map[string]string{LabelOVOwnerNS: "ns", LabelOVOwnerName: "short"}, nil)))
+		names(target(map[string]string{LabelOVOwnerNS: "ns", LabelOVOwnerName: "short"},
+			map[string]string{AnnoOVOwnerUID: "short-uid"})))
 	assert.Equal(t, []string{longName},
-		names(target(map[string]string{LabelOVOwnerNS: "ns", LabelOVOwnerName: labelSafe(longName)}, nil)),
+		names(target(map[string]string{LabelOVOwnerNS: "ns", LabelOVOwnerName: labelSafe(longName)},
+			map[string]string{AnnoOVOwnerUID: "long-uid"})),
 		"a hashed owner-name label still maps to the long-named OctoVault")
-	assert.Equal(t, []string{"short"}, names(target(nil, map[string]string{AnnoOVOwnerFull: "ns/short"})),
+	assert.Equal(t, []string{"short"},
+		names(target(nil, map[string]string{AnnoOVOwnerFull: "ns/short", AnnoOVOwnerUID: "short-uid"})),
 		"falls back to the owner annotation when labels are gone")
 	assert.Empty(t, names(target(map[string]string{LabelOVOwnerNS: "ns", LabelOVOwnerName: "short"},
 		map[string]string{AnnoOVOwnerUID: "someone-else"})),
@@ -173,6 +176,50 @@ func TestMapTargetToOctoVault(t *testing.T) {
 	foreignAnno := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: "t", Namespace: "attacker",
 		Annotations: map[string]string{AnnoOVOwnerFull: "ns/short"}}}
 	assert.Empty(t, names(foreignAnno), "an owner annotation pointing at another namespace is ignored")
+}
+
+// 이름 표시(owner 라벨, owner 어노테이션)는 소유가 아니다. 이름이 맞아도 그 OctoVault 의 대상(ownedBy)일 때만 깨운다.
+// 이전 빌드나 이전 릴리스가 놓아준 대상은 owner-uid 없이 이름 표시만 남았다. 그 표시로 깨우면 같은 이름으로 다시 만든
+// OctoVault 가 그 대상의 모든 변경에 reconcile 하고 GitHub 요청을 쓰지만, 그 대상을 가져가지도 않는다(claimTarget).
+func TestMapTargetToOctoVault_WakesOnlyTheOwner(t *testing.T) {
+
+	const targetUID = types.UID("target-uid")
+	ov := &octovaultv1alpha1.OctoVault{ObjectMeta: metav1.ObjectMeta{Name: "ov", Namespace: "ns", UID: "ov-uid"},
+		Status: octovaultv1alpha1.OctoVaultStatus{TargetUID: string(targetUID)}}
+	rec := &OctoVaultReconciler{Client: newFakeClient(t, ov)}
+	ctx := context.Background()
+	ctrlTrue := true
+	named := map[string]string{LabelOVOwnerNS: "ns", LabelOVOwnerName: "ov"}
+
+	for _, tc := range []struct {
+		name        string
+		uid         types.UID
+		annotations map[string]string
+		owners      []metav1.OwnerReference
+		want        []string
+	}{
+		{name: "owner-uid", uid: "other", annotations: map[string]string{AnnoOVOwnerUID: "ov-uid"}, want: []string{"ov"}},
+		{name: "stripped owner-uid, the object it last wrote", uid: targetUID, want: []string{"ov"}},
+		{name: "ownerReference of an earlier version", uid: "other", want: []string{"ov"},
+			owners: []metav1.OwnerReference{{APIVersion: "octovault.it/v1alpha1", Kind: "OctoVault", Name: "ov",
+				UID: "ov-uid", Controller: &ctrlTrue}}},
+		{name: "released by a deleted OctoVault with the same name (pre-release build)", uid: "other",
+			annotations: map[string]string{AnnoOVRetainedBy: "ns/ov", AnnoOVRetainedFromUID: "deleted-ov-uid"}},
+		{name: "released by a deleted OctoVault with the same name (earlier release)", uid: "other",
+			annotations: map[string]string{AnnoOVRetainedBy: "ns/ov"}},
+		{name: "another object with the same name", uid: "other"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+
+			obj := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: "t", Namespace: "ns", UID: tc.uid,
+				Labels: named, Annotations: tc.annotations, OwnerReferences: tc.owners}}
+			var got []string
+			for _, r := range rec.mapTargetToOctoVault(ctx, obj) {
+				got = append(got, r.Name)
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }
 
 // adopt 가 붙은 대상의 변경은 그 대상을 가져갈 수 있는 OctoVault(같은 네임스페이스에서 spec.targetName 이 같은 것)에도

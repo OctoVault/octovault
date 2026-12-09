@@ -247,7 +247,7 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 
 	// 동기화(GitHub 조회, apply)보다 먼저 한다. 동기화가 실패하는 OctoVault 나 이전 targetName 으로 남은
 	// 대상도 ownerReference 가 남아 있으면 foreground 삭제 때 GC 가 지운다. 놓아준 뒤 남은 표시도 동기화 결과와
-	// 상관없이 지워, 그 대상의 변경이 이 OctoVault 를 계속 깨우지 않게 한다.
+	// 상관없이 지워, 놓아준 대상이 owner 라벨로 고르는 목록에 이 OctoVault 의 것으로 잡히지 않게 한다.
 	r.migrateLegacyTargets(ctx, ov)
 
 	// 1) OctoRepository & PAT Secret

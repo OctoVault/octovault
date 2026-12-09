@@ -700,6 +700,14 @@ Breaking changes to check before upgrading:
   `octovault.it/owner-name` and `reconcile.octovault.it/owner` labels and the `octovault.it/owner`
   annotation), so their changes kept waking it; on its first reconcile after the upgrade the `OctoVault` that
   released them removes those marks (one write per such target; `retained-from` and `retained-from-uid` stay).
+  Targets left behind by an `OctoVault` deleted before the upgrade (by that build, or by an earlier release,
+  which leaves only `retained-from`) keep the same marks, since their `OctoVault` is gone. They no longer wake
+  anything: a target's changes wake an `OctoVault` only if it owns the target, not because the marks name it.
+  An `OctoVault` with that name in that namespace (one recreated by a Helm/Argo reinstall, say) removes the
+  marks on its first reconcile, so its owner labels select only its own targets. It does not take the targets
+  over: that still needs `adopt`. To clear the marks where no such `OctoVault` exists, remove the three labels
+  (`kubectl label <kind>/<name> octovault.it/owner-ns- octovault.it/owner-name- reconcile.octovault.it/owner-`)
+  and the annotation (`kubectl annotate <kind>/<name> octovault.it/owner-`).
 
   **Rolling back and forward again.** Rolling back to an earlier release works: that release does not check
   ownership, so it keeps syncing the targets. But it rewrites each target's annotations and drops

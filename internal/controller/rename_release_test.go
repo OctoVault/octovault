@@ -267,6 +267,81 @@ func TestOctoVault_TargetReleasedByEarlierBuild_DropsOwnerRoutingMarks(t *testin
 	assert.Empty(t, rec.mapTargetToOctoVault(ctx, &released), "events on the released target must not wake the OctoVault")
 }
 
+// 이전 빌드와 이전 릴리스는 OctoVault 를 지울 때도 어느 OctoVault 의 것인지 가리키는 표시를 남겼다. 놓아준
+// OctoVault 가 없으니 그것이 정리할 수 없다. 같은 이름으로 다시 만든 OctoVault(Helm/Argo 재설치)가 첫 reconcile 에서
+// 그 표시만 지운다. 남기면 그 대상의 변경이 새 OctoVault 를 깨우고, owner 라벨로 고르면 새 OctoVault 의 대상처럼 보인다.
+// 소유는 바꾸지 않는다. 놓아준 기록은 원래 OctoVault 의 것으로 남고, 다시 관리하려면 adopt 가 필요하다.
+func TestOctoVault_TargetLeftByDeletedOctoVault_DropsOwnerRoutingMarks(t *testing.T) {
+
+	routing := func() map[string]string {
+		return map[string]string{
+			LabelManagedBy: ManagedByValue, labelLegacyManagedBy: ManagedByValue,
+			LabelOVOwnerNS: ownershipNS, LabelOVOwnerName: fixtureOVName, labelLegacyOwner: fixtureOVName,
+		}
+	}
+	retainedBy := ownershipNS + "/" + fixtureOVName
+	for _, tc := range []struct {
+		name   string
+		target string
+		// retained 놓아준 기록. 남은 표시와 함께 대상에 있고, 실행 뒤에도 그대로여야 한다.
+		retained map[string]string
+		// dropped 표시를 지워야 하는지. 아니면 그대로 남아야 한다.
+		dropped bool
+	}{
+		{name: "pre-release build, previous targetName", target: "left-behind", dropped: true,
+			retained: map[string]string{AnnoOVRetainedBy: retainedBy, AnnoOVRetainedFromUID: "deleted-ov-uid"}},
+		{name: "pre-release build, current targetName", target: ownershipTarget, dropped: true,
+			retained: map[string]string{AnnoOVRetainedBy: retainedBy, AnnoOVRetainedFromUID: "deleted-ov-uid"}},
+		{name: "earlier release, retained-from only", target: ownershipTarget, dropped: true,
+			retained: map[string]string{AnnoOVRetainedBy: retainedBy}},
+		{name: "no release record (rollback), left for adopt", target: ownershipTarget,
+			retained: map[string]string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+
+			ann := map[string]string{AnnoOVOwnerFull: retainedBy}
+			for k, v := range tc.retained {
+				ann[k] = v
+			}
+			left := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: tc.target, Namespace: ownershipNS,
+				Labels: routing(), Annotations: ann}}
+			fx := newFixture(t, withNamespace(ownershipNS), withValues(ownershipPath, sampleConfigMapYAML),
+				withObjects(left))
+			rec, cl, ov := fx.rec, fx.cl, fx.ov
+			lists := 0
+			rec.TargetMetadata = listCountingCache{src: cl, lists: &lists}
+			ctx := context.Background()
+
+			_, updated := reconcileOwnership(t, rec, cl, ov)
+			if tc.target == ownershipTarget {
+
+				assert.Equal(t, "TargetNotOwned", meta.FindStatusCondition(updated.Status.Conditions, CondReady).Reason,
+					"the marks alone never hand the target over")
+			}
+
+			var got corev1.ConfigMap
+			require.NoError(t, cl.Get(ctx, client.ObjectKeyFromObject(left), &got))
+			assert.NotContains(t, got.Annotations, AnnoOVOwnerUID, "ownership does not change")
+			assert.Equal(t, ManagedByValue, got.Labels[LabelManagedBy], "the target metadata cache must still see it")
+			for k, v := range tc.retained {
+				assert.Equal(t, v, got.Annotations[k], "the release record stays the deleted OctoVault's")
+			}
+			assert.Empty(t, rec.mapTargetToOctoVault(ctx, &got), "events on the target must not wake the OctoVault")
+			if !tc.dropped {
+
+				assert.Equal(t, routing(), got.Labels, "a target without a release record keeps its marks")
+				assert.Equal(t, ann, got.Annotations)
+				return
+			}
+
+			for _, k := range []string{LabelOVOwnerNS, LabelOVOwnerName, labelLegacyOwner} {
+				assert.NotContains(t, got.Labels, k)
+			}
+			assert.NotContains(t, got.Annotations, AnnoOVOwnerFull)
+		})
+	}
+}
+
 // targetName 을 되돌리면(GitOps revert) 이 OctoVault 가 놓아준 이전 대상을 adopt 없이 다시 관리한다.
 func TestOctoVault_TargetRename_RenamingBackReclaimsTarget(t *testing.T) {
 
