@@ -86,6 +86,21 @@ func TestDetail_JoinedErrorsKeepEveryCause(t *testing.T) {
 	assert.Empty(t, Detail(errors.Join(errors.New("plain"))))
 }
 
+// 분류한 실패에 출처를 붙여 다시 감싼 *Error 는 가장 안쪽 *Error 의 원본을 남긴다. 안쪽의 요약을 원본으로 보면
+// 로그에 요약만 두 번 남고 provider 가 보낸 문구(왜 거절했는지)가 사라진다.
+func TestDetail_NestedErrorKeepsTheInnermostCause(t *testing.T) {
+
+	inner := New("credential endpoint rejected the token (403 Forbidden)",
+		errors.New("AccessDenied: no role for 10.0.0.7"))
+	outer := &Error{Msg: "ncp credentials: " + inner.Msg, Err: inner}
+
+	assert.Equal(t, "AccessDenied: no role for 10.0.0.7", Detail(outer))
+	assert.Equal(t, "AccessDenied: no role for 10.0.0.7", Detail(New("x", fmt.Errorf("source: %w", outer))))
+	assert.Equal(t, "get: plain", Detail(New("x", fmt.Errorf("get: %w", errors.New("plain")))),
+		"an original without *Error inside is kept as written")
+	assert.Equal(t, "x", New("x", inner).Error(), "the summary is unchanged")
+}
+
 func TestTemporaryStatus(t *testing.T) {
 
 	for code, want := range map[int]bool{400: false, 401: false, 403: false, 404: false, 408: true, 429: true,

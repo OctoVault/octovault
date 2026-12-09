@@ -108,6 +108,36 @@ func TestLoad_RejectsWhatItCannotRead(t *testing.T) {
 	assert.ErrorContains(t, err, "is not a boolean", "a typo must not turn NCP off silently")
 }
 
+// 정수 설정의 판정은 공용 표를 따른다. test/chart 가 같은 표로 차트 schema 를 확인한다.
+func TestLoad_IntCases(t *testing.T) {
+
+	for _, s := range []struct {
+		key   string
+		env   map[string]string
+		cases []configtest.IntCase
+	}{
+		{"MAX_WORKERS", nil, configtest.MaxWorkersCases},
+		{"AWS_CACHE_MAX_ENTRIES", nil, configtest.CacheMaxEntriesCases},
+		{"NCP_CACHE_MAX_ENTRIES", map[string]string{"NCP_SM_ENABLED": "true"}, configtest.CacheMaxEntriesCases},
+	} {
+		for _, tc := range s.cases {
+
+			env := map[string]string{s.key: tc.Value}
+			for k, v := range s.env {
+
+				env[k] = v
+			}
+			_, err := Load(envMap(env))
+			if tc.OK {
+
+				assert.NoError(t, err, "%s=%q", s.key, tc.Value)
+				continue
+			}
+			assert.ErrorContains(t, err, s.key+"=", "%s=%q", s.key, tc.Value)
+		}
+	}
+}
+
 // 끝의 / 는 떼고 읽는다. 포트가 있는 GHES 주소도 받는다.
 func TestLoad_GitAPIURL_TrimsTrailingSlash(t *testing.T) {
 

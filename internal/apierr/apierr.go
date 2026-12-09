@@ -93,6 +93,12 @@ func Detail(err error) string {
 	switch e := err.(type) {
 	case *Error:
 		if e.Err != nil {
+			// 분류한 실패에 출처를 붙여 다시 감싼 것이면(e.Err 체인에 *Error 가 또 있으면) 원본은 그 안쪽 *Error 의
+			// 원본이다. e.Err.Error() 는 안쪽의 요약이라, 그대로 쓰면 로그에 요약만 두 번 남는다.
+			if d := Detail(e.Err); d != "" {
+
+				return d
+			}
 
 			return e.Err.Error()
 		}

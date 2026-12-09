@@ -2,6 +2,7 @@ package chart
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -211,6 +212,54 @@ func TestSchema_GitAPIURLMatchesTheController(t *testing.T) {
 
 			_, err = loadRendered(t, values)
 			assert.NoError(t, err, "%q", tc.Value)
+		}
+	}
+}
+
+// 정수 설정의 schema 는 컨트롤러(config.Load)와 같은 값을 받고 거부해야 한다. 공용 표(configtest.MaxWorkersCases,
+// configtest.CacheMaxEntriesCases)를 internal/config 의 테스트도 쓴다. 표의 값은 문자열로 쓰고, 정수로 쓸 수 있는
+// 값은 정수로도 쓴다. schema 는 두 모양을 다른 갈래(pattern, minimum/maximum)로 보기 때문이다. 받는 값은 렌더링된
+// env 를 config.Load 로 다시 읽어 컨트롤러가 시작하는지도 확인한다.
+func TestSchema_IntSettingsMatchTheController(t *testing.T) {
+
+	for _, s := range []struct {
+		path   string
+		values func(v any) map[string]any
+		cases  []configtest.IntCase
+	}{
+		{"controller.env.MAX_WORKERS", func(v any) map[string]any { return ctrlEnv("MAX_WORKERS", v) },
+			configtest.MaxWorkersCases},
+		{"controller.env.AWS_CACHE_MAX_ENTRIES", func(v any) map[string]any { return ctrlEnv("AWS_CACHE_MAX_ENTRIES", v) },
+			configtest.CacheMaxEntriesCases},
+		{"controller.ncp.cacheMaxEntries", func(v any) map[string]any {
+			return ctrl(map[string]any{"ncp": withKey(ncpWithSecret(), "cacheMaxEntries", v)})
+		}, configtest.CacheMaxEntriesCases},
+	} {
+		for _, tc := range s.cases {
+
+			forms := []any{tc.Value}
+			if n, err := strconv.Atoi(tc.Value); err == nil && strconv.Itoa(n) == tc.Value {
+
+				forms = append(forms, n)
+			}
+			for _, v := range forms {
+
+				values := s.values(v)
+				out, err := render(t, values)
+				if !tc.OK {
+
+					if assert.Error(t, err, "%s=%#v: the schema accepted what the controller refuses", s.path, v) {
+
+						assertSchemaError(t, out, s.path)
+					}
+					continue
+				}
+				if assert.NoError(t, err, "%s=%#v: the schema refused what the controller accepts: %s", s.path, v, out) {
+
+					_, err = loadRendered(t, values)
+					assert.NoError(t, err, "%s=%#v", s.path, v)
+				}
+			}
 		}
 	}
 }

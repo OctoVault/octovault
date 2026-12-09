@@ -19,6 +19,15 @@ env:
 permissions:
   contents: read
 
+# 같은 태그의 실행은 차례로 돈다. prerelease 를 정식 릴리스로 승격하면 같은 태그로 prereleased 와 released 가 모두 와
+# 실행이 둘 생긴다. 함께 돌면 둘 다 "Find an image already built for this tag" 에서 이미지를 찾지 못해 각자 빌드하고
+# (provenance 때문에 digest 가 다르다), 같은 태그가 먼저 한 digest 를, 나중에 다른 digest 를 가리킨다. 차례로 돌면 뒤
+# 실행은 앞 실행이 태그를 붙인 이미지를 찾아 재사용한다. 앞 실행은 취소하지 않는다(cancel-in-progress: false).
+# 그룹 이름은 다른 워크플로의 그룹과 겹치지 않도록 워크플로 이름으로 시작한다.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+
 jobs:
   # 릴리스를 막을 수 있는 검사는 무엇을 올리기 전에 한다. 차트 검사가 이미지 job 뒤에 있으면 버전이 틀린 릴리스도
   # 이미지와 태그(latest 포함)를 먼저 내고, 차트만 실패한다. 이 job 은 쓰기 권한이 없고 아무것도 올리지 않는다.

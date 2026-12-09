@@ -59,6 +59,7 @@ func (j job) needs() []string {
 type workflow struct {
 	Env         map[string]string `json:"env"`
 	Permissions map[string]string `json:"permissions"`
+	Concurrency any               `json:"concurrency"`
 	Jobs        map[string]job    `json:"jobs"`
 }
 
@@ -310,6 +311,18 @@ func TestReleaseValidatesBeforePublishing(t *testing.T) {
 		}
 	}
 	assert.Contains(t, w.Jobs["chart"].needs(), "build_and_push_image", "the chart is pushed only after its image")
+}
+
+// 같은 태그로 두 번 도는 릴리스(prereleased 뒤 released)는 차례로 돌아야 한다. 함께 돌면 둘 다 이미지를 새로
+// 빌드해 같은 태그가 서로 다른 digest 를 차례로 가리킨다. 앞 실행을 취소하면 승인을 받은 릴리스가 중간에 끊긴다.
+func TestReleaseRunsOneAtATimePerTag(t *testing.T) {
+
+	c, ok := readWorkflow(t, "release.yml").Concurrency.(map[string]any)
+	require.True(t, ok, "release.yml needs a concurrency group")
+	group, _ := c["group"].(string)
+	assert.Contains(t, group, "github.event.release.tag_name", "one group per release tag")
+	assert.Contains(t, group, "github.workflow", "the group must not collide with another workflow's")
+	assert.Equal(t, false, c["cancel-in-progress"], "the running release must not be cancelled")
 }
 
 // 이미 있는 릴리스 태그의 이미지는 이 릴리스의 커밋에서 만든 것일 때만 재사용한다. 태그를 지우고 다른 커밋에 다시 만들면

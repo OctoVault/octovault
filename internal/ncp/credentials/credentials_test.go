@@ -583,6 +583,22 @@ func TestExpiringKeys_EndpointFailureIsTemporaryWithAStableSummary(t *testing.T)
 	require.Contains(t, apierr.Detail(first), "51234", "the SDK text stays available for logs")
 }
 
+// 출처가 원인으로 분류한 실패(Pod Identity 엔드포인트의 거절)는 그 분류와 요약을 따르고, provider 가 보낸 문구는
+// 로그(Detail)에 남는다.
+func TestExpiringKeys_ClassifiedFailureKeepsTheProviderText(t *testing.T) {
+
+	clk := &clock{t: time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)}
+	rejected := apierr.New("credential endpoint rejected the Pod Identity token (403 Forbidden)",
+		errors.New("AccessDenied: no role for 10.0.0.7"))
+	c := newExpiring(&fakeProvider{errs: []error{rejected}}, clk)
+
+	_, err := c.Key(context.Background())
+	require.Error(t, err)
+	assert.False(t, apierr.IsTemporary(err))
+	assert.Contains(t, err.Error(), rejected.Msg)
+	assert.Equal(t, "AccessDenied: no role for 10.0.0.7", apierr.Detail(err))
+}
+
 // 받아 온 임시 키가 검사를 통과하지 못하면 고치기 전에는 같으므로 영구 실패다. 만료 시각은 요약에 넣지 않는다.
 func TestExpiringKeys_InvalidKeyIsPermanent(t *testing.T) {
 

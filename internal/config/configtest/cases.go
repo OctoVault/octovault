@@ -1,6 +1,66 @@
 // Package configtest 컨트롤러 설정 검증 규칙의 공용 테스트 표. 테스트에서만 import 한다.
 package configtest
 
+// IntCase config.Load 와 차트 values.schema.json 의 정수 설정이 문자열로 쓴 값에 같은 판정을 내려야 하는 값 하나.
+// schema 는 정수 값의 범위를 minimum/maximum 으로 보지만, 문자열 값(--set-string, 기본 values.yaml 의 "1024")은
+// pattern 하나로만 볼 수 있으므로 범위도 그 pattern 에 들어 있어야 한다.
+//
+// 컨트롤러는 strings.TrimSpace 로 앞뒤 공백(unicode.IsSpace)을 떼고 strconv.Atoi 로 읽는다. 그래서 "+" 부호와 앞의
+// 0 도 받는다. schema 패턴은 그 판정을 옮긴 것이고, 상한(config.MaxCacheEntries)은 자릿수로 나타낸다.
+type IntCase struct {
+	Value string
+	OK    bool
+}
+
+// MaxWorkersCases MAX_WORKERS: 양의 정수, 상한 없음. "" 는 기본값(1)이다.
+var MaxWorkersCases = []IntCase{
+	{"", true},
+	{"1", true},
+	{"8", true},
+	{" 4 ", true},
+	{"\u00a04\u3000", true},
+	{"+4", true},
+	{"004", true},
+	{"100001", true},
+
+	{"0", false},
+	{"00", false},
+	{"+0", false},
+	{"-1", false},
+	{"+", false},
+	{"1.5", false},
+	{"1e3", false},
+	{"0x10", false},
+	{"4 4", false},
+	{"four", false},
+}
+
+// CacheMaxEntriesCases AWS_CACHE_MAX_ENTRIES 와 NCP_CACHE_MAX_ENTRIES: 1 부터 config.MaxCacheEntries(100000)까지.
+// "" 는 기본값이다. 상한이 바뀌면 이 표와 schema 패턴을 함께 바꾼다.
+var CacheMaxEntriesCases = []IntCase{
+	{"", true},
+	{"1", true},
+	{"1024", true},
+	{"99999", true},
+	{"100000", true},
+	{" 1024 ", true},
+	{"\u00a01024\u3000", true},
+	{"+100000", true},
+	{"0100000", true},
+
+	{"0", false},
+	{"-1", false},
+	{"100001", false},
+	{"200000", false},
+	{"1000000", false},
+	{"999999999", false},
+	{"+", false},
+	{"1.5", false},
+	{"1e3", false},
+	{"1 024", false},
+	{"many", false},
+}
+
 // GitAPIURLCase config.Load 와 차트 values.schema.json 의 controller.env.GIT_API_URL 패턴이 같은 판정을 내려야
 // 하는 값 하나.
 type GitAPIURLCase struct {
