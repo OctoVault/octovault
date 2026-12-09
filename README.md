@@ -904,6 +904,9 @@ for an organization that enforces SAML SSO the message says to authorize the tok
     - The token is read from the Secret's `data.password` only (annotations are not accepted).
 - **AWS SM** via IRSA/web-identity. Grant `secretsmanager:GetSecretValue` for referenced secrets, plus `kms:Decrypt` on the key if a secret uses a customer-managed KMS key.
 - **NCP Secret Manager** via static keys, NKS Pod Identity or Server Role. See [NCP Secret Manager](#ncp-secret-manager) for the permissions and key rotation.
+- **Cached values** from AWS and NCP stay in the controller's memory only until they expire (`AWS_SM_TTL`,
+  `AWS_PS_TTL`, `NCP_SM_TTL`). An expired value is removed within a quarter of its TTL (at most a minute), even
+  when no `OctoVault` reads it again.
 - **AWS PS** via IRSA/web-identity. Grant `ssm:GetParameter` for referenced parameters, plus `kms:Decrypt` on the key for `SecureString` parameters encrypted with a customer-managed KMS key and read with `withDecryption: true` (the default `aws/ssm` key needs no extra grant).
 - **External secrets are read with the controller's identity (confused deputy).** The controller fetches
   `AwsSecretManager`, `AwsParameterStore` and `NcpSecretManager` items with its own IAM role or NCP key, not

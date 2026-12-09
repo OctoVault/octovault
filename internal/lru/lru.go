@@ -197,6 +197,31 @@ func (c *Cache[V]) DropIf(key string, pred func(V) bool) bool {
 	return true
 }
 
+// DropWhere pred 를 만족하는 항목을 모두 지운다. 지운 수를 돌려준다. 항목 수만큼 걸리므로 주기적인 정리에만 쓴다.
+func (c *Cache[V]) DropWhere(pred func(V) bool) int {
+	if c == nil {
+
+		return 0
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	n := 0
+	for el := c.order.Front(); el != nil; {
+
+		next := el.Next()
+		if pred(el.Value.(*record[V]).value) {
+
+			c.remove(el)
+			n++
+		}
+		el = next
+	}
+
+	return n
+}
+
 // Len 현재 항목 수.
 func (c *Cache[V]) Len() int {
 	if c == nil {

@@ -91,3 +91,23 @@ func TestLRU_DropIfReleasesCost(t *testing.T) {
 	require.True(t, c.DropIf("a", func(string) bool { return true }))
 	require.Zero(t, c.Cost())
 }
+
+func TestDropWhere(t *testing.T) {
+
+	c := New[int](10, WithMaxCost[int](100, func(_ string, v int) int64 { return int64(v) }))
+	for i, k := range []string{"a", "b", "c", "d"} {
+
+		c.Put(k, i+1)
+	}
+
+	require.Equal(t, 2, c.DropWhere(func(v int) bool { return v%2 == 0 }))
+	require.Equal(t, 2, c.Len())
+	require.EqualValues(t, 1+3, c.Cost())
+	_, ok := c.Get("b")
+	require.False(t, ok)
+	_, ok = c.Get("c")
+	require.True(t, ok)
+
+	var nilCache *Cache[int]
+	require.Zero(t, nilCache.DropWhere(func(int) bool { return true }))
+}

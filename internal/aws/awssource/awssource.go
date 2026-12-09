@@ -64,6 +64,11 @@ func New[Out any](cache ttlcache.Config, api API[Out]) *Source {
 	}
 }
 
+// Start ctx 가 끝날 때까지 캐시에서 만료된 값을 지운다(manager.Runnable, ttlcache.Cache.Start).
+func (s *Source) Start(ctx context.Context) error {
+	return s.cache.Start(ctx)
+}
+
 // Fetch ref 의 값. 캐시에 있으면 그 사본을 돌려주고, 없으면 읽어서 캐시한다. 실패는 캐시하지 않고, 실패하면 빈 값을
 // 돌려준다.
 func (s *Source) Fetch(ctx context.Context, ref extsrc.Ref) (extsrc.Value, error) {

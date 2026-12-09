@@ -336,6 +336,13 @@ func run(ctx context.Context, restCfg *rest.Config, opts ctrl.Options, cfg confi
 		log.Info("NCP Secret Manager configured", "credentials", ncpSource)
 	}
 
+	// 캐시를 가진 의존성은 만료된 항목을 지우는 일(Start)을 manager 의 수명에 묶는다. 조회할 때만 지우면, 참조가
+	// 사라진 복호화된 시크릿 값이 크기 한도에 밀려날 때까지 메모리에 남는다.
+	if err := addRunnables(mgr, orgChecker, awsSMProv, awsPSProv, ncpSMProv); err != nil {
+
+		return fail(err, "unable to set up the cache sweepers")
+	}
+
 	targetMetadata, err := newTargetMetadataCache(mgr)
 	if err != nil {
 
@@ -395,6 +402,22 @@ func run(ctx context.Context, restCfg *rest.Config, opts ctrl.Options, cfg confi
 		log.Error(err, "problem running manager")
 
 		return err
+	}
+
+	return nil
+}
+
+// addRunnables deps 중 manager.Runnable 인 것을 manager 에 붙인다. 설정되지 않은 provider(nil 인터페이스)는
+// 건너뛴다.
+func addRunnables(mgr ctrl.Manager, deps ...any) error {
+
+	for _, d := range deps {
+		if r, ok := d.(manager.Runnable); ok {
+			if err := mgr.Add(r); err != nil {
+
+				return err
+			}
+		}
 	}
 
 	return nil

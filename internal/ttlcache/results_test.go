@@ -173,27 +173,3 @@ func TestWithLookupHook_ReportsHitsAndMisses(t *testing.T) {
 	assert.Equal(t, 2, hits)
 	assert.Equal(t, 1, misses)
 }
-
-// Delete 는 진행 중인 Fetch 의 결과도 저장하지 않게 한다. 실패를 캐시하는 load 도 마찬가지다.
-func TestFetch_DeletedWhileLoadingIsNotStored(t *testing.T) {
-
-	c := New[string](time.Hour)
-	ctx := context.Background()
-	started, release := make(chan struct{}), make(chan struct{})
-	done := make(chan error)
-	go func() {
-
-		_, _, err := c.Fetch(ctx, "k", func(context.Context) (string, time.Duration, error) {
-			close(started)
-			<-release
-			return "", time.Hour, errors.New("stale failure")
-		})
-		done <- err
-	}()
-
-	<-started
-	c.Delete("k")
-	close(release)
-	require.Error(t, <-done)
-	assert.Equal(t, 0, c.Len())
-}

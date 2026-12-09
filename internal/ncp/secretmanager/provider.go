@@ -243,6 +243,11 @@ func New(endpoint string, keys KeySource, opts ...Option) (*Provider, error) {
 	return p, nil
 }
 
+// Start ctx 가 끝날 때까지 값 캐시와 이름 맵에서 만료된 항목을 지운다(manager.Runnable, ttlcache.Cache.Start).
+func (p *Provider) Start(ctx context.Context) error {
+	return ttlcache.StartAll(ctx, p.cache, p.names)
+}
+
 func parseEndpoint(endpoint string) (*url.URL, error) {
 
 	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(endpoint), "/"))

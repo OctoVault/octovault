@@ -305,18 +305,28 @@ func TestFetch_ByNameListFailureHasOneMessage(t *testing.T) {
 	require.ErrorContains(t, first, "not retried for")
 }
 
+// evictValue 값 캐시(MaxEntries 1)에 다른 시크릿을 ID 로 읽어 넣어, 앞서 읽은 값을 밀어낸다. 다음 조회가 NCP 로
+// 가게 한다. ID 로 읽으므로 이름 맵은 건드리지 않는다.
+func evictValue(t *testing.T, p *Provider) {
+
+	t.Helper()
+
+	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: fmt.Sprintf("%064x", 99)})
+	require.NoError(t, err)
+}
+
 // 같은 이름으로 지우고 다시 만들면 ID 가 바뀐다. 캐시한 ID 가 없다고 나오면 이름을 한 번 다시 찾는다.
 func TestFetch_ByNameFollowsRecreatedSecret(t *testing.T) {
 
 	oldID, newID := fmt.Sprintf("%064x", 1), fmt.Sprintf("%064x", 2)
 	f := &fakeNCP{chain: map[string]any{"active": "v"}, list: []map[string]any{secret(1, "db-pass")}}
-	p := newTestProvider(t, f, WithCache(ttlcache.Config{TTL: time.Hour}))
+	p := newTestProvider(t, f, WithCache(ttlcache.Config{TTL: time.Hour, MaxEntries: 1}))
 
 	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: "db-pass"})
 	require.NoError(t, err)
 
-	// 값 캐시를 비워 다음 조회가 NCP 로 가게 하고, 옛 ID 는 501001 로 답하게 한다.
-	p.cache.Delete(oldID)
+	// 값 캐시에서 밀어내 다음 조회가 NCP 로 가게 하고, 옛 ID 는 501001 로 답하게 한다.
+	evictValue(t, p)
 	f.list = []map[string]any{secret(2, "db-pass")}
 	f.handle = func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, oldID) {
@@ -345,12 +355,12 @@ func TestFetch_ByNameFailedRelistKeepsTheMap(t *testing.T) {
 
 	oldID := fmt.Sprintf("%064x", 1)
 	f := &fakeNCP{chain: map[string]any{"active": "v"}, list: []map[string]any{secret(1, "db-pass"), secret(2, "other")}}
-	p := newTestProvider(t, f, WithCache(ttlcache.Config{TTL: time.Hour}))
+	p := newTestProvider(t, f, WithCache(ttlcache.Config{TTL: time.Hour, MaxEntries: 1}))
 
 	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: "db-pass"})
 	require.NoError(t, err)
 
-	p.cache.Delete(oldID)
+	evictValue(t, p)
 	f.handle = func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.Contains(r.URL.Path, oldID):
@@ -395,12 +405,12 @@ func TestFetch_ByNameFollowsRevokedAndRecreatedSecret(t *testing.T) {
 
 	oldID := fmt.Sprintf("%064x", 1)
 	f := &fakeNCP{chain: map[string]any{"active": "v"}, list: []map[string]any{secret(1, "db-pass")}}
-	p := newTestProvider(t, f, WithCache(ttlcache.Config{TTL: time.Hour}))
+	p := newTestProvider(t, f, WithCache(ttlcache.Config{TTL: time.Hour, MaxEntries: 1}))
 
 	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: "db-pass"})
 	require.NoError(t, err)
 
-	p.cache.Delete(oldID)
+	evictValue(t, p)
 	f.list = []map[string]any{secret(1, "db-pass", statusRevoked), secret(2, "db-pass")}
 	f.handle = func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, oldID) {

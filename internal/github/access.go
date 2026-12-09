@@ -215,6 +215,11 @@ func NewAccessChecker(opts AccessOptions) *AccessChecker {
 	return a
 }
 
+// Start ctx 가 끝날 때까지 검증 결과 캐시에서 만료된 항목을 지운다(manager.Runnable, ttlcache.Cache.Start).
+func (a *AccessChecker) Start(ctx context.Context) error {
+	return a.cache.Start(ctx)
+}
+
 // countLookup 검증 캐시의 hit/miss 를 센다. 진행 중인 검증에 합류한 호출자는 miss 다.
 func countLookup(hit bool) {
 	if hit {

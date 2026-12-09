@@ -95,13 +95,13 @@ func TestRefreshAhead_FailedReloadKeepsTheValue(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "v1", v)
 	require.Eventually(t, func() bool { return loads.Load() == 2 }, 5*time.Second, 10*time.Millisecond)
-	waitIdle(t, c, "k")
+	waitIdle(t, c)
 
 	clk.Add(5 * time.Second)
 	v, _, err = c.Fetch(ctx, "k", failing)
 	require.NoError(t, err)
 	assert.Equal(t, "v1", v, "the failed refresh kept the value")
-	waitIdle(t, c, "k")
+	waitIdle(t, c)
 	assert.EqualValues(t, 2, loads.Load(), "not retried within the failure's TTL")
 
 	clk.Add(5 * time.Second)
@@ -194,7 +194,7 @@ func TestRefreshAhead_OffByDefault(t *testing.T) {
 
 	clk.Add(59 * time.Second)
 	_, _, _ = c.Fetch(ctx, "k", fixed(&loads, "v2", time.Minute, nil))
-	waitIdle(t, c, "k")
+	waitIdle(t, c)
 	assert.EqualValues(t, 1, loads.Load())
 }
 
@@ -222,14 +222,14 @@ func TestRefreshAhead_SkipsWhenAlreadyRefreshed(t *testing.T) {
 	assert.Equal(t, "v2", v)
 }
 
-// waitIdle key 를 뒤에서 다시 읽는 load 가 끝날 때까지 기다린다.
-func waitIdle(t *testing.T, c *Cache[string], key string) {
+// waitIdle 키 "k" 를 뒤에서 다시 읽는 load 가 끝날 때까지 기다린다.
+func waitIdle(t *testing.T, c *Cache[string]) {
 	t.Helper()
 
-	require.Eventually(t, func() bool {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		_, busy := c.flights[reloadKey(key)]
-		return !busy
-	}, 5*time.Second, time.Millisecond)
+	// 진행 중인 다시 읽기가 있으면 합류해 끝나기를 기다린다. 없으면 아무것도 하지 않는 함수가 돈다.
+	select {
+	case <-c.group.DoChan(c.flightKey("k", refreshDue), func() (any, error) { return nil, nil }):
+	case <-time.After(5 * time.Second):
+		t.Fatal("the background reload did not finish")
+	}
 }

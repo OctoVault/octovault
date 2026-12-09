@@ -4,12 +4,17 @@
 // 같은 키를 동시에 조회하면 외부 호출은 한 번만 나간다(singleflight). 여러 OctoVault 가
 // 같은 시크릿을 참조할 때 TTL 만료 직후 요청이 몰려 throttling 되는 것을 막는다. 결과마다 캐시할 기간을
 // 정할 수 있고 실패도 캐시할 수 있어(Fetch), 호출자가 실패의 재시도 간격을 따로 기억하지 않는다.
+//
+// 만료된 항목은 조회할 때 쓰지 않고, 다시 조회하지 않는 항목도 Start 가 주기적으로 지운다. 복호화된 시크릿 값이
+// 참조가 사라진 뒤에도 프로세스가 살아 있는 동안 메모리에 남지 않게 한다.
 package ttlcache
 
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -26,6 +31,11 @@ const (
 
 	// DefaultTTL Config.TTL 이 0 이하일 때의 TTL.
 	DefaultTTL = time.Minute
+
+	// maxSweepInterval, minSweepInterval 만료된 항목을 지우는 주기(TTL/4)의 범위. 만료된 항목은 만료 뒤 이 주기
+	// 안에 메모리에서 지워진다.
+	maxSweepInterval = time.Minute
+	minSweepInterval = time.Second
 )
 
 // Config 외부 소스 provider 들이 함께 쓰는 캐시 설정. provider 마다 같은 필드와 기본값 규칙을 따로 두지 않는다.
@@ -70,6 +80,10 @@ type entry[V any] struct {
 
 	// refresh 이 시각부터는 값을 돌려주면서 뒤에서 다시 읽는다(WithRefreshAhead). 0 이면 다시 읽지 않는다.
 	refresh time.Time
+
+	// seq 이 결과를 읽은 load 가 시작한 순번(Cache.seq). 먼저 시작한 load 의 결과는 나중에 시작한 load 의 결과를
+	// 대신하지 못한다(settle).
+	seq uint64
 }
 
 // LoadFunc 값을 읽어, 그 결과(값 또는 에러)를 캐시할 기간과 함께 돌려준다. 기간이 0 이하면 캐시하지 않는다.
@@ -98,15 +112,14 @@ type Cache[V any] struct {
 	// refreshAfter 성공한 결과를 저장한 뒤 이만큼 지나면 뒤에서 다시 읽는다(WithRefreshAhead). 0 이면 하지 않는다.
 	refreshAfter time.Duration
 
-	// flights 진행 중인 load. Delete 가 진행 중인 load 를 무효로 표시할 수 있게 key 마다 하나를 둔다.
-	// load 가 끝나면 지우므로 동시에 도는 load 수만큼만 남는다.
-	mu      sync.Mutex
-	flights map[string]*flight
-}
+	// sweepEvery 만료된 항목을 지우는 주기(Start).
+	sweepEvery time.Duration
 
-// flight 진행 중인 load 하나. stale 이면 Delete 이후에 끝난 것이므로 결과를 저장하지 않는다.
-type flight struct {
-	stale bool
+	// seq load 가 시작할 때마다 하나씩 늘리는 순번. 저장할 결과를 고를 때 쓴다(entry.seq).
+	seq atomic.Uint64
+
+	// mu 저장할지 확인하고 저장하는 일(settle, postponeRefresh)을 한 번에 하나씩 하게 한다.
+	mu sync.Mutex
 }
 
 // Option Cache 생성 옵션.
@@ -209,7 +222,7 @@ func New[V any](ttl time.Duration, opts ...Option[V]) *Cache[V] {
 		ttl:         ttl,
 		loadTimeout: DefaultLoadTimeout,
 		now:         time.Now,
-		flights:     map[string]*flight{},
+		sweepEvery:  min(max(ttl/4, minSweepInterval), maxSweepInterval),
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -218,6 +231,46 @@ func New[V any](ttl time.Duration, opts ...Option[V]) *Cache[V] {
 	c.entries = lru.New[entry[V]](c.max)
 
 	return c
+}
+
+// Start ctx 가 끝날 때까지 만료된 항목을 주기적으로 지운다(manager.Runnable). 만료된 항목은 조회할 때도 지우지만,
+// 다시 조회하지 않는 키(참조하던 OctoVault 가 지워졌거나 값이 바뀐 경우)는 그것만으로는 지워지지 않고 크기 한도에
+// 밀려날 때까지 남는다. 항목 수 한도는 개수만 제한할 뿐 기간은 제한하지 않는다.
+//
+// 캐시를 만든 쪽이 manager 에 붙여 그 수명에 묶는다. 고루틴을 New 가 띄우면 멈출 곳이 없다.
+func (c *Cache[V]) Start(ctx context.Context) error {
+
+	t := time.NewTicker(c.sweepEvery)
+	defer t.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+			c.sweep()
+		}
+	}
+}
+
+// StartAll caches 의 Start 를 함께 돌리고 모두 돌아오면 돌아온다. 캐시를 둘 이상 가진 쪽의 Start 가 쓴다.
+func StartAll(ctx context.Context, caches ...interface{ Start(context.Context) error }) error {
+
+	var wg sync.WaitGroup
+	for _, c := range caches {
+
+		wg.Go(func() { _ = c.Start(ctx) })
+	}
+	wg.Wait()
+
+	return nil
+}
+
+// sweep 만료된 항목을 모두 지운다. 크기 한도 때문에 밀려난 것이 아니므로 eviction 훅에 세지 않는다.
+func (c *Cache[V]) sweep() {
+
+	now := c.now()
+	c.entries.DropWhere(func(e entry[V]) bool { return !e.exp.After(now) })
 }
 
 // Get 캐시에 유효한 값이 있으면 돌려주고, 없으면 load 로 채운다. 실패는 캐시하지 않는다.
@@ -267,11 +320,13 @@ func (c *Cache[V]) Fetch(ctx context.Context, key string, load LoadFunc[V]) (V, 
 }
 
 // Reload key 를 load 로 다시 읽어, 성공하면 바꾸고 실패하면 있던 항목을 그대로 둔다. 캐시한 값이 낡았다는 신호는
-// 있지만 대부분은 아직 맞을 때(예: 이름 -> ID 맵에서 한 이름만 바뀐 경우) 쓴다. Delete 뒤에 Get 하는 것과 달리,
+// 있지만 대부분은 아직 맞을 때(예: 이름 -> ID 맵에서 한 이름만 바뀐 경우) 쓴다. 항목을 지우고 다시 읽는 것과 달리,
 // 다시 읽는 동안에도 다른 호출자는 이전 값을 쓰고, 다시 읽기가 실패해도 이전 값이 남는다.
 //
-// 동시에 부른 Reload 는 load 를 한 번만 실행한다. Get 처럼 load 는 호출자 ctx 의 취소에 묶이지 않는다. 진행 중에
-// Delete 되면 결과를 저장하지 않는다.
+// 언제나 새로 읽는다. 부르기 전에 시작한 load(빈 자리 채우기, refresh-ahead, 다른 Reload)에는 합류하지 않는다. 그
+// load 는 호출자가 낡았다고 본 값을 다시 읽었을 수 있다. 그 load 가 늦게 끝나도 이 Reload 의 결과를 덮어쓰지
+// 않는다(settle). 그래서 동시에 부른 Reload 도 각각 읽는다. 자주 부를 수 있는 호출자는 스스로 횟수를 제한한다.
+// Get 처럼 load 는 호출자 ctx 의 취소에 묶이지 않는다.
 func (c *Cache[V]) Reload(ctx context.Context, key string, load func(context.Context) (V, error)) (V, error) {
 	if err := ctx.Err(); err != nil {
 
@@ -285,16 +340,8 @@ func (c *Cache[V]) Reload(ctx context.Context, key string, load func(context.Con
 }
 
 // refreshAhead key 를 뒤에서 다시 읽기 시작한다(WithRefreshAhead). 결과를 기다리지 않는다. singleflight 의 결과
-// 채널은 버퍼가 있어 아무도 받지 않아도 고루틴이 남지 않는다. 이미 다시 읽는 중이면 새로 시작하지 않는다.
+// 채널은 버퍼가 있어 아무도 받지 않아도 고루틴이 남지 않는다. 이미 다시 읽는 중이면 그 읽기에 합류한다.
 func (c *Cache[V]) refreshAhead(ctx context.Context, key string, load LoadFunc[V]) {
-
-	c.mu.Lock()
-	_, busy := c.flights[reloadKey(key)]
-	c.mu.Unlock()
-	if busy {
-
-		return
-	}
 
 	_ = c.flight(ctx, key, refreshDue, load)
 }
@@ -320,29 +367,38 @@ const (
 	// loadMissing Get, Fetch: 쓸 수 있는 결과가 없다. 앞선 호출이 그사이 채웠으면 그것을 쓴다.
 	loadMissing flightKind = iota
 
-	// reloadAlways Reload: 있는 값을 바꾸려고 읽는다.
+	// reloadAlways Reload: 있는 값을 바꾸려고 읽는다. 다른 load 에 합류하지 않는다.
 	reloadAlways
 
 	// refreshDue refresh-ahead: 값을 다시 읽을 때가 됐다. 그 사이 다른 다시 읽기가 값을 바꿨으면 읽지 않는다.
 	refreshDue
 )
 
+// flightKey kind 의 singleflight 키. 종류마다 키 공간을 나눈다(키에 NUL 은 쓰지 않는다). 빈 자리 채우기는 빈 자리
+// 채우기끼리, refresh-ahead 는 refresh-ahead 끼리 합류한다. Reload 는 호출마다 키가 달라 어디에도 합류하지 않는다.
+func (c *Cache[V]) flightKey(key string, kind flightKind) string {
+
+	switch kind {
+	case reloadAlways:
+		return "\x00reload\x00" + key + "\x00" + strconv.FormatUint(c.seq.Add(1), 10)
+	case refreshDue:
+		return "\x00refresh\x00" + key
+	default:
+		return key
+	}
+}
+
 // flight key 를 load 로 읽어 저장하는 일을 singleflight 로 시작하고 그 결과 채널을 돌려준다. Get, Fetch, Reload 와
-// refresh-ahead 가 함께 쓴다. Reload 와 refresh-ahead 는 Reload 의 키 공간에서 돌고 실패하면 있던 값을 둔다.
+// refresh-ahead 가 함께 쓴다. Reload 와 refresh-ahead 는 실패하면 있던 값을 둔다.
 //
-// load 는 호출자 ctx 의 값만 물려받고 취소는 끊은 ctx 에 loadTimeout 을 걸어 실행한다. 진행 중인 load 는 Delete 가
-// 무효로 표시할 수 있게 등록하고(begin), 무효가 되지 않았을 때만 결과를 저장한다.
+// load 는 호출자 ctx 의 값만 물려받고 취소는 끊은 ctx 에 loadTimeout 을 걸어 실행한다. load 를 시작할 때 순번을
+// 받고, 그보다 나중에 시작한 load 가 이미 저장했으면 결과를 저장하지 않는다(settle).
 func (c *Cache[V]) flight(ctx context.Context, key string, kind flightKind,
 	load LoadFunc[V]) <-chan singleflight.Result {
 
 	reload := kind != loadMissing
-	fkey := key
-	if reload {
 
-		fkey = reloadKey(key)
-	}
-
-	return c.group.DoChan(fkey, func() (v any, err error) {
+	return c.group.DoChan(c.flightKey(key, kind), func() (v any, err error) {
 		// 이 함수는 singleflight 가 따로 띄운 고루틴에서 돈다. 여기서 난 panic 은 controller-runtime 의
 		// reconcile recover 가 잡지 못하고 프로세스를 죽이므로, load 뿐 아니라 저장과 eviction 훅까지
 		// 이 함수 전체의 panic 을 에러로 바꾼다. 이전처럼 해당 reconcile 만 실패한다.
@@ -362,8 +418,7 @@ func (c *Cache[V]) flight(ctx context.Context, key string, kind flightKind,
 			return result[V]{value: prev.value, exp: prev.exp}, prev.err
 		}
 
-		f := c.begin(fkey)
-		defer c.end(fkey, f)
+		seq := c.seq.Add(1)
 
 		lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.loadTimeout)
 		defer cancel()
@@ -372,12 +427,9 @@ func (c *Cache[V]) flight(ctx context.Context, key string, kind flightKind,
 		loaded, ttl, err := load(lctx)
 		c.loaded(time.Since(start), err)
 
-		return result[V]{value: loaded, exp: c.settle(key, f, reload, prev, loaded, ttl, err)}, err
+		return result[V]{value: loaded, exp: c.settle(key, seq, reload, prev, loaded, ttl, err)}, err
 	})
 }
-
-// reloadKey Reload 의 singleflight/flight 키. Get 의 load 와 섞이지 않게 키 공간을 나눈다(키에 NUL 은 쓰지 않는다).
-func reloadKey(key string) string { return "\x00reload\x00" + key }
 
 // await ch 의 결과를 복사해 돌려준다. ctx 가 먼저 끝나면 기다리지 않는다.
 func (c *Cache[V]) await(ctx context.Context, ch <-chan singleflight.Result) (V, time.Time, error) {
@@ -443,62 +495,24 @@ func (c *Cache[V]) store(key string, e entry[V], now time.Time) {
 	}
 }
 
-// Delete key 의 항목을 지운다. 캐시한 값이 틀렸다는 것을 알았을 때(예: 가리키던 대상이 사라짐) 쓴다.
+// settle load 의 결과를 캐시에 반영하고, 저장했으면 그 만료 시각을 돌려준다. seq 는 그 load 가 시작한 순번이다.
 //
-// 진행 중인 load 도 무효로 만든다. 그 load 는 Delete 전에 시작했으므로 같은 틀린 값을 읽었을 수 있다.
-// 그 결과는 저장하지 않고(이미 기다리던 호출자에게만 돌아간다), Delete 뒤의 Get 은 그 load 에 합류하지
-// 않고 새로 읽는다(singleflight.Forget).
-func (c *Cache[V]) Delete(key string) {
-
-	c.mu.Lock()
-	for _, k := range []string{key, reloadKey(key)} {
-		if f, ok := c.flights[k]; ok {
-
-			f.stale = true
-			delete(c.flights, k)
-		}
-		c.group.Forget(k)
-	}
-	c.entries.DropIf(key, func(entry[V]) bool { return true })
-	c.mu.Unlock()
-}
-
-// begin key 의 load 를 진행 중으로 등록한다.
-func (c *Cache[V]) begin(key string) *flight {
-
-	f := &flight{}
-	c.mu.Lock()
-	c.flights[key] = f
-	c.mu.Unlock()
-
-	return f
-}
-
-// end load 가 끝났다. Delete 뒤에 같은 key 의 새 load 가 등록됐으면 그것은 남긴다.
-func (c *Cache[V]) end(key string, f *flight) {
-
-	c.mu.Lock()
-	if c.flights[key] == f {
-
-		delete(c.flights, key)
-	}
-	c.mu.Unlock()
-}
-
-// settle load 의 결과를 캐시에 반영하고, 저장했으면 그 만료 시각을 돌려준다. load 가 끝날 때까지 Delete 되지
-// 않았을 때만 반영한다. 확인과 반영을 Delete 와 같은 잠금 안에서 해, 확인한 직후 Delete 가 끼어들어 지운 뒤 틀린
-// 값이 저장되는 일이 없게 한다.
+// 이 load 보다 나중에 시작한 load 가 이미 저장했으면 반영하지 않는다. 먼저 시작한 load 는 낡은 값을 읽었을 수
+// 있다(Reload 를 부르게 한 값, refresh-ahead 가 다시 읽기 전의 값). 끝난 순서가 아니라 시작한 순서로 고르므로, 늦게
+// 끝난 낡은 결과가 새 결과를 덮어쓰지 않는다. 확인과 반영은 c.mu 안에서 한 번에 한다. 비교 대상은 캐시에 남은
+// 항목이라, 나중에 시작한 load 의 결과가 그사이 만료되어 지워졌다면 먼저 시작한 load 의 결과를 저장한다. 그러려면
+// 먼저 시작한 load 가 TTL 보다 오래 걸려야 한다(loadTimeout 이 그보다 짧으면 일어나지 않는다).
 //
 // ttl 동안 캐시할 결과는 저장한다. 단 Reload 의 실패는 저장하지 않고 있던 항목을 그대로 둔다(그 실패에 기간이
 // 있으면 그동안은 뒤에서 다시 읽지 않는다, WithRefreshAhead). 캐시하지 않을
 // 결과(ttl 0 이하)면 이 load 가 대신하려던 항목(prev, WithRevalidate 가 거절한 항목)을 지운다. 그 사이 다른 load 가
 // 새로 저장한 항목은 남긴다.
-func (c *Cache[V]) settle(key string, f *flight, reload bool, prev entry[V], v V, ttl time.Duration,
+func (c *Cache[V]) settle(key string, seq uint64, reload bool, prev entry[V], v V, ttl time.Duration,
 	err error) time.Time {
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if f.stale {
+	if cur, ok := c.entries.Get(key); ok && cur.seq > seq {
 
 		return time.Time{}
 	}
@@ -522,7 +536,7 @@ func (c *Cache[V]) settle(key string, f *flight, reload bool, prev entry[V], v V
 		return time.Time{}
 	}
 
-	e := entry[V]{value: v, err: err, exp: now.Add(ttl)}
+	e := entry[V]{value: v, err: err, exp: now.Add(ttl), seq: seq}
 	if err == nil && c.refreshAfter > 0 {
 
 		e.refresh = now.Add(c.refreshAfter)
@@ -576,11 +590,11 @@ func (c *Cache[V]) lookup(key string) (entry[V], bool) {
 	return e, true
 }
 
-// dropIfUnchanged 읽어 온 만료 항목이 그대로 있을 때만 지운다. 확인한 뒤 singleflight 로 새 값이
-// 들어왔다면(만료 시각이 다르다) 그 값은 남긴다. 그렇지 않으면 방금 채운 값을 지워 외부 호출이
-// 다시 몰린다.
+// dropIfUnchanged 읽어 온 항목이 그대로 있을 때만 지운다. 확인한 뒤 새 load 가 저장했다면(순번이 다르다) 그 값은
+// 남긴다. 그렇지 않으면 방금 채운 값을 지워 외부 호출이 다시 몰린다. 만료 시각으로 비교하지 않는다. 같은 시계 값에
+// 저장한 두 항목은 만료 시각이 같다.
 func (c *Cache[V]) dropIfUnchanged(key string, seen entry[V]) {
 	c.entries.DropIf(key, func(cur entry[V]) bool {
-		return cur.exp.Equal(seen.exp)
+		return cur.seq == seen.seq
 	})
 }

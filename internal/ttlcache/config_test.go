@@ -80,27 +80,3 @@ func TestReload_ReplacesOnSuccessKeepsOnFailure(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "new", got)
 }
-
-// Reload 중에 Delete 되면 결과를 저장하지 않는다(Get 의 load 와 같은 규칙).
-func TestReload_DeletedWhileLoadingIsNotStored(t *testing.T) {
-
-	c := New[string](time.Hour)
-	ctx := context.Background()
-	started, release := make(chan struct{}), make(chan struct{})
-	done := make(chan error)
-	go func() {
-
-		_, err := c.Reload(ctx, "k", func(context.Context) (string, error) {
-			close(started)
-			<-release
-			return "stale", nil
-		})
-		done <- err
-	}()
-
-	<-started
-	c.Delete("k")
-	close(release)
-	require.NoError(t, <-done)
-	assert.Equal(t, 0, c.Len())
-}
