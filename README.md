@@ -339,8 +339,11 @@ strings (e.g. from `--set-string`); other booleans must be real booleans. String
 (`image.tag`, `GIT_REF`) accept numbers too. The TTLs must be Go durations with a unit (`90s`, `10m`, `1h30m`):
 the controller does not read a bare number such as `60`, so the schema does not accept one either. The schema
 follows the controller's own rules (`internal/config`), and the chart tests read the rendered environment with the
-controller's code to keep the two in step. The schema only reports mistakes early: the templates keep their own
-checks for what they would otherwise render wrongly, and the controller rejects the rest at startup.
+controller's code to keep the two in step. The `GIT_API_URL` pattern repeats Go's `net/url` rules, so the tests
+also compare it with the controller on generated values, under the Go version the controller image is built with. The schema only
+reports mistakes early: the templates keep their own checks for what they would otherwise render wrongly, and the
+controller rejects the rest at startup (with `--skip-schema-validation`, a bad `GIT_API_URL` stops the controller
+with an error that names it).
 
 Common values:
 ```yaml

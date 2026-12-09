@@ -1,14 +1,18 @@
 package chart
 
 import (
+	"math/rand/v2"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/octovault/octovault/internal/config"
 	"github.com/octovault/octovault/internal/config/configtest"
 )
 
@@ -214,6 +218,119 @@ func TestSchema_GitAPIURLMatchesTheController(t *testing.T) {
 			assert.NoError(t, err, "%q", tc.Value)
 		}
 	}
+}
+
+// gitAPIURLTokens GIT_API_URL 의 판정을 가를 수 있는 조각. scheme, authority 와 path 의 구분자, userinfo, 포트,
+// IP-literal 과 zone, %-escape, net/url 이 host 에 허용하는 기호와 허용하지 않는 기호, 공백(unicode.IsSpace)과 제어
+// 문자, 비ASCII 를 모았다.
+var gitAPIURLTokens = []string{
+	"https://", "HTTPS://", "http://", "https:", "//", "/", "?", "#", "@", "user:pw",
+	":", "::", ":8443", "[", "]", "2001:db8", "fe80::1", "::ffff:", "192.0.2.1", "1", "0", "f", "ffff", "en0",
+	"%", "%25", "%2F", "%41", "%C3", "%bc", "%zz",
+	"example.com", "a", "Z", ".", "-", "_", "~", "!", "$", "&", "'", "(", ")", "*", "+", ",", ";", "=",
+	"\"", "<", ">", "^", "|", "{", "}", "`", "\\",
+	" ", "\t", "\n", "\x00", "\x7f", "\u0085", "\u00a0", "\u2028", "\u3000", "\u200b", "ü",
+}
+
+// gitAPIURLPattern values.schema.json 의 controller.env.GIT_API_URL 패턴. Helm 의 두 JSON schema 엔진(Helm 3.17 이하의
+// xeipuuv/gojsonschema, Helm 3.18+ 와 Helm 4 의 santhosh-tekuri/jsonschema)은 모두 pattern 을 Go 의 regexp 로
+// 읽는다. 그래서 helm 을 거치지 않고도 helm 과 같은 판정을 많은 값에 낼 수 있다.
+func gitAPIURLPattern(t testing.TB) *regexp.Regexp {
+
+	t.Helper()
+	pattern, ok := schemaProperty(t, "controller", "env", "GIT_API_URL")["pattern"].(string)
+	require.True(t, ok, "controller.env.GIT_API_URL has no pattern")
+
+	return regexp.MustCompile(pattern)
+}
+
+// assertGitAPIURLVerdict schema 패턴과 config.Load 가 v 에 같은 판정을 내리는지 확인한다.
+func assertGitAPIURLVerdict(t testing.TB, re *regexp.Regexp, v string) bool {
+
+	t.Helper()
+	_, err := config.Load(func(k string) string {
+		if k == "GIT_API_URL" {
+
+			return v
+		}
+
+		return ""
+	})
+
+	return assert.Equal(t, err == nil, re.MatchString(v),
+		"%q: the schema and the controller disagree (controller error: %v)", v, err)
+}
+
+// GIT_API_URL 의 schema 패턴은 net/url 의 규칙을 옮긴 것이라, 표(configtest.GitAPIURLCases)에 없는 값에서 갈라질 수
+// 있다. Go 를 올려 net/url 이 바뀌면(Go 1.26 의 urlstrictcolons 처럼) 표에 없는 값에서만 갈라질 수도 있다. 그래서 표의
+// 값을 무작위로 고친 값과 조각을 이어 만든 값을 시드를 고정해 만들어, 컨트롤러가 쓰는 Go(go.mod 의 toolchain,
+// Dockerfile 이 같은 버전으로 빌드한다)의 config.Load 와 판정을 견준다. 이 검사가 없을 때는 표 밖의 일치를 한 번
+// 돌린 생성 값과 fuzz 로만 확인했고, 그 뒤의 Go 업그레이드는 표의 값만 확인했다.
+//
+// 템플릿은 GIT_API_URL 을 다시 보지 않는다. 문자열을 쓴 그대로 렌더링하므로 템플릿이 바꾸는 값이 아니고, schema 를
+// 건너뛰면(--skip-schema-validation) 컨트롤러가 시작할 때 GIT_API_URL 을 이름으로 알려 주며 거부한다(README).
+func TestSchema_GitAPIURLMatchesTheControllerOnGeneratedValues(t *testing.T) {
+
+	re := gitAPIURLPattern(t)
+	r := rand.New(rand.NewPCG(1, 2))
+	token := func() []rune { return []rune(gitAPIURLTokens[r.IntN(len(gitAPIURLTokens))]) }
+
+	failures := 0
+	for i := 0; i < 300000 && failures < 20; i++ {
+
+		var v []rune
+		switch i % 2 {
+		case 0:
+			// 표의 값을 한두 군데 고친다: 조각을 끼워 넣거나, 한 글자를 지우거나 조각으로 바꾼다.
+			v = []rune(configtest.GitAPIURLCases[r.IntN(len(configtest.GitAPIURLCases))].Value)
+			for range r.IntN(2) + 1 {
+
+				at := r.IntN(len(v) + 1)
+				switch op := r.IntN(3); {
+				case op == 0 || at == len(v):
+					v = slices.Insert(v, at, token()...)
+				case op == 1:
+					v = slices.Delete(v, at, at+1)
+				default:
+					v = slices.Replace(v, at, at+1, token()...)
+				}
+			}
+		default:
+			// 조각을 이어 붙인다. 대부분 https:// 로 시작해야 scheme 뒤의 규칙까지 간다.
+			if r.IntN(4) > 0 {
+
+				v = []rune("https://")
+			}
+			for range r.IntN(8) + 1 {
+
+				v = append(v, token()...)
+			}
+		}
+		if !assertGitAPIURLVerdict(t, re, string(v)) {
+
+			failures++
+		}
+	}
+}
+
+// FuzzSchemaGitAPIURL 표와 생성 값 밖의 값으로 schema 패턴과 config.Load 를 견준다. 평소의 go test 는 표의 값만
+// 시드로 돌리고, Go 나 패턴을 바꿀 때 go test -fuzz=FuzzSchemaGitAPIURL ./test/chart/ 로 더 찾는다. YAML 과 JSON 의
+// 문자열은 UTF-8 이므로 values 로 쓸 수 없는 값은 건너뛴다.
+func FuzzSchemaGitAPIURL(f *testing.F) {
+
+	for _, tc := range configtest.GitAPIURLCases {
+
+		f.Add(tc.Value)
+	}
+	re := gitAPIURLPattern(f)
+	f.Fuzz(func(t *testing.T, v string) {
+
+		if !utf8.ValidString(v) {
+
+			t.Skip()
+		}
+		assertGitAPIURLVerdict(t, re, v)
+	})
 }
 
 // 정수 설정의 schema 는 컨트롤러(config.Load)와 같은 값을 받고 거부해야 한다. 공용 표(configtest.MaxWorkersCases,

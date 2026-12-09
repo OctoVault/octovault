@@ -76,24 +76,12 @@ func TestConfig_AcceptedValuesLoad(t *testing.T) {
 // schema 의 캐시 크기 상한은 컨트롤러의 상한과 같다.
 func TestConfig_SchemaLimitsMatchTheController(t *testing.T) {
 
-	raw, err := os.ReadFile(filepath.Join(chartDir, "values.schema.json"))
-	require.NoError(t, err)
-	var schema map[string]any
-	require.NoError(t, json.Unmarshal(raw, &schema))
-
 	for _, path := range [][]string{
 		{"controller", "env", "AWS_CACHE_MAX_ENTRIES"},
 		{"controller", "ncp", "cacheMaxEntries"},
 	} {
 
-		node := schema
-		for _, key := range path {
-
-			props, ok := node["properties"].(map[string]any)
-			require.True(t, ok, "%v: no properties at %s", path, key)
-			node, ok = props[key].(map[string]any)
-			require.True(t, ok, "%v: no %s", path, key)
-		}
+		node := schemaProperty(t, path...)
 		anyOf, ok := node["anyOf"].([]any)
 		require.True(t, ok, "%v: no anyOf", path)
 		integer, ok := anyOf[0].(map[string]any)
@@ -101,4 +89,24 @@ func TestConfig_SchemaLimitsMatchTheController(t *testing.T) {
 		assert.Equal(t, "integer", integer["type"], path)
 		assert.EqualValues(t, config.MaxCacheEntries, integer["maximum"], path)
 	}
+}
+
+// schemaProperty values.schema.json 에서 values 경로(path)의 schema 를 찾는다.
+func schemaProperty(t testing.TB, path ...string) map[string]any {
+
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(chartDir, "values.schema.json"))
+	require.NoError(t, err)
+	var node map[string]any
+	require.NoError(t, json.Unmarshal(raw, &node))
+
+	for _, key := range path {
+
+		props, ok := node["properties"].(map[string]any)
+		require.True(t, ok, "%v: no properties at %s", path, key)
+		node, ok = props[key].(map[string]any)
+		require.True(t, ok, "%v: no %s", path, key)
+	}
+
+	return node
 }

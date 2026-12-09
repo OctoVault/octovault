@@ -72,6 +72,10 @@ type GitAPIURLCase struct {
 // 두 곳의 규칙이 갈라지면 둘 중 하나가 실패한다. schema 가 더 너그러우면 helm install 은 성공하고 Pod 는 시작하지
 // 못하며, 더 엄격하면 컨트롤러가 받는 주소를 차트로는 쓸 수 없다.
 //
+// 표는 알려진 경계만 담는다. 표 밖의 값은 test/chart 가 표의 값을 고친 값과 조각을 이어 만든 값으로 견준다
+// (TestSchema_GitAPIURLMatchesTheControllerOnGeneratedValues, FuzzSchemaGitAPIURL). 컨트롤러 이미지는 go.mod 의
+// toolchain 으로 빌드하므로(test/ci), Go 를 올려 net/url 이 바뀌면 그 PR 의 테스트가 갈라진 값을 알린다.
+//
 // 컨트롤러의 규칙은 url.Parse(net/url) 가 받는 https 절대 URL 이고, schema 패턴은 그 판정을 그대로 옮긴 것이다.
 //   - 앞뒤 공백: strings.TrimSpace 와 같은 문자(unicode.IsSpace)를 뗀다.
 //   - scheme: url.Parse 가 소문자로 바꾸므로 대소문자를 가리지 않는다.
