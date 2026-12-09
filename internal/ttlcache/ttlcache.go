@@ -12,7 +12,6 @@ package ttlcache
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -101,7 +100,6 @@ type Cache[V any] struct {
 	max         int
 	loadTimeout time.Duration
 	entries     *lru.Cache[entry[V]]
-	group       singleflight.Group
 	now         func() time.Time
 	onEvict     func(n int)
 	onLookup    func(hit bool)
@@ -114,6 +112,12 @@ type Cache[V any] struct {
 
 	// sweepEvery 만료된 항목을 지우는 주기(Start).
 	sweepEvery time.Duration
+
+	// fills, refreshes 빈 자리 채우기(loadMissing)와 refresh-ahead(refreshDue)의 singleflight. 종류마다 그룹을
+	// 따로 두어, 어떤 키든 다른 종류의 load 에 합류하지 않는다. 한 그룹에서 키 앞에 표시를 붙여 나누면 키가 그 표시로
+	// 시작할 때 겹친다(키에는 NUL 도 들어간다, github.tokenFingerprint.scopedKey).
+	fills     singleflight.Group
+	refreshes singleflight.Group
 
 	// seq load 가 시작할 때마다 하나씩 늘리는 순번. 저장할 결과를 고를 때 쓴다(entry.seq).
 	seq atomic.Uint64
@@ -374,21 +378,30 @@ const (
 	refreshDue
 )
 
-// flightKey kind 의 singleflight 키. 종류마다 키 공간을 나눈다(키에 NUL 은 쓰지 않는다). 빈 자리 채우기는 빈 자리
-// 채우기끼리, refresh-ahead 는 refresh-ahead 끼리 합류한다. Reload 는 호출마다 키가 달라 어디에도 합류하지 않는다.
-func (c *Cache[V]) flightKey(key string, kind flightKind) string {
+// launch kind 의 load 를 시작하고 그 결과 채널을 돌려준다. 빈 자리 채우기는 빈 자리 채우기끼리(c.fills),
+// refresh-ahead 는 refresh-ahead 끼리(c.refreshes) 같은 키의 진행 중인 load 에 합류한다. Reload 는 어디에도 합류하지
+// 않으므로 singleflight 를 거치지 않고 따로 돈다. 결과 채널은 singleflight.DoChan 처럼 버퍼가 있어 아무도 받지
+// 않아도 고루틴이 남지 않는다.
+func (c *Cache[V]) launch(key string, kind flightKind, fn func() (any, error)) <-chan singleflight.Result {
 
 	switch kind {
 	case reloadAlways:
-		return "\x00reload\x00" + key + "\x00" + strconv.FormatUint(c.seq.Add(1), 10)
+		ch := make(chan singleflight.Result, 1)
+		go func() {
+
+			v, err := fn()
+			ch <- singleflight.Result{Val: v, Err: err}
+		}()
+
+		return ch
 	case refreshDue:
-		return "\x00refresh\x00" + key
+		return c.refreshes.DoChan(key, fn)
 	default:
-		return key
+		return c.fills.DoChan(key, fn)
 	}
 }
 
-// flight key 를 load 로 읽어 저장하는 일을 singleflight 로 시작하고 그 결과 채널을 돌려준다. Get, Fetch, Reload 와
+// flight key 를 load 로 읽어 저장하는 일을 kind 에 맞게 시작하고(launch) 그 결과 채널을 돌려준다. Get, Fetch, Reload 와
 // refresh-ahead 가 함께 쓴다. Reload 와 refresh-ahead 는 실패하면 있던 값을 둔다.
 //
 // load 는 호출자 ctx 의 값만 물려받고 취소는 끊은 ctx 에 loadTimeout 을 걸어 실행한다. load 를 시작할 때 순번을
@@ -398,8 +411,8 @@ func (c *Cache[V]) flight(ctx context.Context, key string, kind flightKind,
 
 	reload := kind != loadMissing
 
-	return c.group.DoChan(c.flightKey(key, kind), func() (v any, err error) {
-		// 이 함수는 singleflight 가 따로 띄운 고루틴에서 돈다. 여기서 난 panic 은 controller-runtime 의
+	return c.launch(key, kind, func() (v any, err error) {
+		// 이 함수는 따로 띄운 고루틴에서 돈다(launch). 여기서 난 panic 은 controller-runtime 의
 		// reconcile recover 가 잡지 못하고 프로세스를 죽이므로, load 뿐 아니라 저장과 eviction 훅까지
 		// 이 함수 전체의 panic 을 에러로 바꾼다. 이전처럼 해당 reconcile 만 실패한다.
 		defer func() {

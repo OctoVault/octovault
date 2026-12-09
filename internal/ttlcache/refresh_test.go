@@ -228,8 +228,62 @@ func waitIdle(t *testing.T, c *Cache[string]) {
 
 	// 진행 중인 다시 읽기가 있으면 합류해 끝나기를 기다린다. 없으면 아무것도 하지 않는 함수가 돈다.
 	select {
-	case <-c.group.DoChan(c.flightKey("k", refreshDue), func() (any, error) { return nil, nil }):
+	case <-c.refreshes.DoChan("k", func() (any, error) { return nil, nil }):
 	case <-time.After(5 * time.Second):
 		t.Fatal("the background reload did not finish")
+	}
+}
+
+// 빈 자리 채우기와 refresh-ahead 는 키가 무엇이든 서로의 load 에 합류하지 않는다. 한 singleflight 그룹에서 키 앞에
+// 표시를 붙여 종류를 나누면, 그 표시로 시작하는 키(키에는 NUL 도 들어간다)의 load 가 다른 키의 다른 종류 load 에
+// 합류해 그 값을 받거나, 그 load 가 끝날 때까지 자기 키를 읽지 않는다.
+func TestFlight_KindsNeverJoinEachOther(t *testing.T) {
+
+	const due = "k"
+
+	// marked 한 그룹에서 refresh-ahead 의 키로 쓰던 형태 그대로인 키.
+	marked := "\x00refresh\x00" + due
+
+	tests := []struct {
+		name      string
+		first     flightKind
+		firstKey  string
+		second    flightKind
+		secondKey string
+	}{
+		{name: "a fill does not join a refresh-ahead", first: refreshDue, firstKey: due, second: loadMissing,
+			secondKey: marked},
+		{name: "a refresh-ahead does not join a fill", first: loadMissing, firstKey: marked, second: refreshDue,
+			secondKey: due},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+
+			ctx := context.Background()
+			c := New[string](time.Minute)
+
+			release := make(chan struct{})
+			blocked := func(context.Context) (string, time.Duration, error) {
+				<-release
+
+				return tt.firstKey, time.Minute, nil
+			}
+			first := c.flight(ctx, tt.firstKey, tt.first, blocked)
+
+			var loads atomic.Int32
+			second := c.flight(ctx, tt.secondKey, tt.second, fixed(&loads, tt.secondKey, time.Minute, nil))
+			select {
+			case res := <-second:
+				require.NoError(t, res.Err)
+				r, _ := res.Val.(result[string])
+				assert.Equal(t, tt.secondKey, r.value, "the value of its own key")
+			case <-time.After(2 * time.Second):
+				t.Fatal("joined the load of another key")
+			}
+			assert.EqualValues(t, 1, loads.Load(), "its own load ran")
+
+			close(release)
+			<-first
+		})
 	}
 }
