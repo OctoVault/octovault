@@ -29,6 +29,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net/url"
 	"os"
 	"sync"
 	"time"
@@ -100,7 +101,8 @@ func New(cfg Config) (*Credentials, error) {
 	envSet := getenv("NCLOUD_ACCESS_KEY_ID") != "" || getenv("NCLOUD_ACCESS_KEY") != "" ||
 		getenv("NCLOUD_SECRET_KEY") != "" || getenv("NCLOUD_SECRET_ACCESS_KEY") != ""
 	fileSet := cfg.AccessKeyFile != "" || cfg.SecretKeyFile != ""
-	podSet := getenv("NCLOUD_POD_IDENTITY_TOKEN_FILE") != "" || getenv("NCLOUD_POD_IDENTITY_API_ENDPOINT") != ""
+	tokenFile, endpoint := getenv("NCLOUD_POD_IDENTITY_TOKEN_FILE"), getenv("NCLOUD_POD_IDENTITY_API_ENDPOINT")
+	podSet := tokenFile != "" || endpoint != ""
 
 	switch {
 	case envSet && fileSet:
@@ -116,10 +118,23 @@ func New(cfg Config) (*Credentials, error) {
 	case envSet:
 		return newCredentials(SourceEnv, &envProvider{getenv: getenv}), nil
 	case podSet:
-		return newCredentials(SourcePodIdentity, &sdkcred.PodIdentityProvider{
-			TokenFile:   getenv("NCLOUD_POD_IDENTITY_TOKEN_FILE"),
-			APIEndpoint: getenv("NCLOUD_POD_IDENTITY_API_ENDPOINT"),
-		}), nil
+		// 둘 중 하나만 있으면 Pod Identity 를 쓰려는 것이지만(SDK 와 같은 판단) 쓸 수는 없다. 웹훅이 반만 주입했거나
+		// 손으로 잘못 넣은 설정이다. 시작할 때 막는다. 그대로 두면 키를 받을 때마다 같은 이유로 실패한다.
+		if tokenFile == "" || endpoint == "" {
+
+			return nil, errors.New("ncp credentials: Pod Identity needs both NCLOUD_POD_IDENTITY_TOKEN_FILE and " +
+				"NCLOUD_POD_IDENTITY_API_ENDPOINT")
+		}
+
+		// scheme 이 없는 주소("localhost:8080" 은 scheme "localhost" 로 읽힌다)는 요청마다 "unsupported protocol
+		// scheme" 으로 실패한다. 고쳐야 풀리는 설정이므로 시작할 때 막는다.
+		if u, err := url.Parse(endpoint); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+
+			return nil, fmt.Errorf("ncp credentials: NCLOUD_POD_IDENTITY_API_ENDPOINT %q is not an absolute http or https URL",
+				endpoint)
+		}
+
+		return newCredentials(SourcePodIdentity, &podIdentityProvider{tokenFile: tokenFile, endpoint: endpoint}), nil
 	case cfg.UseServerRole:
 		return newCredentials(SourceServerRole, &sdkcred.ServerRoleProvider{ApiClient: metadata.NewApiClient()}), nil
 	}
@@ -179,9 +194,12 @@ func (c *Credentials) Key(ctx context.Context) (signer.Key, error) {
 //
 // SDK(ncloud-sdk-go-v2)는 Pod Identity 와 Server Role 엔드포인트의 실패를 %v 로 납작하게 만들어 돌려준다. 그래서
 // 네트워크 오류인지 타입으로 알 수 없고, 문구에는 접속한 주소와 포트, 서버가 준 본문이 섞여 시도마다 달라진다.
-// 그래서 출처로 나눈다. 임시 키는 노드나 클러스터의 엔드포인트에서 받아 오므로, 받지 못하면 일시적 실패로 보고
-// 고정된 요약을 쓴다(원문은 로그로 간다). 출처를 쓸 수 없는 설정은 시작할 때 막는다(New). 정적 키와 받아 온 임시
-// 키의 검사 실패는 이 패키지가 만든 바뀌지 않는 문구이고, 고치기 전에는 같으므로 영구 실패다.
+//   - Pod Identity 는 SDK 에 넘긴 HTTP 클라이언트로 교환 요청의 결과를 기록해 원인으로 나눈다(podIdentityProvider).
+//     엔드포인트가 답하지 않거나 5xx 면 일시적, 토큰을 거절하거나(4xx) 토큰 파일을 읽지 못하면 영구 실패다.
+//   - Server Role 은 SDK 의 메타데이터 클라이언트가 HTTP 클라이언트를 받지 않아 원인을 알 수 없다. 출처로 나눈다.
+//     노드의 메타데이터 엔드포인트에서 받아 오므로, 받지 못하면 일시적 실패로 보고 고정된 요약을 쓴다.
+// 원문은 어느 쪽이든 로그로 간다. 출처를 쓸 수 없는 설정은 시작할 때 막는다(New). 정적 키와 받아 온 임시 키의 검사
+// 실패는 이 패키지가 만든 바뀌지 않는 문구이고, 고치기 전에는 같으므로 영구 실패다.
 
 // errorPrefix 실패 요약의 앞부분. 어느 출처에서 났는지 알린다.
 func (c *Credentials) errorPrefix() string {
@@ -257,7 +275,7 @@ func (c *Credentials) refresh() (any, error) {
 	now := c.now()
 	if err != nil {
 
-		err = apierr.Temporary(c.errorPrefix()+": could not get a temporary key from the credential endpoint", err)
+		err = c.retrieveFailure(err)
 	} else if invalid := validateExpiring(v, now); invalid != nil {
 
 		err = apierr.New(c.errorPrefix()+": "+invalid.Error(), invalid)
@@ -286,6 +304,17 @@ func (c *Credentials) refresh() (any, error) {
 	c.failures, c.lastErr = 0, nil
 
 	return c.key(), nil
+}
+
+// retrieveFailure 임시 키를 받지 못한 실패에 출처를 붙인다. 출처가 원인으로 분류한 실패(podIdentityProvider)는 그
+// 분류를 따르고, 분류하지 못한 실패(Server Role)는 일시적 실패다.
+func (c *Credentials) retrieveFailure(err error) error {
+	if classified, ok := errors.AsType[*apierr.Error](err); ok {
+
+		return &apierr.Error{Msg: c.errorPrefix() + ": " + classified.Msg, Temporary: classified.Temporary, Err: err}
+	}
+
+	return apierr.Temporary(c.errorPrefix()+": could not get a temporary key from the credential endpoint", err)
 }
 
 // failureBackoff n 번 연속 실패한 뒤 기다릴 간격. FailureBackoffMin 부터 두 배씩, RetryInterval 까지.

@@ -68,7 +68,20 @@ func TestNew_SelectsExactlyOneSource(t *testing.T) {
 		{name: "pod identity", cfg: Config{Getenv: envOf(map[string]string{
 			"NCLOUD_POD_IDENTITY_TOKEN_FILE": "/t", "NCLOUD_POD_IDENTITY_API_ENDPOINT": "http://x"})}, want: SourcePodIdentity},
 		{name: "pod identity wins over server role", cfg: Config{UseServerRole: true, Getenv: envOf(map[string]string{
-			"NCLOUD_POD_IDENTITY_API_ENDPOINT": "http://x"})}, want: SourcePodIdentity},
+			"NCLOUD_POD_IDENTITY_TOKEN_FILE": "/t", "NCLOUD_POD_IDENTITY_API_ENDPOINT": "http://x"})},
+			want: SourcePodIdentity},
+		{name: "half a pod identity pair is not a usable source, and does not fall back to server role",
+			cfg: Config{UseServerRole: true, Getenv: envOf(map[string]string{
+				"NCLOUD_POD_IDENTITY_API_ENDPOINT": "http://x"})},
+			wantErr: "Pod Identity needs both NCLOUD_POD_IDENTITY_TOKEN_FILE and NCLOUD_POD_IDENTITY_API_ENDPOINT"},
+		{name: "only the token file", cfg: Config{Getenv: envOf(map[string]string{
+			"NCLOUD_POD_IDENTITY_TOKEN_FILE": "/t"})}, wantErr: "Pod Identity needs both"},
+		{name: "pod identity endpoint without a scheme", cfg: Config{Getenv: envOf(map[string]string{
+			"NCLOUD_POD_IDENTITY_TOKEN_FILE": "/t", "NCLOUD_POD_IDENTITY_API_ENDPOINT": "localhost:8080"})},
+			wantErr: `NCLOUD_POD_IDENTITY_API_ENDPOINT "localhost:8080" is not an absolute http or https URL`},
+		{name: "pod identity endpoint without a host", cfg: Config{Getenv: envOf(map[string]string{
+			"NCLOUD_POD_IDENTITY_TOKEN_FILE": "/t", "NCLOUD_POD_IDENTITY_API_ENDPOINT": "http:///creds"})},
+			wantErr: "is not an absolute http or https URL"},
 		{name: "server role only when enabled", cfg: Config{UseServerRole: true, Getenv: envOf(nil)}, want: SourceServerRole},
 	}
 	for _, tc := range cases {

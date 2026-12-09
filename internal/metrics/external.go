@@ -119,6 +119,13 @@ func ExternalLoadHook(provider, operation string) func(elapsed time.Duration, er
 
 	return func(elapsed time.Duration, err error) {
 
+		// 자격증명이나 리전이 없어 보내지 못한 요청은 provider 에 가지 않았다. 허용 목록이 거부한 조회처럼 세지 않는다.
+		// 그 실패는 OctoVault 의 Ready reason 과 로그에 남는다.
+		if apierr.IsNotSent(err) {
+
+			return
+		}
+
 		duration.Observe(elapsed.Seconds())
 		switch {
 		case err == nil:

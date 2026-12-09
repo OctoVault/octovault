@@ -92,7 +92,7 @@ func TestSyncFailure_ErrorNamesTheCauseOnce(t *testing.T) {
 
 	t.Run("access check", func(t *testing.T) {
 		raw := fmt.Errorf("Get https://140.82.112.5/orgs/acme: %w", context.DeadlineExceeded)
-		te := &ghclient.TransientAccessError{Subject: "organization", Owner: "acme", Cause: "timeout",
+		te := &ghclient.AccessCheckError{Subject: "organization", Owner: "acme", Cause: "timeout",
 			Err: apierr.Transport(raw), RetryAfter: time.Minute}
 		r := &OctoRepositoryReconciler{Checker: failingChecker{err: te}}
 		_, err := r.checkAccess(ctx, &octovaultv1alpha1.OctoRepository{}, "pwd")

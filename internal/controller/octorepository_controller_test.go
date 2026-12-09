@@ -17,6 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
+	"github.com/octovault/octovault/internal/apierr"
 	ghclient "github.com/octovault/octovault/internal/github"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -213,8 +214,8 @@ func TestOctoRepository_TransientCheckFailure_NotAccessDenied(t *testing.T) {
 	require.NoError(t, err)
 	require.Greater(t, int64(res.RequeueAfter), int64(0))
 	require.LessOrEqual(t, res.RequeueAfter,
-		ghclient.DefaultAccessTransientTTL+time.Duration(float64(ghclient.DefaultAccessTransientTTL)*PollJitterFactor))
-	require.Greater(t, res.RequeueAfter, ghclient.DefaultAccessTransientTTL-5*time.Second,
+		ghclient.DefaultAccessCheckFailureTTL+time.Duration(float64(ghclient.DefaultAccessCheckFailureTTL)*PollJitterFactor))
+	require.Greater(t, res.RequeueAfter, ghclient.DefaultAccessCheckFailureTTL-5*time.Second,
 		"Checker 가 결과를 캐시하는 기간이 끝날 때 다시 검증한다")
 
 	var got octovaultv1alpha1.OctoRepository
@@ -225,6 +226,31 @@ func TestOctoRepository_TransientCheckFailure_NotAccessDenied(t *testing.T) {
 	require.Equal(t, metav1.ConditionUnknown, ready.Status, "a 503 says nothing about the token")
 	require.Equal(t, octovaultv1alpha1.OctoRepoPhasePending, got.Status.Phase, "a temporary failure keeps the phase")
 	require.Equal(t, `cannot verify organization "octovault": 503 Service Unavailable`, got.Status.Message)
+}
+
+// 설정을 고쳐야 풀리는 검증 실패(GitHub 인증서를 검증할 수 없음)는 접근 거부가 아니지만 일시적 실패도 아니다.
+// Ready=False 로 알려 알림이 울리게 하고, Checker 가 결과를 캐시하는 기간이 끝나면 다시 검증한다.
+func TestOctoRepository_PermanentCheckFailure_IsReadyFalse(t *testing.T) {
+	ctx := context.Background()
+	checkErr := &ghclient.AccessCheckError{Subject: "organization", Owner: "octovault",
+		Cause: apierr.MsgTLSVerification, Err: apierr.New(apierr.MsgTLSVerification, nil),
+		RetryAfter: ghclient.DefaultAccessCheckFailureTTL}
+	fx := newFixture(t, withoutOctoVault(), withOrganization("github.com/octovault"),
+		withChecker(failingChecker{err: checkErr}))
+	cl, r := fx.cl, fx.repo
+
+	res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Name: "orepo"}})
+	require.NoError(t, err)
+	require.Greater(t, res.RequeueAfter, ghclient.DefaultAccessCheckFailureTTL-time.Second)
+
+	var got octovaultv1alpha1.OctoRepository
+	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: "orepo"}, &got))
+	ready := meta.FindStatusCondition(got.Status.Conditions, CondReady)
+	require.NotNil(t, ready)
+	require.Equal(t, "AccessCheckFailed", ready.Reason)
+	require.Equal(t, metav1.ConditionFalse, ready.Status, "the certificate does not become valid by waiting")
+	require.Equal(t, octovaultv1alpha1.OctoRepoPhaseFailed, got.Status.Phase)
+	require.Equal(t, `cannot verify organization "octovault": TLS certificate verification failed`, got.Status.Message)
 }
 
 // "." 로 시작하는 owner 는 프로브 URL 에서 경로 세그먼트로 해석된다. 접근 거부가 아니라 형식 오류로 보고한다.

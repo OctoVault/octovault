@@ -45,14 +45,26 @@ func Classify(err error) error {
 
 	var credErr *credentialsError
 	var apiErr smithy.APIError
+	var deserErr *smithy.DeserializationError
 	var respErr *awshttp.ResponseError
 	var netErr net.Error
 	switch {
 	case errors.As(err, &credErr):
-		return apierr.New(ErrNotSent, err)
+		return apierr.NotSent(apierr.New(ErrNotSent, err))
 
 	case errors.As(err, &apiErr):
 		return &apierr.Error{Msg: apiErr.ErrorCode(), Temporary: temporary, Err: err}
+
+	// 응답은 받았지만 본문을 읽지 못했다(잘린 본문, 프록시의 HTML 페이지 등). SDK 는 이것도 ResponseError 로 감싸므로
+	// 아래 규칙대로라면 요약이 "200 OK" 가 되어 성공한 것처럼 읽힌다. 상태 코드는 덧붙이되 실패의 내용을 앞에 둔다.
+	case errors.As(err, &deserErr):
+		msg := msgUnexpectedBody
+		if errors.As(err, &respErr) {
+
+			msg += " (" + apierr.StatusMessage(respErr.HTTPStatusCode()) + ")"
+		}
+
+		return &apierr.Error{Msg: msg, Temporary: temporary, Err: err}
 
 	case errors.As(err, &respErr):
 		return &apierr.Error{Msg: apierr.StatusMessage(respErr.HTTPStatusCode()), Temporary: temporary, Err: err}
@@ -61,9 +73,12 @@ func Classify(err error) error {
 		return apierr.Transport(err)
 
 	default:
-		return apierr.New(ErrNotSent, err)
+		return apierr.NotSent(apierr.New(ErrNotSent, err))
 	}
 }
+
+// msgUnexpectedBody 응답 본문을 SDK 가 읽지 못했을 때의 요약.
+const msgUnexpectedBody = "unexpected response body"
 
 // ErrNotSent SDK 가 요청을 보내기 전에 실패했을 때의 요약.
 const ErrNotSent = "request not sent: check the controller's AWS credentials (IRSA or EKS Pod Identity) and region"

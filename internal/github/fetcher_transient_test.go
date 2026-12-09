@@ -70,7 +70,8 @@ func TestFetcher_MalformedOKIsPermanentAndNotCached(t *testing.T) {
 
 			require.Empty(t, r.Header.Get("If-None-Match"), "%s: a malformed body is not cached", name)
 
-			return jsonResp(http.StatusOK, contentResp{Type: "file", Encoding: "base64", Content: b64WithNewline("k: v\n"),
+			return jsonResp(http.StatusOK, contentResp{URL: r.URL.String(),
+				Type: "file", Encoding: "base64", Content: b64WithNewline("k: v\n"),
 				Path: contentsPath(r), SHA: "b1"}), nil
 		}
 		f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}})
@@ -95,16 +96,19 @@ func TestFetcher_ContentErrorsStayPermanent(t *testing.T) {
 	for name, resp := range map[string]func(r *http.Request) *http.Response{
 		"directory": func(*http.Request) *http.Response { return rawResp(http.StatusOK, `[{"type":"file"}]`, nil) },
 		"symlink": func(r *http.Request) *http.Response {
-			return jsonResp(http.StatusOK, contentResp{Type: "symlink", Path: contentsPath(r)})
+			return jsonResp(http.StatusOK, contentResp{URL: r.URL.String(), Type: "symlink", Path: contentsPath(r)})
 		},
-		"path mismatch": func(*http.Request) *http.Response {
-			return jsonResp(http.StatusOK, contentResp{Type: "file", Encoding: "base64", Path: "other.yaml"})
+		"path mismatch": func(r *http.Request) *http.Response {
+			return jsonResp(http.StatusOK, contentResp{URL: r.URL.String(),
+				Type: "file", Encoding: "base64", Path: "other.yaml"})
 		},
 		"over 1MB": func(r *http.Request) *http.Response {
-			return jsonResp(http.StatusOK, contentResp{Type: "file", Encoding: "none", Size: 2 << 20, Path: contentsPath(r)})
+			return jsonResp(http.StatusOK, contentResp{URL: r.URL.String(),
+				Type: "file", Encoding: "none", Size: 2 << 20, Path: contentsPath(r)})
 		},
 		"encoding": func(r *http.Request) *http.Response {
-			return jsonResp(http.StatusOK, contentResp{Type: "file", Encoding: "utf-8", Content: "k", Path: contentsPath(r)})
+			return jsonResp(http.StatusOK, contentResp{URL: r.URL.String(),
+				Type: "file", Encoding: "utf-8", Content: "k", Path: contentsPath(r)})
 		},
 	} {
 		stub := &stubRT{t: t, handler: func(r *http.Request) (*http.Response, error) { return resp(r), nil }}
@@ -122,7 +126,8 @@ func TestFetcher_ContentErrorsStayPermanent(t *testing.T) {
 func TestFetcher_NotModifiedWithoutCachedBody(t *testing.T) {
 
 	ok := func(r *http.Request) *http.Response {
-		return jsonResp(http.StatusOK, contentResp{Type: "file", Encoding: "base64", Content: b64WithNewline("k: v\n"),
+		return jsonResp(http.StatusOK, contentResp{URL: r.URL.String(),
+			Type: "file", Encoding: "base64", Content: b64WithNewline("k: v\n"),
 			Path: contentsPath(r), SHA: "b1"})
 	}
 	src := mustContentRef(t, ContentSpec{Organization: "github.com/acme", Repository: "repo", Path: "values.yaml"})

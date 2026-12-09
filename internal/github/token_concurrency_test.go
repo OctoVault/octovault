@@ -75,7 +75,8 @@ func (s *tokenServer) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	if strings.Contains(r.URL.Path, "/contents/") {
 
-		return jsonResp(http.StatusOK, contentResp{Type: "file", Encoding: "base64", Content: b64WithNewline("k: v\n"),
+		return jsonResp(http.StatusOK, contentResp{URL: r.URL.String(),
+			Type: "file", Encoding: "base64", Content: b64WithNewline("k: v\n"),
 			Path: contentsPath(r), SHA: "s"}), nil
 	}
 
@@ -374,7 +375,7 @@ func TestTokenGate_WaitForSlotIsBounded(t *testing.T) {
 }
 
 // 차례를 기다리다 돌아간 검증은 캐시하지 않는다. 캐시하면 같은 조직과 토큰을 쓰는 OctoRepository 모두가, 이 컨트롤러
-// 안에서 줄이 길었다는 이유만으로 transient TTL 동안 같은 실패를 읽는다. 다음 검증은 프로브를 보낸다.
+// 안에서 줄이 길었다는 이유만으로 check-failure TTL 동안 같은 실패를 읽는다. 다음 검증은 프로브를 보낸다.
 func TestAccessChecker_DoesNotCacheTokenBusy(t *testing.T) {
 
 	srv := newTokenServer()
@@ -398,7 +399,7 @@ func TestAccessChecker_DoesNotCacheTokenBusy(t *testing.T) {
 
 	err := checkErr(c.CheckAccess(ctx, "github.com/acme", "tok"))
 	require.ErrorIs(t, err, ErrTokenBusy)
-	require.False(t, errors.As(err, new(*TransientAccessError)), "not reported as GitHub failing to answer")
+	require.False(t, errors.As(err, new(*AccessCheckError)), "not reported as GitHub failing to answer")
 
 	srv.mu.Lock()
 	delete(srv.hold, "tok")
@@ -441,7 +442,7 @@ func TestFetcher_CommitLookupThatGaveUpWaitingFailsTheFetch(t *testing.T) {
 				return gate.lanes[fingerprintOf("tok")].users == 2
 			}, time.Second, time.Millisecond)
 
-			return jsonResp(http.StatusOK, contentResp{Type: "file", Encoding: "base64",
+			return jsonResp(http.StatusOK, contentResp{URL: r.URL.String(), Type: "file", Encoding: "base64",
 				Content: b64WithNewline("k: v\n"), Path: contentsPath(r), SHA: "blob"}), nil
 		case strings.Contains(r.URL.Path, "/orgs/"):
 			<-unblock
@@ -449,7 +450,7 @@ func TestFetcher_CommitLookupThatGaveUpWaitingFailsTheFetch(t *testing.T) {
 			return jsonResp(http.StatusOK, []any{}), nil
 		}
 
-		return jsonResp(http.StatusOK, []commitResp{{SHA: "commit"}}), nil
+		return jsonResp(http.StatusOK, []commitResp{{SHA: "commit", URL: commitURL(r, "commit")}}), nil
 	}
 
 	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}, TokenGate: gate, RevisionFromCommit: true})
@@ -475,7 +476,8 @@ func TestTokenGate_PanicReleasesTheSlot(t *testing.T) {
 			panic("transport bug")
 		}
 
-		return jsonResp(http.StatusOK, contentResp{Type: "file", Encoding: "base64", Content: b64WithNewline("k: v\n"),
+		return jsonResp(http.StatusOK, contentResp{URL: r.URL.String(),
+			Type: "file", Encoding: "base64", Content: b64WithNewline("k: v\n"),
 			Path: contentsPath(r), SHA: "s"})
 	}
 	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: srv}})

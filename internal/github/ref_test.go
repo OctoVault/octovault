@@ -55,7 +55,8 @@ func TestFetcher_RejectsResponseForAnotherPath(t *testing.T) {
 
 	stub := &stubRT{t: t, handler: func(r *http.Request) (*http.Response, error) {
 
-		return jsonResp(http.StatusOK, contentResp{Type: "file", Encoding: "base64", Content: b64WithNewline("a: 1"),
+		return jsonResp(http.StatusOK, contentResp{URL: r.URL.String(),
+			Type: "file", Encoding: "base64", Content: b64WithNewline("a: 1"),
 			SHA: "x", Path: "README"}), nil
 	}}
 	f := NewFetcher(Options{HTTPClient: &http.Client{Timeout: 5 * time.Second, Transport: stub}})

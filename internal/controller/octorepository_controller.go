@@ -200,21 +200,22 @@ func (r *OctoRepositoryReconciler) checkAccess(ctx context.Context, o *octovault
 		return access, permanentFailure(octovaultv1alpha1.ReasonAccessDenied, err.Error())
 	}
 
-	// 네트워크 오류, 타임아웃, 5xx 처럼 토큰과 무관한 일시적 실패. 접근 거부로 보고하지 않고, Checker 가
-	// 결과를 캐시하는 기간(te.RetryAfter)이 끝나면 다시 검증한다. 그 전에 다시 보면 캐시된 같은 실패를 읽을
-	// 뿐이므로 백오프로 재시도하지 않는다(TerminalError).
+	// 토큰과 무관한 이유로 GitHub 의 판정을 받지 못했다. 접근 거부로 보고하지 않는다. 네트워크 오류, 타임아웃, 5xx 는
+	// 일시적 실패(Ready=Unknown)이고, 인증서를 검증할 수 없거나 호스트가 없는 것은 설정을 고쳐야 풀리는 실패
+	// (Ready=False)다(ce.Temporary). 어느 쪽이든 Checker 가 결과를 캐시하는 기간(ce.RetryAfter)이 끝나면 다시
+	// 검증한다. 그 전에 다시 보면 캐시된 같은 실패를 읽을 뿐이므로 백오프로 재시도하지 않는다(TerminalError).
 	//
 	// status 에는 시도마다 같은 요약만 쓴다. 원본 에러에는 접속한 IP 와 포트가 들어 있어, 그대로 쓰면
 	// 재시도할 때마다 status 를 다시 쓰고 Warning 이벤트를 새로 남긴다. 원본 에러는 err 로 남겨 settle 의
 	// 로그에 찍힌다.
-	if te, ok := errors.AsType[*ghclient.TransientAccessError](err); ok {
+	if ce, ok := errors.AsType[*ghclient.AccessCheckError](err); ok {
 
 		return access, reconcile.TerminalError(&syncFailure{
 			reason:     octovaultv1alpha1.ReasonAccessCheckFailed,
-			msg:        te.Summary(),
-			retryAfter: min(r.recheckInterval(), te.RetryAfter),
+			msg:        ce.Summary(),
+			retryAfter: min(r.recheckInterval(), ce.RetryAfter),
 			err:        err,
-			temporary:  true,
+			temporary:  ce.Temporary,
 		})
 	}
 

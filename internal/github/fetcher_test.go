@@ -70,6 +70,12 @@ func contentsPath(r *http.Request) string {
 	return p
 }
 
+// commitURL 실제 GitHub 처럼 /commits 응답의 커밋 url 을 요청한 저장소의 주소로 채운다(checkOwner).
+func commitURL(r *http.Request, sha string) string {
+
+	return r.URL.Scheme + "://" + r.URL.Host + r.URL.Path + "/" + sha
+}
+
 func b64WithNewline(s string) string {
 	return base64.StdEncoding.EncodeToString([]byte(s)) + "\n"
 }
@@ -108,7 +114,7 @@ func TestFetcher_Fetch_PerCallRef_CommitWins(t *testing.T) {
 		// values
 		if strings.HasSuffix(u.Path, "/repos/"+owner+"/"+repo+"/contents/app/values.yaml") {
 			require.Equal(t, perRef, qs.Get("ref")) // per-call ref 우선
-			return jsonResp(http.StatusOK, contentResp{
+			return jsonResp(http.StatusOK, contentResp{URL: r.URL.String(),
 				Encoding: "base64",
 				Content:  valuesB64,
 				SHA:      blobSHA,
@@ -122,7 +128,7 @@ func TestFetcher_Fetch_PerCallRef_CommitWins(t *testing.T) {
 			require.Equal(t, "app/values.yaml", qs.Get("path"))
 			require.Equal(t, "1", qs.Get("per_page"))
 			require.Equal(t, perRef, qs.Get("sha")) // ref=feature/ab 로 pin
-			return jsonResp(http.StatusOK, []commitResp{{SHA: commitSHA}}), nil
+			return jsonResp(http.StatusOK, []commitResp{{SHA: commitSHA, URL: commitURL(r, commitSHA)}}), nil
 		}
 		return jsonResp(http.StatusNotFound, nil), nil
 	}
@@ -172,7 +178,7 @@ func TestFetcher_Fetch_CommitLookupFailure_ReturnsContentWithoutRevision(t *test
 		switch {
 		case strings.HasSuffix(u.Path, "/repos/"+owner+"/"+repo+"/contents/app/values.yaml"):
 			require.Equal(t, defRef, q.Get("ref")) // per-call ref 비었으므로 default ref 사용
-			return jsonResp(http.StatusOK, contentResp{
+			return jsonResp(http.StatusOK, contentResp{URL: r.URL.String(),
 				Encoding: "base64",
 				Content:  valuesB64,
 				SHA:      blobSHA,
@@ -206,7 +212,8 @@ func TestFetcher_Fetch_NoCommitForPath_ReturnsContentWithoutRevision(t *testing.
 		}
 
 		return jsonResp(http.StatusOK,
-			contentResp{Encoding: "base64", Content: b64WithNewline("a: 1"), SHA: "blob", Path: contentsPath(r)}), nil
+			contentResp{URL: r.URL.String(),
+				Encoding: "base64", Content: b64WithNewline("a: 1"), SHA: "blob", Path: contentsPath(r)}), nil
 	}
 
 	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}, RevisionFromCommit: true})
@@ -260,7 +267,7 @@ func TestFetcher_Fetch_DefaultRefUsed_WhenPerCallEmpty(t *testing.T) {
 		switch {
 		case strings.Contains(r.URL.Path, "/contents/values.yaml"):
 			require.Equal(t, "default-branch", q.Get("ref"))
-			return jsonResp(http.StatusOK, contentResp{
+			return jsonResp(http.StatusOK, contentResp{URL: r.URL.String(),
 				Encoding: "base64",
 				Content:  valuesB64,
 				SHA:      "blob-1",
@@ -270,7 +277,7 @@ func TestFetcher_Fetch_DefaultRefUsed_WhenPerCallEmpty(t *testing.T) {
 			require.Equal(t, "default-branch", q.Get("sha"))
 			require.Equal(t, "values.yaml", q.Get("path"))
 			require.Equal(t, "1", q.Get("per_page"))
-			return jsonResp(http.StatusOK, []commitResp{{SHA: "c1"}}), nil
+			return jsonResp(http.StatusOK, []commitResp{{SHA: "c1", URL: commitURL(r, "c1")}}), nil
 		default:
 			return jsonResp(http.StatusNotFound, nil), nil
 		}
@@ -299,7 +306,7 @@ func TestFetcher_Fetch_PathEscaping(t *testing.T) {
 
 	stub.handler = func(r *http.Request) (*http.Response, error) {
 		if strings.HasSuffix(r.URL.Path, encoded) {
-			return jsonResp(http.StatusOK, contentResp{
+			return jsonResp(http.StatusOK, contentResp{URL: r.URL.String(),
 				Encoding: "base64",
 				Content:  valuesB64,
 				SHA:      "blob",
@@ -310,7 +317,7 @@ func TestFetcher_Fetch_PathEscaping(t *testing.T) {
 			// path 쿼리 파라미터는 선행 슬래시 없이 raw 값이어야 함
 			uq, _ := url.QueryUnescape(r.URL.RawQuery)
 			require.Contains(t, uq, "path="+fp)
-			return jsonResp(http.StatusOK, []commitResp{{SHA: "c1"}}), nil
+			return jsonResp(http.StatusOK, []commitResp{{SHA: "c1", URL: commitURL(r, "c1")}}), nil
 		}
 		return jsonResp(http.StatusNotFound, nil), nil
 	}
@@ -330,7 +337,7 @@ func TestFetcher_fetchContentBase64_UnsupportedEncoding(t *testing.T) {
 	f := NewFetcher(Options{HTTPClient: client})
 
 	stub.handler = func(r *http.Request) (*http.Response, error) {
-		return jsonResp(http.StatusOK, contentResp{
+		return jsonResp(http.StatusOK, contentResp{URL: acmeContentsURL,
 			Encoding: "utf-16", // not supported
 			Content:  "deadbeef",
 			SHA:      "x",
@@ -339,6 +346,8 @@ func TestFetcher_fetchContentBase64_UnsupportedEncoding(t *testing.T) {
 
 	_, _, err := f.fetchContentBase64(ctx, contentRequest{
 		url:   "https://api.github.com/whatever",
+		owner: "acme",
+		repo:  "repo",
 		token: "tok",
 		kind:  "contents",
 	})
@@ -355,7 +364,7 @@ func TestFetcher_fetchContentBase64_TooLarge(t *testing.T) {
 	f := NewFetcher(Options{HTTPClient: client})
 
 	stub.handler = func(r *http.Request) (*http.Response, error) {
-		return jsonResp(http.StatusOK, contentResp{
+		return jsonResp(http.StatusOK, contentResp{URL: acmeContentsURL,
 			Encoding: "none",
 			Content:  "",
 			Size:     2 << 20,
@@ -365,6 +374,8 @@ func TestFetcher_fetchContentBase64_TooLarge(t *testing.T) {
 
 	_, _, err := f.fetchContentBase64(ctx, contentRequest{
 		url:   "https://api.github.com/whatever",
+		owner: "acme",
+		repo:  "repo",
 		token: "tok",
 		kind:  "contents",
 	})
@@ -372,6 +383,9 @@ func TestFetcher_fetchContentBase64_TooLarge(t *testing.T) {
 	require.Contains(t, err.Error(), "file is 2097152 bytes")
 	require.Contains(t, err.Error(), "1MB")
 }
+
+// acmeContentsURL acme/repo 의 파일을 가리키는 contents 응답의 url.
+const acmeContentsURL = "https://api.github.com/repos/acme/repo/contents/x?ref=main"
 
 // 파일이 아닌 경로는 1MB 메시지가 아니라 실제 원인을 알려야 한다.
 func TestFetcher_fetchContentBase64_NotAFile(t *testing.T) {
@@ -386,8 +400,10 @@ func TestFetcher_fetchContentBase64_NotAFile(t *testing.T) {
 		resp any
 		want string
 	}{
-		{name: "symlink", resp: contentResp{Type: "symlink", Size: 23, SHA: "x"}, want: "path is a symlink"},
-		{name: "submodule", resp: contentResp{Type: "submodule", SHA: "x"}, want: "path is a submodule"},
+		{name: "symlink", resp: contentResp{URL: acmeContentsURL, Type: "symlink", Size: 23, SHA: "x"},
+			want: "path is a symlink"},
+		{name: "submodule", resp: contentResp{URL: acmeContentsURL, Type: "submodule", SHA: "x"},
+			want: "path is a submodule"},
 		{name: "directory", resp: []contentResp{{Type: "file", Name: "a.yaml"}}, want: "path is a directory"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -396,7 +412,8 @@ func TestFetcher_fetchContentBase64_NotAFile(t *testing.T) {
 			}
 
 			_, _, err := f.fetchContentBase64(ctx,
-				contentRequest{url: "https://api.github.com/" + tc.name, token: "tok", kind: "contents"})
+				contentRequest{url: "https://api.github.com/" + tc.name, owner: "acme", repo: "repo", token: "tok",
+					kind: "contents"})
 			require.ErrorContains(t, err, tc.want)
 		})
 	}

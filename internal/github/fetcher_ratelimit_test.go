@@ -44,7 +44,7 @@ func TestFetcher_DefaultIssuesSingleRequest(t *testing.T) {
 	stub.handler = func(r *http.Request) (*http.Response, error) {
 		if strings.HasSuffix(r.URL.Path, "/contents/values.yaml") {
 
-			return jsonResp(http.StatusOK, contentResp{
+			return jsonResp(http.StatusOK, contentResp{URL: r.URL.String(),
 				Encoding: "base64",
 				Content:  b64WithNewline("a: 1\n"),
 				SHA:      "blob-abc",
@@ -83,7 +83,7 @@ func TestFetcher_ConditionalRequest_ReusesCacheOn304(t *testing.T) {
 
 			require.Empty(t, r.Header.Get("If-None-Match"), "첫 요청에는 보낼 ETag 가 없다")
 
-			resp := jsonResp(http.StatusOK, contentResp{
+			resp := jsonResp(http.StatusOK, contentResp{URL: r.URL.String(),
 				Encoding: "base64",
 				Content:  b64WithNewline("k: v\n"),
 				SHA:      "blob-1",
@@ -125,7 +125,7 @@ func TestFetcher_CacheIsScopedPerCredential(t *testing.T) {
 
 	stub.handler = func(r *http.Request) (*http.Response, error) {
 
-		resp := jsonResp(http.StatusOK, contentResp{
+		resp := jsonResp(http.StatusOK, contentResp{URL: r.URL.String(),
 			Encoding: "base64",
 			Content:  b64WithNewline("k: v\n"),
 			SHA:      "blob-1",
@@ -335,7 +335,7 @@ func TestTokenGate_SecondaryStreak(t *testing.T) {
 		return jsonResp(http.StatusOK, []any{}), nil
 	}
 	c := NewAccessChecker(AccessOptions{HTTPClient: &http.Client{Transport: stub}, TokenGate: gate,
-		TransientTTL: time.Nanosecond})
+		CheckFailureTTL: time.Nanosecond})
 
 	waits := make([]time.Duration, 0, 3)
 	for range 3 {
@@ -367,7 +367,7 @@ func TestFetcher_ConcurrentFetchesShareCacheSafely(t *testing.T) {
 
 	stub.handler = func(r *http.Request) (*http.Response, error) {
 
-		resp := jsonResp(http.StatusOK, contentResp{
+		resp := jsonResp(http.StatusOK, contentResp{URL: r.URL.String(),
 			Encoding: "base64",
 			Content:  b64WithNewline("k: v\n"),
 			SHA:      "blob-1",
@@ -437,7 +437,8 @@ func TestFetcher_DoesNotCallGitHubBeforeRateLimitResets(t *testing.T) {
 		}
 
 		return jsonResp(http.StatusOK,
-			contentResp{Encoding: "base64", Content: b64WithNewline("a: b"), SHA: "sha", Path: contentsPath(r)}), nil
+			contentResp{URL: r.URL.String(),
+				Encoding: "base64", Content: b64WithNewline("a: b"), SHA: "sha", Path: contentsPath(r)}), nil
 	}
 
 	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub},

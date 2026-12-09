@@ -10,6 +10,7 @@ package apierr
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -51,6 +52,32 @@ func Temporary(msg string, err error) *Error {
 	return &Error{Msg: msg, Temporary: true, Err: err}
 }
 
+// notSent 요청을 보내기 전에 난 실패(자격증명이나 리전을 얻지 못함)라는 표시. 요약과 일시성은 감싼 에러를 따른다.
+type notSent struct{ err error }
+
+func (e *notSent) Error() string { return e.err.Error() }
+
+func (e *notSent) Unwrap() error { return e.err }
+
+// NotSent err 를 요청을 보내지 못한 실패로 표시한다. 요청 지표(provider 에 간 요청의 수와 시간)는 이 실패를 세지
+// 않는다. 세면 설정 오류가 provider 의 실패율과 지연에 섞인다. err 가 nil 이면 nil.
+func NotSent(err error) error {
+	if err == nil {
+
+		return nil
+	}
+
+	return &notSent{err: err}
+}
+
+// IsNotSent 에러 체인에 NotSent 표시가 있는지.
+func IsNotSent(err error) bool {
+
+	_, ok := errors.AsType[*notSent](err)
+
+	return ok
+}
+
 // IsTemporary 에러 체인에 일시적인 *Error 가 있는지.
 func IsTemporary(err error) bool {
 
@@ -88,18 +115,45 @@ func Detail(err error) string {
 	return ""
 }
 
-// Transport 요청을 보내지 못했거나 응답을 받지 못한 에러. 요약은 "timeout" 또는 "network error" 뿐이다.
+// 응답을 받지 못한 실패의 요약. status 메시지에 그대로 쓰이므로 바꾸면 README 의 설명도 함께 고친다.
+const (
+	MsgTimeout         = "timeout"
+	MsgNetworkError    = "network error"
+	MsgTLSVerification = "TLS certificate verification failed"
+	MsgHostNotFound    = "host not found"
+)
+
+// Transport 요청을 보내지 못했거나 응답을 받지 못한 에러를 원인으로 분류한다.
+//
+// 일시적 실패는 같은 요청이 그대로 성공할 수 있고 원인이 알려진 일시적 원인일 때뿐이다(타임아웃, 연결 거부나 끊김
+// 같은 네트워크 오류). 응답이 없었다는 것만으로는 일시적이지 않다. 설정을 고쳐야 풀리는 원인은 영구 실패다.
+// 일시적으로 보면 원인이 계속되는 동안 Ready=Unknown 으로 남아 Ready=False 알림이 울리지 않는다. 영구 실패도
+// poll 마다 다시 시도하므로, 고친 뒤에는 그대로 회복한다.
+//
+//   - TLS 인증서 검증 실패(*tls.CertificateVerificationError): 신뢰하지 않는 CA(GHES 사설 CA 를 마운트하지 않음),
+//     이름 불일치, 만료. 서버나 이 컨트롤러의 신뢰 설정을 고쳐야 한다.
+//   - 없는 호스트(*net.DNSError 의 IsNotFound, NXDOMAIN): 주소 설정(GIT_API_URL 등)이 틀렸다. DNS 서버가 답하지
+//     못한 것(IsTimeout, IsTemporary)은 일시적이다.
+//
+// 요약은 MsgTimeout, MsgNetworkError, MsgTLSVerification, MsgHostNotFound 중 하나다. 원본은 Err 로 로그에 남는다.
 func Transport(err error) *Error {
 
-	msg := "network error"
+	if netErr, ok := errors.AsType[net.Error](err); errors.Is(err, context.DeadlineExceeded) || (ok && netErr.Timeout()) {
 
-	var netErr net.Error
-	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
-
-		msg = "timeout"
+		return Temporary(MsgTimeout, err)
 	}
 
-	return Temporary(msg, err)
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+
+		return New(MsgTLSVerification, err)
+	}
+
+	if dnsErr, ok := errors.AsType[*net.DNSError](err); ok && dnsErr.IsNotFound {
+
+		return New(MsgHostNotFound, err)
+	}
+
+	return Temporary(MsgNetworkError, err)
 }
 
 // StatusMessage 상태 코드의 요약. 응답의 사유 문구(resp.Status)는 서버가 정하므로 쓰지 않는다.

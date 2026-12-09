@@ -445,6 +445,15 @@ func (r *OctoVaultReconciler) tryFetch(ctx context.Context, access repoAccess) (
 			return nil, gitRevision{}, tokenBusy(err)
 		}
 
+		// 저장소가 organization 밖의 owner 로 옮겨졌다. 옛 주소는 GitHub 이 새 저장소로 리다이렉트하지만, owner 경계는
+		// 요청 주소만이 아니라 받은 응답에도 적용된다(contentRefFailure 와 같은 reason).
+		if moved, ok := errors.AsType[*ghclient.RepositoryMovedError](err); ok {
+
+			return nil, gitRevision{}, permanentFailure(octovaultv1alpha1.ReasonRepositoryOwnerMismatch,
+				fmt.Sprintf("repository %q moved to %q, outside OctoRepository organization %q; update spec.repository",
+					moved.Requested, moved.Actual, access.orepo.Spec.Organization))
+		}
+
 		// rate limit 이면 GitHub 이 알려준 리셋 시각까지 기다린다.
 		// poll 주기로 계속 찔러보면 secondary rate limit 까지 유발한다.
 		if retryAfter, limited := ghclient.RetryAfterFor(err); limited {

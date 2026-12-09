@@ -455,6 +455,7 @@ func TestFetch_KeySourceError(t *testing.T) {
 
 	_, err = p.Fetch(context.Background(), extsrc.Ref{Name: testSecretID})
 	require.ErrorContains(t, err, "no key")
+	require.True(t, apierr.IsNotSent(err), "not counted as a request to NCP")
 	require.Zero(t, f.calls.Load())
 }
 

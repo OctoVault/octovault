@@ -474,7 +474,7 @@ func (p *Provider) listNames(ctx context.Context) (map[string]listedSecret, erro
 	key, err := p.keys.Key(ctx)
 	if err != nil {
 
-		return nil, fmt.Errorf("ncp sm: %w", err)
+		return nil, apierr.NotSent(fmt.Errorf("ncp sm: %w", err))
 	}
 
 	for range listAttempts {
@@ -591,7 +591,7 @@ func (p *Provider) fetch(ctx context.Context, id string) (secretEntry, error) {
 	key, err := p.keys.Key(ctx)
 	if err != nil {
 
-		return secretEntry{}, fmt.Errorf("ncp sm: %w", err)
+		return secretEntry{}, apierr.NotSent(fmt.Errorf("ncp sm: %w", err))
 	}
 
 	var detail detailResponse

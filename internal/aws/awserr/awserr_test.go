@@ -67,6 +67,15 @@ func TestClassify_Temporary(t *testing.T) {
 	assert.Nil(t, Classify(nil))
 }
 
+// 응답을 받았지만 본문을 읽지 못한 실패는 본문 문제로 요약한다. 상태 코드만 쓰면 "200 OK" 가 실패의 요약이 된다.
+func TestClassify_UnexpectedBody(t *testing.T) {
+
+	got := Classify(sdkError(200, "req-1", &smithy.DeserializationError{Err: errors.New("invalid character '<'")}))
+	assert.Equal(t, "unexpected response body (200 OK)", got.Error())
+	assert.False(t, apierr.IsTemporary(got))
+	assert.Contains(t, apierr.Detail(got), "invalid character", "the parser's error stays available for logs")
+}
+
 // 응답을 받지 못한 에러 중 일시적이라고 확인된 것만 일시적 실패다. 자격증명이나 리전이 없어 SDK 가 요청을
 // 보내지도 못한 실패는 설정을 고칠 때까지 같으므로 영구 실패이고, 요약은 늘 같다. 에러는 실제 SDK 가 만든다.
 func TestClassify_NotSent(t *testing.T) {

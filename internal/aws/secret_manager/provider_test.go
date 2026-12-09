@@ -269,6 +269,24 @@ func TestFetch_GenericServerError(t *testing.T) {
 	}
 }
 
+// 200 이지만 본문이 JSON 이 아닌 응답(프록시의 HTML 등). 실제 SDK 가 만든 에러가 "200 OK" 가 아니라 본문 문제로
+// 요약되는지 본다.
+func TestFetch_UnreadableBody(t *testing.T) {
+	fh := &fakeHTTPClient{
+		handlers: map[string]func(string) *http.Response{
+			"html": func(_ string) *http.Response {
+				return httpResponse(200, nil, []byte("<html>proxy login</html>"))
+			},
+		},
+	}
+	p := newTestProvider(t, fh, ttlcache.Config{TTL: time.Minute})
+
+	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: "html"})
+	if err == nil || !contains(err.Error(), "unexpected response body (200 OK)") {
+		t.Fatalf("expected an unexpected-body summary, got %v", err)
+	}
+}
+
 func TestCacheExpiry(t *testing.T) {
 	// TTL이 짧을 때 만료 후 재호출되는지 확인
 	fh := &fakeHTTPClient{
@@ -409,5 +427,6 @@ func TestFetch_NoCredentialsIsNotSent(t *testing.T) {
 	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: "s"})
 	require.ErrorContains(t, err, awserr.ErrNotSent)
 	require.False(t, apierr.IsTemporary(err))
+	require.True(t, apierr.IsNotSent(err), "not counted as a request to AWS")
 	require.Contains(t, apierr.Detail(err), "EC2 IMDS", "the cause stays available for logs")
 }

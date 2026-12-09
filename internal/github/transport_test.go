@@ -66,7 +66,7 @@ func TestTokenGate_SharedBetweenFetcherAndChecker(t *testing.T) {
 	retryAfter, limited := RetryAfterFor(err)
 	require.True(t, limited)
 	require.Equal(t, 6*time.Minute, retryAfter, "RetryAfter 는 남은 시간이어야 한다")
-	_, transient := errors.AsType[*TransientAccessError](err)
+	_, transient := errors.AsType[*AccessCheckError](err)
 	require.False(t, transient, "게이트의 거절은 전송 실패가 아니라 rate limit 이다")
 	require.Len(t, stub.requests, 1, "검증기도 리셋 전에는 요청을 보내지 않아야 한다")
 
@@ -302,7 +302,9 @@ func TestAPIClient_RedirectLoopHasItsOwnReason(t *testing.T) {
 	require.ErrorAs(t, err, new(*AccessDeniedError), "got %v", err)
 	require.Contains(t, err.Error(), "redirect loop")
 	require.NotContains(t, err.Error(), "only redirects within the GitHub API origin")
-	require.Equal(t, 2*redirect.MaxRequests, hits, "the org and the user probe each stop after MaxRequests requests")
+	require.Equal(t, redirect.MaxRequests, hits,
+		"the org probe stops after MaxRequests requests; a redirect loop says nothing about the owner kind, so the user "+
+			"probe is not sent")
 }
 
 // 성공 응답의 바디도 끝까지 읽고 닫아야 HTTP/1.1 커넥션을 다시 쓴다. 조직 저장소 목록(per_page=1) 응답은 6KB 를
@@ -377,7 +379,8 @@ func TestFetcher_IgnoresBodyBehindCrossOriginRedirect(t *testing.T) {
 			return resp, nil
 		}
 
-		return jsonResp(http.StatusOK, contentResp{Encoding: "base64", Content: b64WithNewline("injected: true"),
+		return jsonResp(http.StatusOK, contentResp{URL: r.URL.String(),
+			Encoding: "base64", Content: b64WithNewline("injected: true"),
 			SHA: "sha", Path: contentsPath(r)}), nil
 	}
 
@@ -483,7 +486,8 @@ func TestFetcher_RejectsOversizedResponse(t *testing.T) {
 	stub := &stubRT{t: t}
 	stub.handler = func(r *http.Request) (*http.Response, error) {
 
-		return jsonResp(http.StatusOK, contentResp{Encoding: "base64", Content: strings.Repeat("A", maxResponseBytes),
+		return jsonResp(http.StatusOK, contentResp{URL: r.URL.String(),
+			Encoding: "base64", Content: strings.Repeat("A", maxResponseBytes),
 			SHA: "sha", Path: contentsPath(r)}), nil
 	}
 

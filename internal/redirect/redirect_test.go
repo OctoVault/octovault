@@ -84,6 +84,43 @@ func TestSameOrigin_FollowsWithinTheOrigin(t *testing.T) {
 }
 
 // 다른 origin(다른 호스트나 포트, 같은 호스트의 다른 scheme)으로 가는 리다이렉트는 따라가지 않고 3xx 를 돌려준다.
+// 조건부 요청 헤더는 처음 요청한 대상에 대한 것이다. 리다이렉트로 다른 대상을 요청할 때는 붙이지 않는다. 붙이면 그
+// 대상이 같은 validator 로 304 를 주고, 호출자는 옛 대상에 대해 캐시한 결과를 새 대상의 응답으로 쓴다.
+func TestSameOrigin_DropsPreconditionsOnRedirect(t *testing.T) {
+
+	var seen http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/old" {
+
+			http.Redirect(w, r, "/new", http.StatusMovedPermanently)
+			return
+		}
+
+		seen = r.Header.Clone()
+	}))
+	t.Cleanup(srv.Close)
+
+	req, err := http.NewRequest(http.MethodGet, srv.URL+"/old", nil)
+	require.NoError(t, err)
+	for _, h := range preconditions {
+
+		req.Header.Set(h, `"v1"`)
+	}
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := SameOrigin(srv.Client(), originOf(t, srv.URL)).Do(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+
+	require.NotNil(t, seen, "the redirect was followed")
+	for _, h := range preconditions {
+
+		require.Empty(t, seen.Get(h), h)
+	}
+	require.Equal(t, "application/json", seen.Get("Accept"), "other headers are kept")
+	require.Equal(t, `"v1"`, req.Header.Get("If-None-Match"), "the caller's request is not changed")
+}
+
 func TestSameOrigin_StopsAtAnotherOrigin(t *testing.T) {
 
 	other := &recorder{}

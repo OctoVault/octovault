@@ -66,11 +66,12 @@ func (s *commitLookupRT) RoundTrip(r *http.Request) (*http.Response, error) {
 		"encoding": "base64",
 		"content":  base64.StdEncoding.EncodeToString(s.content),
 		"sha":      "blob-" + shortSHA(s.content),
+		"url":      r.URL.String(), // GitHub 처럼 이 파일의 API 주소
 	}
 
 	if strings.HasSuffix(r.URL.Path, "/commits") {
 
-		payload = []map[string]string{{"sha": s.commit}}
+		payload = []map[string]string{{"sha": s.commit, "url": "https://" + r.URL.Host + r.URL.Path + "/" + s.commit}}
 		if s.failCommits {
 
 			status = http.StatusBadGateway

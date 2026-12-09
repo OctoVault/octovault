@@ -532,7 +532,27 @@ Breaking changes to check before upgrading:
   or `targetName` change follows the same rule (it used to be `Failed` until the next poll). An AWS lookup
   that never reached AWS because the controller has no credentials or region is a configuration error and sets
   `Ready=False` (it used to show a temporary "network error"); an NCP Pod Identity or Server Role endpoint that
-  does not answer is temporary.
+  does not answer is temporary. A Pod Identity token the endpoint rejects (`4xx`, for example a ServiceAccount
+  not linked to a Service Role), a token file that cannot be read, or an answer without credentials is a
+  configuration error and sets `Ready=False`; it used to stay `Ready=Unknown`. Setting only one of
+  `NCLOUD_POD_IDENTITY_TOKEN_FILE` and `NCLOUD_POD_IDENTITY_API_ENDPOINT` now stops the controller at start-up.
+- **An endpoint whose TLS certificate cannot be verified, or whose host name does not exist, is a configuration
+  error.** GitHub, AWS and NCP requests that fail this way set `Ready=False` (`FetchFailed`, `AccessCheckFailed`, …)
+  with the message `TLS certificate verification failed` or `host not found`. They used to be a temporary "network
+  error", so a GitHub Enterprise Server CA that was never mounted or a mistyped `GIT_API_URL` host left the object
+  `Ready=Unknown` without end. A DNS server that does not answer is still temporary.
+- **A repository that moved to another owner is no longer synced.** GitHub redirects the old address of a
+  transferred repository to the new one, and the controller follows GitHub API redirects within the API origin.
+  It now checks the repository each response is for: if it belongs to an owner other than the
+  `OctoRepository`'s organization, the `OctoVault` fails with `RepositoryOwnerMismatch` and the target keeps the
+  last values synced from the organization. Renaming the organization itself counts as a move, because the old
+  name can be registered again by someone else. A repository renamed within the same owner is still followed, but
+  every poll then costs a full request, since the conditional request (`If-None-Match`) is not carried across the
+  redirect. Point `spec.repository` at the new name, or at an `OctoRepository` for the new owner.
+- **The access check falls back to the user probe only on a `404`.** A `401` or `403` from
+  `/orgs/<owner>/repos` is now reported as `AccessDenied`. It used to fall through to `/users/<owner>/repos`, which
+  lists an organization's public repositories with a `200`, so a token the organization refuses (for example
+  one not authorized for its SAML SSO) showed `Accessible`.
 - **AWS and NCP status messages carry the service's error code, not its message.** AWS's message can name the
   controller's IAM role and a session that changes on every credential refresh; it is in the controller log.
 
@@ -855,8 +875,11 @@ left as it was (distinct from `AccessDenied`, `Ready=False`, which means the tok
 fails for a reason unrelated to the token — a network error, a timeout, a `408` or a GitHub `5xx` —
 is reported as `AccessCheckFailed` and retried after a minute. That result is cached for the
 minute and shared by every `OctoRepository` using the same owner and token, so an outage does not
-multiply probes. Other unexpected statuses (`400`, `410`, `422`, …) do not change on retry and are
-reported as `AccessDenied`.
+multiply probes. A TLS certificate the controller cannot verify or a host name that does not exist is also
+`AccessCheckFailed`, but with `Ready=False`: waiting does not fix it. Other unexpected statuses (`400`, `410`,
+`422`, …) do not change on retry and are reported as `AccessDenied`. The user probe (`/users/<owner>/repos`) is
+sent only when the organization probe answers `404`. A `401` or `403` is reported as `AccessDenied` as it is;
+for an organization that enforces SAML SSO the message says to authorize the token for it.
 
 **If you still exhaust the limit**, in order of effect:
 
@@ -1020,7 +1043,8 @@ spec:
 - Conditions and rich Status on both CRDs. The `Ready` condition is:
   - `True`: the last reconcile succeeded.
   - `False` (phase `Failed`): something must be fixed (values.yaml, the spec, a missing secret, a token or
-    cloud identity that GitHub, AWS or NCP denies).
+    cloud identity that GitHub, AWS or NCP denies, an endpoint whose TLS certificate cannot be verified or whose
+    host name does not exist).
   - `Unknown`: a temporary failure (a GitHub rate limit, a 5xx or 429 from GitHub or an external source, a
     network error or timeout, an NCP `401` just after its key changed, a Kubernetes API error, including a `403`
     because the controller's RBAC is missing). The phase and `observedGeneration` stay as they were, since the target still holds
@@ -1071,12 +1095,12 @@ either, depending on the cause (`FetchFailed` is `False` for a `404` and `Unknow
 | `SecretInvalidPasswordEncoding` | both | False | `passwordEncoding: base64` but the token is not valid base64 |
 | `InvalidOrganization` | OctoRepository | False | `spec.organization` is not `github.com/<owner>` |
 | `AccessDenied` | OctoRepository | False | GitHub rejected the token or the owner is not visible |
-| `AccessCheckFailed` | OctoRepository | Unknown or False | GitHub could not be asked: `Unknown` for a network error, timeout, `408` or `5xx` |
+| `AccessCheckFailed` | OctoRepository | Unknown or False | GitHub could not be asked: `Unknown` for a network error, timeout, `408` or `5xx`; `False` when the TLS certificate cannot be verified or the host does not exist |
 | `CheckerNotConfigured` | OctoRepository | – | Deprecated and no longer set; the constant is kept for Go code that refers to it |
 | `OctoRepositoryNotFound` | OctoVault | False | No `OctoRepository` named by `spec.octoRepositoryRef` |
 | `NamespaceNotAllowed` | OctoVault | False | The `OctoRepository`'s `allowedNamespaces` does not include this namespace |
 | `InvalidRepositoryReference` | OctoVault | False | `spec.repository` or `spec.path` is not valid |
-| `RepositoryOwnerMismatch` | OctoVault | False | The owner in `spec.repository` is not the `OctoRepository`'s organization |
+| `RepositoryOwnerMismatch` | OctoVault | False | The owner in `spec.repository` is not the `OctoRepository`'s organization, or the repository moved to another owner |
 | `FetchFailed` | OctoVault | False or Unknown | `values.yaml` could not be fetched |
 | `ParseFailed` | OctoVault | False | `values.yaml` is not valid (see [`values.yaml` format](#valuesyaml-format)) |
 | `InvalidType` | OctoVault | False | `metadata.type` is neither `ConfigMap` nor `Secret` |
@@ -1201,7 +1225,7 @@ poll. Alert on
 |---|---|---|
 | `octovault_external_requests_total{provider,operation,result}` | counter | Requests that reached AWS or NCP, by `operation` (`get`: read one secret's value; `list`: read the NCP secret list to find a secret by name) and `result`: `ok`, `temporary` (network, timeout, `5xx`, throttling; retried with backoff) or `permanent` (not found, access denied, bad configuration; retried each poll) |
 | `octovault_external_request_duration_seconds{provider,operation}` | histogram | Duration of those requests |
-| `octovault_external_lookups_denied_total{provider}` | counter | Lookups an OctoRepository allowlist refused. No request is sent, so they are not in the two request metrics above |
+| `octovault_external_lookups_denied_total{provider}` | counter | Lookups an OctoRepository allowlist refused. No request is sent, so they are not in the two request metrics above. Neither are lookups that fail before sending because the controller has no AWS credentials or region, or no NCP key; those show in the `OctoVault`'s Ready reason and the logs |
 | `octovault_external_cache_evictions_total{provider}` | counter | Entries evicted from an external source lookup cache because it was full. `provider` is `AwsSecretsManager`, `AwsParameterStore` or `NcpSecretManager` |
 | `octovault_aws_cache_evictions_total{provider}` | counter | **Deprecated.** Same values for the AWS providers, kept for existing dashboards and alerts. Use `octovault_external_cache_evictions_total` |
 

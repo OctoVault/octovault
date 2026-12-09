@@ -2,7 +2,11 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"testing"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	ghclient "github.com/octovault/octovault/internal/github"
 
@@ -133,6 +137,38 @@ func TestOctoVault_InvalidReference_StopsBeforeCredentialsAndFetch(t *testing.T)
 			assert.Zero(t, fetcher.calls, "GitHub must not be called")
 		})
 	}
+}
+
+// movedFetcher GitHub 이 옛 주소를 다른 owner 의 저장소로 리다이렉트했을 때 Fetcher 가 돌려주는 실패.
+type movedFetcher struct{}
+
+func (movedFetcher) Fetch(context.Context, ghclient.ContentRef, string) ([]byte, string, error) {
+
+	return nil, "", fmt.Errorf("fetch values.yaml failed: %w",
+		&ghclient.RepositoryMovedError{Requested: "test-org/test-repo", Actual: "other-org/test-repo"})
+}
+
+// 저장소가 organization 밖으로 옮겨졌으면 spec 의 owner 가 다를 때와 같은 이유로 거절한다. 대상은 쓰지 않는다.
+func TestOctoVault_RepositoryMovedOutOfTheOrganization_IsOwnerMismatch(t *testing.T) {
+
+	ctx := context.Background()
+	fx := newFixture(t, withFetcher("values/owner.yaml", movedFetcher{}))
+	key := client.ObjectKeyFromObject(fx.ov)
+
+	_, err := fx.rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	require.NoError(t, err)
+
+	var got octovaultv1alpha1.OctoVault
+	require.NoError(t, fx.cl.Get(ctx, key, &got))
+	assert.Equal(t, octovaultv1alpha1.OVPhaseFailed, got.Status.Phase)
+	assert.Equal(t, octovaultv1alpha1.ReasonRepositoryOwnerMismatch, got.Status.Conditions[0].Reason)
+	assert.Equal(t, metav1.ConditionFalse, got.Status.Conditions[0].Status)
+	assert.Equal(t, `repository "test-org/test-repo" moved to "other-org/test-repo", outside OctoRepository `+
+		`organization "github.com/test-org"; update spec.repository`, got.Status.Message)
+
+	var cm corev1.ConfigMap
+	err = fx.cl.Get(ctx, client.ObjectKey{Name: fx.ov.Spec.TargetName, Namespace: fx.ov.Namespace}, &cm)
+	assert.True(t, apierrors.IsNotFound(err), "nothing from the moved repository is written: %v", err)
 }
 
 // organization 앞뒤 공백은 다른 경로처럼 무시한다.

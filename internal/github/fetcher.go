@@ -51,6 +51,25 @@ const (
 	kindCommits  = "commits"
 )
 
+// RepositoryMovedError GitHub 가 요청한 저장소 대신 다른 owner 의 저장소로 답했다. 이름이 바뀌거나 다른 owner 로
+// 옮겨진 저장소의 옛 주소에 GitHub 는 /repositories/{id}/... 로 301 리다이렉트하고, 클라이언트는 같은 origin 의
+// 리다이렉트를 따라간다(GitHub REST API 권장 사항, redirect.SameOrigin). 그 끝의 응답은 새 owner 의 저장소다.
+//
+// owner 는 OctoRepository 의 organization 과 같아야 하는 보안 경계다(ParseContentRef, RepositoryOwnerMismatch). 그
+// 경계를 요청 주소에서만 확인하면, 저장소가 organization 밖으로 옮겨진 뒤에도 옛 주소로 그 내용을 받아 동기화한다.
+// 영구 실패다. spec.repository 나 OctoRepository 를 고쳐야 풀린다. 같은 owner 안에서 이름만 바뀐 저장소는 경계 안이므로
+// 그대로 받는다.
+type RepositoryMovedError struct {
+	Requested string // 요청한 "owner/repo"
+	Actual    string // 응답이 가리키는 "owner/repo"
+}
+
+func (e *RepositoryMovedError) Error() string {
+
+	return fmt.Sprintf("GitHub answered for repository %q instead of %q: the repository moved to another owner",
+		e.Actual, e.Requested)
+}
+
 // fetchTimeout 요청 하나에 허용하는 시간. 같은 토큰의 앞 요청을 기다린 시간은 세지 않는다(apiClient.do).
 const fetchTimeout = 15 * time.Second
 
@@ -220,6 +239,13 @@ func (f *Fetcher) Fetch(ctx context.Context, src ContentRef, token string) ([]by
 			return nil, "", fmt.Errorf("fetch commit revision: %w", cErr)
 		}
 
+		// 내용을 받은 뒤 그사이 저장소가 다른 owner 로 옮겨졌다. revision 만 모르는 것이 아니라, 받은 내용도 더는
+		// organization 의 저장소 것이라고 할 수 없다.
+		if _, moved := errors.AsType[*RepositoryMovedError](cErr); moved {
+
+			return nil, "", fmt.Errorf("fetch commit revision: %w", cErr)
+		}
+
 		if cErr != nil {
 
 			return values, "", &RevisionLookupError{Err: cErr}
@@ -260,14 +286,63 @@ func (f *Fetcher) contentRequest(src ContentRef, fp, refParam, token, kind strin
 		u += "?ref=" + url.QueryEscape(refParam)
 	}
 
-	return contentRequest{url: u, path: fp, token: token, kind: kind}
+	return contentRequest{url: u, owner: src.owner, repo: src.repo, path: fp, token: token, kind: kind}
 }
 
 type contentRequest struct {
-	url   string
+	url string
+
+	// owner, repo 요청한 저장소. 응답이 가리키는 저장소의 owner 와 같아야 한다(checkOwner).
+	owner string
+	repo  string
+
 	path  string // contents 요청이 가리키는 파일 경로. 응답의 path 와 같아야 한다.
 	token string
 	kind  string
+}
+
+// checkOwner 응답이 요청한 owner 의 저장소에 대한 것인지 확인한다. apiURL 은 응답 본문의 url 이다. GitHub 은 이 값에
+// 자원의 정식 주소(/repos/{owner}/{repo}/{kind}/...)를 적는다. 리다이렉트를 따라갔다면 옮겨 간 저장소의 주소다.
+// 요청 주소나 최종 요청 주소(/repositories/{id}/...)로는 owner 를 알 수 없다.
+//
+// host 와 앞부분 경로는 비교하지 않는다. GHES 는 자신이 아는 외부 주소를 적으므로, 클러스터 안의 다른 주소로
+// GIT_API_URL 을 설정했어도 맞아야 한다. url 은 GitHub 이 contents 와 commit 응답에 늘 담는 필드다. 없거나 저장소를
+// 가리키지 않으면 GitHub 의 정상 응답이 아니다.
+func (cr contentRequest) checkOwner(apiURL string) error {
+
+	owner, repo, ok := repositoryOf(apiURL, cr.kind)
+	if !ok {
+
+		return malformedResponse(fmt.Errorf("response url %q does not name a repository", apiURL))
+	}
+
+	if !strings.EqualFold(owner, cr.owner) {
+
+		return &RepositoryMovedError{Requested: cr.owner + "/" + cr.repo, Actual: owner + "/" + repo}
+	}
+
+	return nil
+}
+
+// repositoryOf GitHub API 주소에서 owner 와 repo 를 꺼낸다. 경로의 ".../repos/{owner}/{repo}/{kind}/..." 부분을 찾는다.
+// 앞부분 경로(GHES 의 /api/v3)는 무엇이든 된다.
+func repositoryOf(apiURL, kind string) (owner, repo string, ok bool) {
+
+	u, err := url.Parse(apiURL)
+	if err != nil {
+
+		return "", "", false
+	}
+
+	segs := strings.Split(strings.Trim(u.Path, "/"), "/")
+	for i := 0; i+3 < len(segs); i++ {
+		if segs[i] == "repos" && segs[i+3] == kind && segs[i+1] != "" && segs[i+2] != "" {
+
+			return segs[i+1], segs[i+2], true
+		}
+	}
+
+	return "", "", false
 }
 
 func (f *Fetcher) fetchContentBase64(ctx context.Context, cr contentRequest) ([]byte, string, error) {
@@ -290,6 +365,11 @@ func fileContent(cr contentRequest, cb contentsBody) (resource, error) {
 		return resource{}, errors.New("path is a directory, not a file")
 	}
 	c := cb.file
+
+	if err := cr.checkOwner(c.URL); err != nil {
+
+		return resource{}, err
+	}
 
 	// 저장소 밖을 가리키는 symlink, submodule 등은 type 이 file 이 아니고 내용도 없다.
 	// 아래 1MB 판정보다 먼저 걸러야 원인과 다른 메시지가 나가지 않는다.
@@ -352,11 +432,17 @@ func (f *Fetcher) fetchLatestCommitSHA(ctx context.Context, cr commitRequest) (s
 
 	u += "?" + v.Encode()
 
-	res, err := fetchResource(ctx, f, contentRequest{url: u, token: cr.token, kind: kindCommits},
+	req := contentRequest{url: u, owner: cr.owner, repo: cr.repo, token: cr.token, kind: kindCommits}
+	res, err := fetchResource(ctx, f, req,
 		func(commits []commitResp) (resource, error) {
 			if len(commits) == 0 || commits[0].SHA == "" {
 
 				return resource{}, fmt.Errorf("no commit found for path %q", cr.path)
+			}
+
+			if err := req.checkOwner(commits[0].URL); err != nil {
+
+				return resource{}, err
 			}
 
 			return resource{sha: commits[0].SHA}, nil
@@ -371,6 +457,9 @@ func (f *Fetcher) fetchLatestCommitSHA(ctx context.Context, cr commitRequest) (s
 
 // fetchResource 조건부 요청을 담당하는 단일 진입점. 헤더, rate limit, 메트릭은 transport 체인이 맡는다.
 // 200 이면 바디를 B 로 풀고 interpret 로 해석해, 그 결과를 ETag 와 함께 캐시한다. 304 면 캐시한 결과를 돌려준다.
+//
+// If-None-Match 는 요청한 주소에 대한 조건이라 리다이렉트를 따라간 요청에는 붙지 않는다(redirect.SameOrigin). 그래서
+// 304 는 언제나 요청한 주소의 응답이고, 리다이렉트 뒤에는 본문이 와서 어느 저장소의 응답인지 확인할 수 있다(checkOwner).
 //
 // If-None-Match 는 304 에 되돌려줄 결과가 있을 때만 보낸다. 그런데도 조건 없이 보낸 요청에 304 가 오면(스스로
 // 조건부 요청을 붙이는 중간 캐시 등) 같은 호출 안에서 한 번만 다시 조건 없이 요청한다. 다음 poll 까지 미루면
@@ -534,8 +623,10 @@ type contentResp struct {
 	Path     string `json:"path"`
 	Content  string `json:"content"`
 	SHA      string `json:"sha"`
+	URL      string `json:"url"` // 이 파일의 정식 API 주소(checkOwner)
 }
 
 type commitResp struct {
 	SHA string `json:"sha"`
+	URL string `json:"url"` // 이 커밋의 정식 API 주소(checkOwner)
 }

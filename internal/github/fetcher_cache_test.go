@@ -28,7 +28,8 @@ func (s *cachingServer) handle(r *http.Request) (*http.Response, error) {
 	}
 
 	resp := jsonResp(http.StatusOK,
-		contentResp{Type: "file", Encoding: "base64", Content: b64WithNewline(s.content), Path: p, SHA: "sha-" + p})
+		contentResp{URL: r.URL.String(),
+			Type: "file", Encoding: "base64", Content: b64WithNewline(s.content), Path: p, SHA: "sha-" + p})
 	resp.Header.Set("ETag", etag)
 
 	return resp, nil

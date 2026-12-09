@@ -2,9 +2,11 @@ package github
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -356,7 +358,7 @@ func TestAccessChecker_CachedRateLimit_RecomputesRetryAfter(t *testing.T) {
 	require.Equal(t, 9*time.Minute, retryAfter)
 }
 
-// 네트워크 오류, 타임아웃, 5xx 같은 일시적 실패는 접근 거부가 아니다. transient TTL 동안만 캐시하고
+// 네트워크 오류, 타임아웃, 5xx 같은 일시적 실패는 접근 거부가 아니다. check-failure TTL 동안만 캐시하고
 // 그 뒤에는 다시 프로브해 회복을 확인한다. 조직 프로브가 일시적으로 실패하면 사용자 프로브로 넘어가지 않는다.
 func TestAccessChecker_TransientFailure_CachedBrieflyNotDenied(t *testing.T) {
 	ctx := context.Background()
@@ -396,23 +398,23 @@ func TestAccessChecker_TransientFailure_CachedBrieflyNotDenied(t *testing.T) {
 			_, limited := RetryAfterFor(err)
 			require.False(t, limited)
 
-			te, ok := errors.AsType[*TransientAccessError](err)
+			te, ok := errors.AsType[*AccessCheckError](err)
 			require.True(t, ok, "got %v", err)
-			require.Equal(t, DefaultAccessTransientTTL, te.RetryAfter)
+			require.Equal(t, DefaultAccessCheckFailureTTL, te.RetryAfter)
 			require.Len(t, stub.requests, 1, "조직 프로브가 일시적으로 실패하면 사용자 프로브를 보내지 않는다")
 
-			// transient TTL 안에서는 같은 결과를 공유하고, 남은 시간으로 RetryAfter 를 다시 계산한다.
+			// check-failure TTL 안에서는 같은 결과를 공유하고, 남은 시간으로 RetryAfter 를 다시 계산한다.
 			failing = false
 			now = now.Add(20 * time.Second)
 
 			err = checkErr(c.CheckAccess(ctx, "github.com/acme", "tok"))
-			te, ok = errors.AsType[*TransientAccessError](err)
+			te, ok = errors.AsType[*AccessCheckError](err)
 			require.True(t, ok, "got %v", err)
-			require.Equal(t, DefaultAccessTransientTTL-20*time.Second, te.RetryAfter)
+			require.Equal(t, DefaultAccessCheckFailureTTL-20*time.Second, te.RetryAfter)
 			require.Len(t, stub.requests, 1)
 
 			// 기간이 지나면 다시 프로브해 회복을 확인한다.
-			now = now.Add(DefaultAccessTransientTTL)
+			now = now.Add(DefaultAccessCheckFailureTTL)
 			require.NoError(t, checkErr(c.CheckAccess(ctx, "github.com/acme", "tok")))
 			require.Len(t, stub.requests, 2)
 		})
@@ -470,11 +472,11 @@ func TestAccessChecker_MixedFailure_IsNotDenied(t *testing.T) {
 	require.Len(t, stub.requests, 2)
 
 	require.Error(t, checkErr(c.CheckAccess(ctx, "github.com/someone", "tok")))
-	require.Len(t, stub.requests, 2, "transient TTL 안에서는 다시 프로브하지 않는다")
+	require.Len(t, stub.requests, 2, "check-failure TTL 안에서는 다시 프로브하지 않는다")
 
-	now = now.Add(DefaultAccessTransientTTL)
+	now = now.Add(DefaultAccessCheckFailureTTL)
 	require.Error(t, checkErr(c.CheckAccess(ctx, "github.com/someone", "tok")))
-	require.Len(t, stub.requests, 4, "transient TTL 이 지나면 다시 프로브한다")
+	require.Len(t, stub.requests, 4, "check-failure TTL 이 지나면 다시 프로브한다")
 }
 
 // 시도마다 다른 IP 로 접속해 원본 에러가 달라져도 status 에 쓰는 요약은 같아야 한다.
@@ -499,13 +501,13 @@ func TestAccessChecker_TransientSummary_IsStable(t *testing.T) {
 	for range 2 {
 
 		err := checkErr(c.CheckAccess(ctx, "github.com/acme", "tok"))
-		te, ok := errors.AsType[*TransientAccessError](err)
+		te, ok := errors.AsType[*AccessCheckError](err)
 		require.True(t, ok, "got %v", err)
 		require.Contains(t, apierr.Detail(err), "140.82.", "원본 에러는 로그용으로 남아야 한다")
 		require.NotContains(t, err.Error(), "140.82.", "status 로 가는 문구에는 주소가 없다")
 		summaries = append(summaries, te.Summary())
 
-		now = now.Add(DefaultAccessTransientTTL)
+		now = now.Add(DefaultAccessCheckFailureTTL)
 	}
 
 	require.Len(t, stub.requests, 2)
@@ -552,7 +554,7 @@ func TestAccessChecker_ConcurrentChecks_ShareOneProbe(t *testing.T) {
 		for range callers {
 
 			err := <-errs
-			_, ok := errors.AsType[*TransientAccessError](err)
+			_, ok := errors.AsType[*AccessCheckError](err)
 			require.True(t, ok, "got %v", err)
 		}
 
@@ -590,6 +592,125 @@ func TestAccessChecker_PreferUser_Denied_DoesNotRepeatUserProbe(t *testing.T) {
 	require.Len(t, stub.requests, 4, "사용자 프로브와 조직 프로브를 한 번씩만 보낸다")
 	require.Contains(t, stub.requests[2].URL.Path, "/users/eugene/repos")
 	require.Contains(t, stub.requests[3].URL.Path, "/orgs/eugene/repos")
+}
+
+// 조직 프로브의 401, 403 은 owner 의 종류와 무관한 거절이다. 사용자 프로브로 넘어가지 않는다. /users/{org}/repos 는
+// 조직 이름에도 공개 저장소 목록을 200 으로 돌려주므로, 넘어가면 SAML SSO 를 승인하지 않은 토큰이 Accessible 로
+// 보이고 owner 를 개인 계정으로 기억해 다음 검증부터 조직 프로브를 하지 않는다.
+func TestAccessChecker_OrgDenial_DoesNotFallBackToUserProbe(t *testing.T) {
+	ctx := context.Background()
+
+	sso := func() *http.Response {
+		resp := jsonResp(http.StatusForbidden, map[string]string{
+			"message": "Resource protected by organization SAML enforcement."})
+		resp.Header.Set("X-GitHub-SSO", "required; url=https://github.com/orgs/acme/sso?authorization_request=x")
+
+		return resp
+	}
+
+	cases := []struct {
+		name    string
+		org     func() *http.Response
+		message string
+	}{
+		{name: "SAML SSO not authorized", org: sso, message: "enforces SAML SSO"},
+		{name: "403", org: func() *http.Response { return jsonResp(http.StatusForbidden, nil) },
+			message: "403 forbidden: token lacks access"},
+		{name: "401", org: func() *http.Response { return jsonResp(http.StatusUnauthorized, nil) }, message: "401"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Unix(1_700_000_000, 0)
+			stub := &stubRT{t: t}
+			stub.handler = func(r *http.Request) (*http.Response, error) {
+				if strings.Contains(r.URL.Path, "/orgs/") {
+
+					return tc.org(), nil
+				}
+
+				return jsonResp(http.StatusOK, []any{}), nil
+			}
+
+			c := newTestChecker(t, stub, &now)
+
+			err := checkErr(c.CheckAccess(ctx, "github.com/acme", "tok"))
+			require.ErrorAs(t, err, new(*AccessDeniedError), "got %v", err)
+			require.Contains(t, err.Error(), tc.message)
+			require.NotContains(t, err.Error(), "url=", "the per-request authorization URL is not a status message")
+			require.Len(t, stub.requests, 1, "the user probe is not sent")
+
+			// 거절이 만료된 뒤에도 조직 프로브부터 다시 묻는다(개인 계정으로 기억하지 않았다).
+			now = now.Add(DefaultAccessNegativeTTL)
+			require.Error(t, checkErr(c.CheckAccess(ctx, "github.com/acme", "tok")))
+			require.Len(t, stub.requests, 2)
+			require.Contains(t, stub.requests[1].URL.Path, "/orgs/acme/repos")
+		})
+	}
+}
+
+// 개인 계정으로 기억된 owner 의 사용자 프로브가 403 이면 조직 프로브로 넘어가지 않는다. 404 만 owner 의 종류가
+// 바뀌었을 수 있다는 뜻이다.
+func TestAccessChecker_PreferUser_Forbidden_DoesNotProbeOrg(t *testing.T) {
+	ctx := context.Background()
+
+	now := time.Unix(1_700_000_000, 0)
+	forbidden := false
+	stub := &stubRT{t: t}
+	stub.handler = func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "/orgs/") {
+
+			return jsonResp(http.StatusNotFound, nil), nil
+		}
+		if forbidden {
+
+			return jsonResp(http.StatusForbidden, nil), nil
+		}
+
+		return jsonResp(http.StatusOK, []any{}), nil
+	}
+
+	c := newTestChecker(t, stub, &now)
+	require.NoError(t, checkErr(c.CheckAccess(ctx, "github.com/someone", "tok")))
+	require.Len(t, stub.requests, 2)
+
+	now = now.Add(11 * time.Minute)
+	forbidden = true
+
+	err := checkErr(c.CheckAccess(ctx, "github.com/someone", "tok"))
+	require.ErrorAs(t, err, new(*AccessDeniedError), "got %v", err)
+	require.Len(t, stub.requests, 3, "only the user probe is sent")
+	require.Contains(t, stub.requests[2].URL.Path, "/users/someone/repos")
+}
+
+// 설정을 고쳐야 풀리는 전송 실패(인증서를 검증할 수 없음)는 접근 거부가 아니고 일시적이지도 않은 검증 실패다.
+// 사용자 프로브로 넘어가지 않고, CheckFailureTTL 동안만 캐시해 고친 뒤 곧 회복한다.
+func TestAccessChecker_UnverifiableCertificate_IsPermanentCheckFailure(t *testing.T) {
+	ctx := context.Background()
+
+	var hits atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_ = json.NewEncoder(w).Encode([]any{})
+	}))
+	t.Cleanup(srv.Close)
+
+	now := time.Unix(1_700_000_000, 0)
+	c := NewAccessChecker(AccessOptions{
+		BaseURL:    mustURL(t, srv.URL),
+		HTTPClient: &http.Client{}, // 테스트 서버의 CA 를 신뢰하지 않는다
+		TokenGate:  NewTokenGate(func() time.Time { return now }),
+	})
+
+	err := checkErr(c.CheckAccess(ctx, "github.com/acme", "tok"))
+	ce, ok := errors.AsType[*AccessCheckError](err)
+	require.True(t, ok, "got %v", err)
+	require.False(t, ce.Temporary)
+	require.False(t, apierr.IsTemporary(err))
+	require.NotErrorAs(t, err, new(*AccessDeniedError))
+	require.Equal(t, "cannot verify organization \"acme\": "+apierr.MsgTLSVerification, ce.Summary())
+	require.Equal(t, DefaultAccessCheckFailureTTL, ce.RetryAfter)
+	require.Zero(t, hits.Load(), "no request reached the handler")
 }
 
 // "." 로 시작하는 owner 는 프로브 URL 에서 경로 세그먼트로 해석되므로 요청 없이 거절한다.

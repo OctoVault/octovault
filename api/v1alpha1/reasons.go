@@ -56,7 +56,8 @@ const (
 	ReasonNamespaceNotAllowed = "NamespaceNotAllowed"
 	// ReasonInvalidRepositoryReference spec.repository 나 path 가 올바르지 않다.
 	ReasonInvalidRepositoryReference = "InvalidRepositoryReference"
-	// ReasonRepositoryOwnerMismatch spec.repository 의 owner 가 OctoRepository 의 organization 과 다르다.
+	// ReasonRepositoryOwnerMismatch spec.repository 의 owner 가 OctoRepository 의 organization 과 다르거나, 저장소가
+	// 그 organization 밖의 owner 로 옮겨졌다(GitHub 이 옛 주소를 새 저장소로 리다이렉트한다).
 	ReasonRepositoryOwnerMismatch = "RepositoryOwnerMismatch"
 	// ReasonFetchFailed values.yaml 을 받지 못했다.
 	ReasonFetchFailed = "FetchFailed"

@@ -106,7 +106,8 @@ func (o apiClientOptions) build() (baseURL string, api apiClient) {
 // newAPIClient hc 를 복사해 Transport 를 authTransport 로 감싼다. 호출자의 클라이언트는 바꾸지 않는다.
 //
 // 리다이렉트는 API 와 같은 origin 으로 가는 것만 따라간다(redirect.SameOrigin). GitHub API 의 리다이렉트(이름이
-// 바뀌거나 옮겨진 저장소)는 같은 origin 이다. 다른 곳으로 가는 리다이렉트를 따라가면 토큰은 떼더라도 그 응답
+// 바뀌거나 옮겨진 저장소)는 같은 origin 이다. 따라간 끝의 응답이 어느 owner 의 저장소 것인지는 Fetcher 가 응답에서
+// 확인한다(contentRequest.checkOwner). 다른 곳으로 가는 리다이렉트를 따라가면 토큰은 떼더라도 그 응답
 // 본문이 GitHub 의 응답인 것처럼 ConfigMap/Secret 에 들어간다. 따라가지 않은 3xx 는 responseError 가 확정적인
 // 거절로 분류한다.
 //
@@ -172,6 +173,16 @@ func (t *authTransport) sendsTokenTo(req *http.Request) bool {
 	return redirect.Origin(req.URL) == t.origin
 }
 
+// requiresSSO 403 이 SAML SSO 를 강제하는 조직에서 SSO 승인을 받지 않은 토큰 때문인지. GitHub 은 이때
+// X-GitHub-SSO: required; url=<승인 URL> 을 보낸다(REST API "Authenticating to the REST API" 문서). URL 은 한 시간 뒤
+// 만료되고 요청마다 다르므로 status 메시지에 넣지 않는다.
+func requiresSSO(h http.Header) bool {
+
+	v := strings.TrimSpace(h.Get("X-GitHub-SSO"))
+
+	return strings.HasPrefix(strings.ToLower(v), "required")
+}
+
 // errTooLarge 기본 미디어 타입으로 1MB 를 넘는 파일을 요청하면 GitHub 는 403 과 code "too_large" 를 돌려준다.
 // 권한 문제로 보고하면 원인을 찾기 어렵다. 파일 내용을 받는 요청에서만 확인한다(request).
 var errTooLarge = errors.New("file is larger than 1MB: GitHub's contents API does not return it inline, and a " +
@@ -197,6 +208,12 @@ func responseError(resp *http.Response) error {
 		return unauthorizedError()
 
 	case code == http.StatusForbidden:
+		if requiresSSO(resp.Header) {
+
+			return &AccessDeniedError{StatusCode: code, Message: "403 forbidden: the organization enforces SAML SSO " +
+				"and the token is not authorized for it; authorize the token for the organization"}
+		}
+
 		return &AccessDeniedError{StatusCode: code, Message: "403 forbidden: token lacks access to the resource"}
 
 	case code == http.StatusNotFound:

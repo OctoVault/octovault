@@ -45,6 +45,8 @@ func Origin(u *url.URL) string {
 //
 // c 에 CheckRedirect 가 있으면 이 검사를 통과한 리다이렉트에 그 정책도 적용한다. 호출자의 정책은 따라갈
 // 리다이렉트를 더 줄일 수만 있고 늘리지는 못한다.
+//
+// 따라가는 요청에서는 조건부 요청 헤더를 뗀다(dropPreconditions).
 func SameOrigin(c *http.Client, origin string) *http.Client {
 
 	cp := *c
@@ -55,6 +57,8 @@ func SameOrigin(c *http.Client, origin string) *http.Client {
 			return http.ErrUseLastResponse
 		}
 
+		dropPreconditions(req)
+
 		if prev != nil {
 
 			return prev(req, via)
@@ -64,6 +68,24 @@ func SameOrigin(c *http.Client, origin string) *http.Client {
 	}
 
 	return &cp
+}
+
+// preconditions 조건부 요청 헤더(RFC 9110 13.1).
+var preconditions = []string{"If-None-Match", "If-Modified-Since", "If-Match", "If-Unmodified-Since", "If-Range"}
+
+// dropPreconditions 리다이렉트로 만든 요청에서 조건부 요청 헤더를 뗀다.
+//
+// 조건(ETag, 수정 시각)은 처음 요청한 대상(URI)의 표현에 대해 받은 것이다(RFC 9110 13.1: precondition 은 대상
+// 자원에 대해 평가된다). net/http 는 같은 호스트로 가는 리다이렉트에 인증과 쿠키를 뺀 헤더를 모두 복사하므로, 다른
+// 대상에 옛 대상의 조건이 붙어 간다. 그 대상이 같은 validator 로 304 를 주면(GitHub contents 의 ETag 는 파일의 blob
+// SHA 라서, 다른 owner 로 옮겨진 저장소의 같은 파일도 같은 ETag 다) 호출자는 본문 없이 옛 대상에 대해 캐시한 결과를
+// 쓰고, 응답이 어느 대상의 것인지 확인할 기회를 잃는다. 리다이렉트 뒤의 응답은 언제나 본문이 있는 응답이어야 한다.
+func dropPreconditions(req *http.Request) {
+
+	for _, h := range preconditions {
+
+		req.Header.Del(h)
+	}
 }
 
 // Exhausted resp 가 같은 origin 으로 가는 리다이렉트인데 이미 MaxRequests 번의 요청을 보내서 따라가지 않은

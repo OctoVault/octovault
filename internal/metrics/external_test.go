@@ -3,6 +3,7 @@ package metrics
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -128,6 +129,22 @@ func TestExternalLoadHook_CountsEachRequestByResult(t *testing.T) {
 	got, samples := externalRequests(t, provider, OperationGet)
 	assert.Equal(t, map[string]float64{ResultOK: 1, ResultTemporary: 1, ResultPermanent: 1}, got)
 	assert.EqualValues(t, 3, samples)
+}
+
+// 보내지 못한 요청(자격증명이나 리전 없음)은 provider 에 가지 않았으므로 요청 수에도 시간에도 없다. 감싼 에러가
+// 일시적이어도 마찬가지다.
+func TestExternalLoadHook_SkipsRequestsNotSent(t *testing.T) {
+
+	const provider = "NotSentTestProvider"
+	hook := ExternalLoadHook(provider, OperationGet)
+
+	hook(time.Millisecond, apierr.NotSent(apierr.New("request not sent", errors.New("no credentials"))))
+	hook(time.Second, fmt.Errorf("ncp sm: %w", apierr.NotSent(apierr.Temporary("token exchange", errors.New("503")))))
+	hook(time.Millisecond, nil)
+
+	got, samples := externalRequests(t, provider, OperationGet)
+	assert.Equal(t, map[string]float64{ResultOK: 1, ResultTemporary: 0, ResultPermanent: 0}, got)
+	assert.EqualValues(t, 1, samples)
 }
 
 // 한 provider 의 operation 은 서로 다른 시리즈다. NCP 의 이름 목록(여러 페이지)과 값 읽기가 한 시리즈에 섞이면
