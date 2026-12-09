@@ -2,6 +2,11 @@
 {{- if and (not .Values.leaderElection.enabled) (gt (int .Values.replicaCount) 1) }}
 {{- fail (printf "replicaCount %d needs leaderElection.enabled: without it every replica reconciles the same objects" (int .Values.replicaCount)) }}
 {{- end }}
+{{- /* metrics 와 probe 는 같은 컨테이너에서 각자 포트를 연다. 같으면 두 번째 bind 가 "address already in use" 로 실패해
+       Pod 가 CrashLoopBackOff 에 빠진다. 값마다 따로 하는 검사(범위, 정수)로는 잡히지 않는다. */}}
+{{- if and .Values.controller.metrics.enabled (eq (toString .Values.controller.metrics.port) (include "octovault.probePort" .)) }}
+{{- fail (printf "controller.metrics.port %v is also the probe port (controller.probes.port); use two different ports" .Values.controller.metrics.port) }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

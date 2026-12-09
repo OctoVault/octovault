@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -113,7 +114,7 @@ func Load(getenv func(string) string) (Config, error) {
 		RequireExternalSecretAllowlist: e.boolean("REQUIRE_EXTERNAL_SECRET_ALLOWLIST"),
 		Git: Git{
 			APIURL:             e.apiURL("GIT_API_URL"),
-			Ref:                e.str("GIT_REF"),
+			Ref:                e.gitRef("GIT_REF"),
 			CredTTL:            e.duration("GIT_CRED_TTL", github.DefaultAccessTTL),
 			RevisionFromCommit: e.boolean("GIT_REVISION_FROM_COMMIT"),
 		},
@@ -183,6 +184,26 @@ type envReader struct {
 
 func (e *envReader) str(key string) string {
 	return strings.TrimSpace(e.getenv(key))
+}
+
+// GitRefPattern git ref 의 규칙. OctoVault spec.gitRef 의 CRD 패턴(api/v1alpha1)과 같다(TestGitRefPatternMatchesTheCRD).
+// GIT_REF 는 spec.gitRef 가 빈 모든 OctoVault 가 쓰므로, CRD 가 spec.gitRef 에서 거부하는 값은 여기서도 받지 않는다.
+// 받으면 컨트롤러는 시작하고, 그 ref 를 쓰는 모든 OctoVault 가 GitHub 의 404 나 잘못된 요청으로 실패한다.
+const GitRefPattern = `^[A-Za-z0-9._/-]+$`
+
+var gitRefRE = regexp.MustCompile(GitRefPattern)
+
+// gitRef 비어 있으면 ""(저장소의 기본 브랜치). GitRefPattern 에 맞는 값만 받는다.
+func (e *envReader) gitRef(key string) string {
+
+	v := e.str(key)
+	if v != "" && !gitRefRE.MatchString(v) {
+
+		e.fail(key, v, "a git ref of letters, digits, '.', '_', '/' and '-' (the rule of OctoVault spec.gitRef)")
+		return ""
+	}
+
+	return v
 }
 
 func (e *envReader) fail(key, v, want string) {

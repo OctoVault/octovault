@@ -2,9 +2,15 @@ package config
 
 import (
 	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
+
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"sigs.k8s.io/yaml"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -84,6 +90,7 @@ func TestLoad_RejectsWhatItCannotRead(t *testing.T) {
 		"NCP_SM_ENABLED":             "true",
 		"NCP_CACHE_MAX_ENTRIES":      "999999999",
 		"NCP_USE_SERVER_ROLE":        "yes please",
+		"GIT_REF":                    "feature branch",
 	}
 	_, err := Load(envMap(bad))
 	require.Error(t, err)
@@ -156,4 +163,23 @@ func TestRemovedSet(t *testing.T) {
 	assert.Empty(t, RemovedSet(envMap(map[string]string{"GIT_SCHEMA_FILE": " "})))
 	set := RemovedSet(envMap(map[string]string{"GIT_SCHEMA_FILE": "schema.json"}))
 	assert.Equal(t, []string{"GIT_SCHEMA_FILE"}, set)
+}
+
+// GIT_REF 는 spec.gitRef 가 빈 OctoVault 의 ref 다. spec.gitRef 의 CRD 패턴과 같은 값을 받고 같은 값을 거부한다.
+func TestGitRefPatternMatchesTheCRD(t *testing.T) {
+
+	b, err := os.ReadFile(filepath.Join("..", "..", "config", "crd", "bases", "octovault.it_octovaults.yaml"))
+	require.NoError(t, err)
+	var crd apiextensionsv1.CustomResourceDefinition
+	require.NoError(t, yaml.Unmarshal(b, &crd))
+	spec := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
+	crdPattern := spec.Properties["gitRef"].Pattern
+	require.NotEmpty(t, crdPattern)
+
+	crdRE, ours := regexp.MustCompile(crdPattern), regexp.MustCompile(GitRefPattern)
+	refs := []string{"main", "release/v1.2", "feature_x-1", "v1.0.0", "a b", "main?x", "a:b", "", "~1", "a@{1}"}
+	for _, ref := range refs {
+
+		assert.Equal(t, crdRE.MatchString(ref), ours.MatchString(ref), ref)
+	}
 }

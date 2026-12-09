@@ -85,6 +85,10 @@ func TestSchema_RejectsInvalidValues(t *testing.T) {
 		{"TTL without unit", ctrlEnv("GIT_CRED_TTL", "30"), "controller.env.GIT_CRED_TTL"},
 		{"TTL word", ctrlEnv("AWS_PS_TTL", "ten minutes"), "controller.env.AWS_PS_TTL"},
 		{"numeric ncp ttl", ctrl(map[string]any{"ncp": map[string]any{"ttl": 60}}), "controller.ncp.ttl"},
+		// 컨트롤러는 0 이하의 duration 을 받지 않는다.
+		{"TTL zero", ctrlEnv("AWS_SM_TTL", "0s"), "controller.env.AWS_SM_TTL"},
+		{"TTL zero compound", ctrlEnv("GIT_CRED_TTL", "0h0m0.0s"), "controller.env.GIT_CRED_TTL"},
+		{"ncp ttl zero", ctrl(map[string]any{"ncp": map[string]any{"ttl": "0m"}}), "controller.ncp.ttl"},
 		{"AWS cache over the controller's limit", ctrlEnv("AWS_CACHE_MAX_ENTRIES", 100001),
 			"controller.env.AWS_CACHE_MAX_ENTRIES"},
 		{"AWS cache zero", ctrlEnv("AWS_CACHE_MAX_ENTRIES", 0), "controller.env.AWS_CACHE_MAX_ENTRIES"},
@@ -108,6 +112,8 @@ func TestSchema_RejectsInvalidValues(t *testing.T) {
 			"controller.env.GIT_REVISION_FROM_COMMIT"},
 		// 문자열 값의 판정은 TestSchema_GitAPIURLMatchesTheController 가 공용 표로 확인한다.
 		{"GIT_API_URL number", ctrlEnv("GIT_API_URL", 443), "controller.env.GIT_API_URL"},
+		{"GIT_REF with a space", ctrlEnv("GIT_REF", "feature branch"), "controller.env.GIT_REF"},
+		{"GIT_REF with a query", ctrlEnv("GIT_REF", "main?x=1"), "controller.env.GIT_REF"},
 		{"pullPolicy", map[string]any{"image": map[string]any{"pullPolicy": "always"}}, "image.pullPolicy"},
 		{"serviceMonitor scheme", map[string]any{"prometheus": map[string]any{
 			"serviceMonitor": map[string]any{"scheme": "tcp"},
@@ -143,6 +149,14 @@ func documentedValues() []struct {
 		{"MAX_WORKERS string", ctrlEnv("MAX_WORKERS", "4")},
 		{"TTL compound", ctrlEnv("AWS_SM_TTL", "1h30m")},
 		{"TTL fraction", ctrlEnv("AWS_PS_TTL", "1.5m")},
+		{"TTL at the limit", ctrlEnv("AWS_SM_TTL", "2562047h")},
+		{"GIT_REF branch path", ctrlEnv("GIT_REF", "release/v1.2")},
+		{"GIT_REF number", ctrlEnv("GIT_REF", 1.2)},
+		{"GIT_REF default branch", ctrlEnv("GIT_REF", "")},
+		{"GIT_REF with the blanks the controller trims", ctrlEnv("GIT_REF", "\vmain\f")},
+		{"TTL with a zero part", ctrlEnv("GIT_CRED_TTL", "0h30m")},
+		{"TTL with spaces", ctrlEnv("AWS_PS_TTL", " 10m ")},
+		{"metrics off on the probe port", ctrl(map[string]any{"metrics": map[string]any{"enabled": false, "port": 8081}})},
 		{"TTL empty uses the controller default", ctrlEnv("GIT_CRED_TTL", "")},
 		{"AWS cache at the controller's limit", ctrlEnv("AWS_CACHE_MAX_ENTRIES", 100000)},
 		{"ncp ttl", ctrl(map[string]any{"ncp": map[string]any{"enabled": true, "useServerRole": true, "ttl": "90s"}})},
@@ -266,11 +280,51 @@ func TestSchema_TemplateStillValidatesWithoutSchema(t *testing.T) {
 			"securityContext must be a map"},
 		{"securityContext enabled string", map[string]any{"securityContext": map[string]any{"enabled": "no"}},
 			"securityContext.enabled", "securityContext.enabled must be true or false"},
+		{"TTL zero", ctrlEnv("AWS_PS_TTL", "0s"), "controller.env.AWS_PS_TTL",
+			`controller.env.AWS_PS_TTL "0s" must be greater than zero`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 
 			assertRejected(t, tc.values, tc.path, tc.msg)
+		})
+	}
+}
+
+// schema 로는 판단할 수 없어 템플릿만 거부하는 값. 패턴은 형식만 보므로 합이 time.Duration 에 들어가는지, 두 설정이
+// 겹치는지는 알 수 없다. 받으면 helm install 은 성공하고 컨트롤러는 시작하지 못한다.
+func TestTemplate_RejectsValuesTheControllerCannotStartWith(t *testing.T) {
+
+	cases := []struct {
+		name   string
+		values map[string]any
+		msg    string
+	}{
+		{"TTL overflow", ctrlEnv("GIT_CRED_TTL", "99999999999h"),
+			`controller.env.GIT_CRED_TTL "99999999999h" is longer than a duration can be`},
+		{"TTL just over the limit", ctrlEnv("AWS_SM_TTL", "2562048h"), "is longer than a duration can be"},
+		{"TTL summing over the limit", ctrlEnv("AWS_SM_TTL", "2562047h2562047h"), "is longer than a duration can be"},
+		{"ncp ttl overflow", ctrl(map[string]any{"ncp": withKey(ncpWithSecret(), "ttl", "9999999999h")}),
+			`controller.ncp.ttl "9999999999h" is longer than a duration can be`},
+		{"sub-nanosecond TTL", ctrlEnv("AWS_PS_TTL", "0.5ns"), "must be greater than zero"},
+		// Go 는 부분마다 나노초 미만을 버린 뒤 더한다. 0.5ns0.5ns 는 0 이다.
+		{"sub-nanosecond parts", ctrlEnv("AWS_PS_TTL", "0.5ns0.9ns"), "must be greater than zero"},
+		// 스키마의 pattern 은 문자열만 본다. 숫자로 쓴 ref 는 렌더링한 모양(1e+25)을 템플릿이 컨트롤러 규칙으로 본다.
+		{"GIT_REF number rendered with an exponent", ctrlEnv("GIT_REF", 1e25), "controller.env.GIT_REF \"1e+25\""},
+		{"metrics on the probe port", ctrl(map[string]any{"metrics": map[string]any{"port": 8081}}),
+			"controller.metrics.port 8081 is also the probe port"},
+		{"probe on the metrics port", ctrl(map[string]any{"probes": map[string]any{"port": 8443}}),
+			"controller.metrics.port 8443 is also the probe port"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+
+			for _, r := range []func(*testing.T, map[string]any) (string, error){render, renderNoSchema} {
+
+				out, err := r(t, tc.values)
+				require.Error(t, err, out)
+				assert.Contains(t, out, tc.msg)
+			}
 		})
 	}
 }
@@ -283,4 +337,12 @@ func ctrl(v map[string]any) map[string]any {
 func ctrlEnv(key string, v any) map[string]any {
 
 	return ctrl(map[string]any{"env": map[string]any{key: v}})
+}
+
+// withKey m 에 key 를 더해 돌려준다.
+func withKey(m map[string]any, key string, v any) map[string]any {
+
+	m[key] = v
+
+	return m
 }

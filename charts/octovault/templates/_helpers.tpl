@@ -265,6 +265,41 @@ numbers as float64, and toString would render 2000000 as 2e+06), else its string
 {{- end }}
 
 {{/*
+octovault.duration checks a duration setting the way the controller reads it (internal/config: time.ParseDuration,
+greater than zero) and renders it trimmed; empty renders nothing (the controller default). Arguments: (list value
+name). The schema checks the form, but a pattern cannot check that the sum is greater than zero and fits in a
+time.Duration (at most 2562047h47m16.854775807s). Without this check 0s or 99999999999h would render and the
+controller would not start. Like Go, each part is truncated to whole nanoseconds before it is added, so 0.5ns0.5ns is
+zero. The sum is computed in float64, which cannot tell the last few hundred nanoseconds apart, so it must stay below
+9.2233720368e18ns: about 55ms under the limit. A TTL in those last 55ms of 292 years is rejected though the
+controller would take it.
+*/}}
+{{- define "octovault.duration" -}}
+{{- $name := index . 1 -}}
+{{- $s := trim (include "octovault.envValue" (index . 0)) -}}
+{{- if $s -}}
+{{- $num := "([0-9]+(\\.[0-9]*)?|\\.[0-9]+)" -}}
+{{- $seg := printf "%s(ns|us|µs|μs|ms|s|m|h)" $num -}}
+{{- if not (regexMatch (printf "^(%s)+$" $seg) $s) -}}
+{{- fail (printf "%s %q is not a duration such as 90s or 10m" $name $s) -}}
+{{- end -}}
+{{- $unit := dict "ns" 1.0 "us" 1e3 "µs" 1e3 "μs" 1e3 "ms" 1e6 "s" 1e9 "m" 6e10 "h" 3.6e12 -}}
+{{- $ns := 0.0 -}}
+{{- range regexFindAll $seg $s -1 -}}
+{{- $n := regexFind (printf "^%s" $num) . -}}
+{{- $ns = addf $ns (floor (mulf (float64 $n) (index $unit (trimPrefix $n .)))) -}}
+{{- end -}}
+{{- if lt $ns 1.0 -}}
+{{- fail (printf "%s %q must be greater than zero" $name $s) -}}
+{{- end -}}
+{{- if ge $ns 9.2233720368e18 -}}
+{{- fail (printf "%s %q is longer than a duration can be (at most 2562047h)" $name $s) -}}
+{{- end -}}
+{{- $s -}}
+{{- end -}}
+{{- end }}
+
+{{/*
 octovault.env renders the manager container's env as a YAML list, each name exactly once:
 1. The chart-managed variables (controller.env; controller.ncp; controller.tenancy), then controller.extraEnv in
    its order. controller.env takes only the keys listed below (see the check at the top).
@@ -307,7 +342,15 @@ default for integer settings and "" for the others, as before.
 {{- $vars := list (dict "name" "MAX_WORKERS" "value" $maxWorkers) -}}
 {{- range $strings -}}
 {{- $value := include "octovault.envValue" (index $env .) -}}
-{{- if eq . "GIT_REVISION_FROM_COMMIT" -}}
+{{- if has . (list "GIT_CRED_TTL" "AWS_SM_TTL" "AWS_PS_TTL") -}}
+{{- $value = include "octovault.duration" (list (index $env .) (printf "controller.env.%s" .)) -}}
+{{- else if eq . "GIT_REF" -}}
+{{- /* 스키마의 pattern 은 문자열만 본다. 숫자로 쓴 값은 렌더링한 뒤에야 모양이 정해지므로(1e25 -> 1e+25) 컨트롤러와 같은
+       규칙(internal/config GitRefPattern)으로 여기서 다시 본다. */ -}}
+{{- if not (regexMatch "^[A-Za-z0-9._/-]*$" (trim $value)) -}}
+{{- fail (printf "controller.env.GIT_REF %q is not a git ref of letters, digits, '.', '_', '/' and '-'; quote it if it is a number" $value) -}}
+{{- end -}}
+{{- else if eq . "GIT_REVISION_FROM_COMMIT" -}}
 {{- /* 템플릿에서는 비어 있지 않은 문자열이 모두 참이라 "false" 가 켜짐이 된다. octovault.bool 로 읽어 "true"/"false" 로만 렌더링한다. */ -}}
 {{- $value = ternary "true" "false" (eq (include "octovault.bool" (list (index $env .) "controller.env.GIT_REVISION_FROM_COMMIT")) "true") -}}
 {{- end -}}
@@ -317,7 +360,7 @@ default for integer settings and "" for the others, as before.
 {{- /* NCP off: no NCP variable at all (the controller's default is off too). */ -}}
 {{- with (include "octovault.ncp" .) | fromYaml -}}
 {{- $vars = append $vars (dict "name" "NCP_SM_ENABLED" "value" "true") -}}
-{{- $vars = append $vars (dict "name" "NCP_SM_TTL" "value" (include "octovault.envValue" (.ttl | default "1m"))) -}}
+{{- $vars = append $vars (dict "name" "NCP_SM_TTL" "value" (include "octovault.duration" (list (.ttl | default "1m") "controller.ncp.ttl"))) -}}
 {{- $vars = append $vars (dict "name" "NCP_CACHE_MAX_ENTRIES" "value" (include "octovault.intEnvFrom" (list . "cacheMaxEntries" 1024))) -}}
 {{- if .useServerRole -}}
 {{- $vars = append $vars (dict "name" "NCP_USE_SERVER_ROLE" "value" "true") -}}

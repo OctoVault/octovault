@@ -21,12 +21,8 @@ func TestUserValuesAreQuoted(t *testing.T) {
 	values := map[string]any{
 		"controller": map[string]any{
 			"env": map[string]any{
-				"GIT_CRED_TTL": tricky,
-				"GIT_API_URL":  tricky,
-				"GIT_REF":      tricky,
-				"AWS_REGION":   tricky,
-				"AWS_SM_TTL":   tricky,
-				"AWS_PS_TTL":   tricky,
+				"GIT_API_URL": tricky,
+				"AWS_REGION":  tricky,
 			},
 			"extraArgs": []string{"--zap-log-level=" + tricky},
 		},
@@ -42,9 +38,8 @@ func TestUserValuesAreQuoted(t *testing.T) {
 	assert.Equal(t, tricky, d.Spec.Template.Spec.Volumes[0].Secret.SecretName)
 
 	env := envOf(t, c)
-	for _, name := range []string{
-		"GIT_CRED_TTL", "GIT_API_URL", "GIT_REF", "AWS_REGION", "AWS_SM_TTL", "AWS_PS_TTL",
-	} {
+	// TTL 은 템플릿이 duration 으로 확인한 뒤에만 렌더링하므로(octovault.duration) 따옴표가 든 값이 도착할 수 없다.
+	for _, name := range []string{"GIT_API_URL", "AWS_REGION"} {
 
 		assert.Equal(t, tricky, env[name].Value, name)
 	}

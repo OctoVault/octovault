@@ -182,7 +182,8 @@ func main() {
 	// (controller-runtime pkg/metrics/server/server.go). 경로를 준 설정이 조용히 무시되지 않도록, 시작할 때
 	// 인증서와 키를 읽어 보고 쓸 수 없으면 끝낸다(checkMetricsCertificate). kubebuilder 도 같은 이유로
 	// certwatcher 를 직접 만들지 않고 metrics 서버에 맡긴다(go/v4 d14f89440).
-	if err := checkMetricsCertificate(secureMetrics, metricsCertPath, metricsCertName, metricsCertKey); err != nil {
+	err = checkMetricsCertificate(metricsAddr, secureMetrics, metricsCertPath, metricsCertName, metricsCertKey)
+	if err != nil {
 
 		setupLog.Error(err, "the metrics certificate given by --metrics-cert-path cannot be used")
 		os.Exit(1)
