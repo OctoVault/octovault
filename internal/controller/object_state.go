@@ -31,6 +31,31 @@ type objectState struct {
 	// targetConflicts 대상 쓰기가 연속으로 conflict 난 횟수(tolerateTargetConflict). conflict 가 아닌 결과로
 	// reconcile 이 끝나면 0 으로 돌아간다.
 	targetConflicts int
+
+	// staleCleared 이 프로세스가 API 서버에서 읽어, 이 OctoVault 소유로 남은 것이 없다고 확인한 이전 종류의 대상.
+	// 여기 있는 것만 대상 메타데이터 캐시로 본다(deleteStaleTarget).
+	staleCleared map[staleTarget]bool
+}
+
+// staleTarget 종류가 바뀌어 남았을 수 있는 대상 하나(종류, 이름). 네임스페이스는 언제나 OctoVault 의 것이다.
+type staleTarget struct {
+	kind, name string
+}
+
+// setStaleCleared t 를 남은 것이 없다고 확인한 대상으로 기록하거나(cleared) 기록을 지운다.
+func (s *objectState) setStaleCleared(t staleTarget, cleared bool) {
+	if !cleared {
+
+		delete(s.staleCleared, t)
+		return
+	}
+
+	if s.staleCleared == nil {
+
+		s.staleCleared = map[staleTarget]bool{}
+	}
+
+	s.staleCleared[t] = true
 }
 
 // objectStates 이름별 objectState. 서로 다른 OctoVault 는 여러 worker 가 동시에 reconcile 하므로 잠근다.

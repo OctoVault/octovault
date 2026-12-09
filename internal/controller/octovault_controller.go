@@ -296,10 +296,10 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 	// 5) 방금 적용한 것과 다른 종류의 대상이 이 OctoVault 소유로 남아 있으면 지운다(metadata.type 전환).
 	//
 	// "정리가 필요하다"는 기록을 상태에 따로 두지 않고 매번 확인한다. Ready reason 같은 기록은
-	// 사이에 끼는 다른 실패(FetchFailed 등)에 덮어써져 재시도가 사라질 수 있다. 확인은 대상
-	// 메타데이터 캐시에서 하므로(두 종류 모두) 남은 대상이 없으면 API 호출이 없다.
+	// 사이에 끼는 다른 실패(FetchFailed 등)에 덮어써져 재시도가 사라질 수 있다. 이 프로세스에서 API 서버로 한 번
+	// 확인한 뒤에는 대상 메타데이터 캐시에서 확인하므로 남은 대상이 없으면 API 호출이 없다(deleteStaleTarget).
 	// 실패해도 ResolvedType 은 실제로 적용한 종류로 기록해 상태가 사실과 어긋나지 않게 한다.
-	// 정리는 이전 상태(ResolvedType 등)를 보므로 상태를 바꾸기 전에 한다(staleTargetExpected).
+	// 소유 판단(ownedBy)이 이전 status.targetUID 를 보므로 상태를 바꾸기 전에 한다.
 	//
 	// 실패는 대상 쓰기와 같은 규칙으로 분류한다(targetWriteFailure: conflict 는 몇 번 조용히 다시 시도하고, 그 밖은
 	// kubeFailure). API 서버의 일시적인 실패(timeout, 5xx, 403)까지 영구 실패로 남기면 phase Failed 로 poll 주기 내내

@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
+	"github.com/octovault/octovault/internal/apierr"
 
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -310,22 +311,120 @@ func TestOctoVault_TypeSwitch_SecretMissingFromMetadataCacheIsStillCleaned(t *te
 		"the previous Secret must be deleted even if the metadata cache cannot see it")
 }
 
-// 남은 대상이 있을 법한지는 종류와 상관없는 규칙이다: 이전 출력이 그 종류였거나 지난 정리가 실패했다.
-func TestStaleTargetExpected(t *testing.T) {
+// blindConfigMapCache managed-by 라벨이 지워져 메타데이터 캐시에서 보이지 않게 된 ConfigMap 을 흉내 낸다.
+type blindConfigMapCache struct {
+	cache.Cache
+}
 
-	ov := &octovaultv1alpha1.OctoVault{}
-	assert.False(t, staleTargetExpected(ov, secretKind{}))
-	assert.False(t, staleTargetExpected(ov, configMapKind{}))
+func (blindConfigMapCache) Get(ctx context.Context, key client.ObjectKey, obj client.Object,
+	opts ...client.GetOption) error {
+	return apierrors.NewNotFound(schema.GroupResource{Resource: "configmaps"}, key.Name)
+}
 
-	ov.Status.ResolvedType = "Secret"
-	assert.True(t, staleTargetExpected(ov, secretKind{}))
-	assert.False(t, staleTargetExpected(ov, configMapKind{}))
+func (blindConfigMapCache) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	return nil
+}
 
-	ov.Status.ResolvedType = string(octovaultv1alpha1.OutputConfigMap)
-	assert.True(t, staleTargetExpected(ov, configMapKind{}))
+// ConfigMap 에서 Secret 으로 바꾼 뒤 이전 ConfigMap 정리가 실패하고, 그 ConfigMap 의 managed-by 라벨이 지워져
+// 메타데이터 캐시에서 보이지 않게 된 뒤 다른 실패(FetchFailed)가 Ready reason 을 덮어써도, 다음 성공한 동기화가
+// ConfigMap 을 지워야 한다. 남으면 owner-uid 가 이 OctoVault 를 가리킨 채 남아 다른 OctoVault 가 adopt 로도
+// 가져갈 수 없다. 실제 API 서버와 캐시로는 type_switch_envtest_test.go 가 같은 시나리오를 확인한다.
+func TestOctoVault_TypeSwitch_StaleTargetHiddenFromCacheSurvivesOtherFailures(t *testing.T) {
 
-	ov.Status.Conditions = []metav1.Condition{{Type: CondReady, Reason: octovaultv1alpha1.ReasonStaleTargetCleanupFailed}}
-	assert.True(t, staleTargetExpected(ov, secretKind{}))
+	ctx := context.Background()
+	const path = "values/switch.yaml"
+
+	fetcher := &staticFetcher{files: map[string][]byte{path: sampleConfigMapYAML}, rev: "rev1"}
+	fx := newFixture(t, withFetcher(path, fetcher))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
+	rec.TargetMetadata = blindConfigMapCache{}
+	failing := true
+	failDeletes(t, rec, cl, &corev1.ConfigMap{}, &failing)
+	key := client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}
+	target := client.ObjectKey{Name: ov.Spec.TargetName, Namespace: ov.Namespace}
+
+	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	require.NoError(t, err)
+
+	fetcher.files[path] = sampleSecretYAML
+	_, err = rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	requireTemporaryCleanupFailure(t, err)
+
+	rec.Git = failingFetcher{err: apierr.Temporary(apierr.StatusMessage(503), errors.New("upstream"))}
+	_, err = rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	require.NoError(t, err)
+	var updated octovaultv1alpha1.OctoVault
+	require.NoError(t, cl.Get(ctx, key, &updated))
+	require.Equal(t, "FetchFailed", updated.Status.Conditions[0].Reason, "another failure overwrites the reason")
+
+	failing = false
+	rec.Git = fetcher
+	_, err = rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	require.NoError(t, err)
+
+	err = cl.Get(ctx, target, &corev1.ConfigMap{})
+	assert.True(t, apierrors.IsNotFound(err),
+		"the stale ConfigMap must be deleted even if the metadata cache cannot see it: %v", err)
+}
+
+// 대상 메타데이터 캐시는 이 프로세스가 API 서버에서 남은 대상이 없음을 확인한 뒤에만 믿는다. 확인하지 못했으면
+// (처음이거나 지난 확인이 실패했으면) API 서버에서 읽는다.
+func TestDeleteStaleTarget_TrustsMetadataCacheOnlyAfterAPICheck(t *testing.T) {
+
+	tests := []struct {
+		name string
+		// checked 확인하려는 정리 전에 한 번 정리를 부른다.
+		checked bool
+		// checkFails 그 정리의 API 조회가 실패한다.
+		checkFails bool
+		wantAPI    bool
+	}{
+		{name: "first check in this process reads the API", wantAPI: true},
+		{name: "after a confirmed check the cache is used", checked: true, wantAPI: false},
+		{name: "after a failed check the API is read again", checked: true, checkFails: true, wantAPI: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+
+			ctx := context.Background()
+			fx := newFixture(t, withValues("values/stale.yaml", sampleConfigMapYAML))
+			rec, cl, ov := fx.rec, fx.cl, fx.ov
+			metaCache := &metadataSecretCache{src: cl}
+			rec.TargetMetadata = metaCache
+
+			apiGets, failGet := 0, false
+			rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object,
+					opts ...client.GetOption) error {
+					if _, ok := obj.(*corev1.Secret); ok && key.Name == ov.Spec.TargetName {
+
+						apiGets++
+						if failGet {
+
+							return apierrors.NewServiceUnavailable("unavailable")
+						}
+					}
+
+					return c.Get(ctx, key, obj, opts...)
+				},
+			})
+
+			if tt.checked {
+
+				failGet = tt.checkFails
+				err := rec.deleteStaleTarget(ctx, ov, secretKind{})
+				require.Equal(t, tt.checkFails, err != nil)
+			}
+
+			failGet = false
+			apiGets, metaCache.gets = 0, 0
+			require.NoError(t, rec.deleteStaleTarget(ctx, ov, secretKind{}))
+
+			assert.Equal(t, tt.wantAPI, apiGets > 0, "API reads: %d", apiGets)
+			assert.Equal(t, !tt.wantAPI, metaCache.gets > 0, "cache reads: %d", metaCache.gets)
+		})
+	}
 }
 
 // metadataSecretCache fake client 의 Secret 메타데이터를 돌려주는 메타데이터 캐시. Get 횟수를 센다.
@@ -355,7 +454,7 @@ func (c *metadataSecretCache) List(ctx context.Context, list client.ObjectList, 
 	return nil
 }
 
-// 평소(직전 출력이 ConfigMap 이고 정리 실패도 없음)에는 남은 Secret 을 메타데이터 캐시로 찾아 지운다.
+// 평소(이 프로세스가 API 서버로 남은 Secret 이 없음을 한 번 확인한 뒤)에는 남은 Secret 을 메타데이터 캐시로 찾아 지운다.
 func TestOctoVault_StaleSecret_IsDeletedThroughMetadataCache(t *testing.T) {
 
 	ctx := context.Background()

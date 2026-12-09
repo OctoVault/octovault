@@ -174,23 +174,6 @@ func isPermanentAPIError(err error) bool {
 		apierrors.IsRequestEntityTooLargeError(err)
 }
 
-// staleTargetExpected 이전 출력이 kind 였거나 지난 정리가 실패해, 남은 kind 대상이 있을 수 있다.
-func staleTargetExpected(ov *octovaultv1alpha1.OctoVault, kind targetKind) bool {
-	if ov.Status.ResolvedType == kind.name() {
-
-		return true
-	}
-
-	for _, c := range ov.Status.Conditions {
-		if c.Type == CondReady && c.Reason == octovaultv1alpha1.ReasonStaleTargetCleanupFailed {
-
-			return true
-		}
-	}
-
-	return false
-}
-
 // targetWrite applyTarget 이 쓸 대상 하나.
 type targetWrite struct {
 	kind     targetKind
@@ -212,6 +195,10 @@ type targetWrite struct {
 // 소유 확인 없이 덮어쓴다. Create 는 그런 객체가 있으면 AlreadyExists 로 실패한다.
 func (r *OctoVaultReconciler) applyTarget(ctx context.Context, ov *octovaultv1alpha1.OctoVault,
 	w targetWrite) (types.UID, string, error) {
+
+	// 이 종류로 쓰면, 나중에 다른 종류로 바뀌었을 때 이 대상이 남을 수 있다. 쓰기가 실패해도(Create 는 됐는데
+	// 정리가 실패한 경우 등) 남았을 수 있으므로 쓰기 전에 확인 기록을 지운다(deleteStaleTarget).
+	r.state(ov, func(s *objectState) { s.setStaleCleared(staleTarget{kind: w.kind.name(), name: w.name}, false) })
 
 	existing := w.kind.newObject()
 	err := r.Get(ctx, types.NamespacedName{Namespace: w.ns, Name: w.name}, existing)
@@ -646,19 +633,43 @@ func (r *OctoVaultReconciler) patchTarget(ctx context.Context, obj client.Object
 // deleteStaleTarget 이전 종류(kind)의 대상을 지운다. 이 OctoVault 가 소유한 것만 지운다.
 //
 // 평소에는 매 poll 마다 API 를 부르지 않도록 대상 메타데이터 캐시로 존재와 소유를 확인한다. 지우는 데에는 이름과
-// UID 만 있으면 된다. 다만 이 캐시는 managed-by 라벨로 범위가 좁혀져 있어, 라벨이 바뀐 대상은 보이지 않는다.
-// 남은 대상이 있을 법한 때(방금 그 종류에서 바뀌었거나 지난 정리가 실패했을 때)는 API 서버에서 읽는다.
+// UID 만 있으면 된다. 다만 이 캐시는 managed-by 라벨로 범위가 좁혀져 있어, 그 라벨이 지워지거나 바뀐 대상은
+// 보이지 않는다. 캐시에 없다는 것만으로는 남은 대상이 없다고 할 수 없다.
+//
+// 그래서 이 프로세스가 API 서버에서 읽어 남은 것이 없음을 확인한 (종류, 이름)만 캐시로 본다(objectState.staleCleared).
+// 확인은 정리가 성공했을 때(없거나, 남의 것이거나, 지웠을 때) 남기고, 정리가 실패하거나 이 OctoVault 가 그 종류로
+// 쓰면(applyTarget) 지운다. 이 OctoVault 소유의 대상이 새로 생기는 것은 그 종류로 쓸 때이므로, 확인한 뒤의 캐시
+// 조회는 놓치는 것이 없다. 기록은 메모리에만 두므로 프로세스가 새로 뜨면(재시작, 리더 교체) 한 번은 API 서버에서 읽는다.
+// 컨트롤러가 캐시를 믿어도 되는 때를 메모리에 두는 것은 ReplicaSet 컨트롤러의 expectations 와 같은 방식이다.
+//
+// status 의 기록(Ready reason, ResolvedType)으로 판단하지 않는다. Ready reason 은 사이에 끼는 다른 실패(FetchFailed
+// 등)에 덮어써져, 라벨이 바뀐 대상이 이 OctoVault 소유로 남은 채(다른 OctoVault 가 adopt 로도 가져갈 수 없다) 다시
+// 찾지 못하게 된다.
 func (r *OctoVaultReconciler) deleteStaleTarget(ctx context.Context, ov *octovaultv1alpha1.OctoVault,
 	kind targetKind) error {
 
 	key := types.NamespacedName{Namespace: ov.Namespace, Name: ov.Spec.TargetName}
+	stale := staleTarget{kind: kind.name(), name: key.Name}
+
+	cleared := false
+	r.state(ov, func(s *objectState) { cleared = s.staleCleared[stale] })
 
 	var reader client.Reader = r.Client
 	found := kind.newObject()
-	if metadata := r.targetMetadata(); metadata != nil && !staleTargetExpected(ov, kind) {
+	if metadata := r.targetMetadata(); metadata != nil && cleared {
 
 		reader, found = metadata, newMetadata(kind)
 	}
+
+	err := r.deleteOwnedTarget(ctx, ov, kind, reader, key, found)
+	r.state(ov, func(s *objectState) { s.setStaleCleared(stale, err == nil) })
+
+	return err
+}
+
+// deleteOwnedTarget reader 로 key 의 kind 대상을 found 에 읽고, 이 OctoVault 소유면 지운다. 없거나 남의 것이면 nil.
+func (r *OctoVaultReconciler) deleteOwnedTarget(ctx context.Context, ov *octovaultv1alpha1.OctoVault, kind targetKind,
+	reader client.Reader, key types.NamespacedName, found client.Object) error {
 
 	if err := reader.Get(ctx, key, found); err != nil {
 
