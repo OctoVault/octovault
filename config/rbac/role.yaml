@@ -46,7 +46,6 @@ rules:
   - octorepositories/status
   - octovaults/status
   verbs:
-  - get
   - patch
 - apiGroups:
   - octovault.it
@@ -57,9 +56,3 @@ rules:
   - list
   - patch
   - watch
-- apiGroups:
-  - octovault.it
-  resources:
-  - octovaults/finalizers
-  verbs:
-  - update

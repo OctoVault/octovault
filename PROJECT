@@ -11,7 +11,7 @@ repo: github.com/octovault/octovault
 resources:
 - api:
     crdVersion: v1
-    namespaced: true
+    namespaced: false
   controller: true
   domain: octovault.it
   group: octovault

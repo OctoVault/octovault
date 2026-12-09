@@ -108,8 +108,7 @@ type OctoVaultReconciler struct {
 }
 
 // +kubebuilder:rbac:groups=octovault.it,resources=octovaults,verbs=get;list;watch;patch
-// +kubebuilder:rbac:groups=octovault.it,resources=octovaults/status,verbs=get;patch
-// +kubebuilder:rbac:groups=octovault.it,resources=octovaults/finalizers,verbs=update
+// +kubebuilder:rbac:groups=octovault.it,resources=octovaults/status,verbs=patch
 // +kubebuilder:rbac:groups=octovault.it,resources=octorepositories,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=secrets;configmaps,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch

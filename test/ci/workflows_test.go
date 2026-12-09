@@ -1,6 +1,7 @@
 package ci
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -30,8 +31,28 @@ type step struct {
 
 // job 워크플로 job 하나.
 type job struct {
+	Needs       any               `json:"needs"`
 	Permissions map[string]string `json:"permissions"`
 	Steps       []step            `json:"steps"`
+}
+
+// needs job 이 기다리는 job 들. needs 는 문자열 하나나 목록이다.
+func (j job) needs() []string {
+
+	switch v := j.Needs.(type) {
+	case string:
+		return []string{v}
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, n := range v {
+
+			out = append(out, fmt.Sprint(n))
+		}
+
+		return out
+	}
+
+	return nil
 }
 
 // workflow .github/workflows 의 파일 하나.
@@ -258,4 +279,54 @@ func TestActionsArePinnedBySHA(t *testing.T) {
 			}
 		}
 	}
+}
+
+// 릴리스를 막을 수 있는 검사(차트 버전, appVersion, 렌더링한 이미지, helm lint)는 무엇이든 올리기 전에 끝난다. 이미지
+// job 뒤에서 검사하면 틀린 릴리스도 이미지와 latest 태그를 먼저 내고 차트만 실패한다. 검사 job 은 쓰기 권한이 없다.
+func TestReleaseValidatesBeforePublishing(t *testing.T) {
+
+	w := readWorkflow(t, "release.yml")
+	v, ok := w.Jobs["validate"]
+	require.True(t, ok, "release.yml has no validate job")
+	for scope, level := range v.Permissions {
+
+		assert.NotEqual(t, "write", level, "validate must not write: "+scope)
+	}
+	require.NotEmpty(t, stepsRunning(v, "helm lint"), "validate lints the chart")
+	require.NotEmpty(t, stepsRunning(v, "helm template"), "validate checks the rendered image")
+
+	for name, j := range w.Jobs {
+		if name == "validate" {
+
+			continue
+		}
+
+		assert.Contains(t, j.needs(), "validate", name+" must wait for validate")
+		for scope, level := range j.Permissions {
+			if level == "write" {
+
+				assert.Empty(t, stepsRunning(j, "helm lint"), name+" (writes "+scope+") must not validate after it can publish")
+			}
+		}
+	}
+	assert.Contains(t, w.Jobs["chart"].needs(), "build_and_push_image", "the chart is pushed only after its image")
+}
+
+// 이미 있는 릴리스 태그의 이미지는 이 릴리스의 커밋에서 만든 것일 때만 재사용한다. 태그를 지우고 다른 커밋에 다시 만들면
+// 레지스트리의 태그는 예전 커밋의 이미지를 가리킨다. 확인할 수 없으면 실패한다.
+func TestReleaseReusesOnlyThisCommitsImage(t *testing.T) {
+
+	j := readWorkflow(t, "release.yml").Jobs["build_and_push_image"]
+	var existing *step
+	for i := range j.Steps {
+		if j.Steps[i].ID == "existing" {
+
+			existing = &j.Steps[i]
+		}
+	}
+	require.NotNil(t, existing, "no step with id existing")
+	assert.Contains(t, existing.Run, "org.opencontainers.image.revision")
+	assert.Contains(t, existing.Run, `[ "${revisions}" != "${GITHUB_SHA}" ]`)
+	assert.Regexp(t, `(?s)!= "\$\{GITHUB_SHA\}" \]; then.*exit 1.*echo "digest=`, existing.Run,
+		"a mismatch fails before the digest is reused")
 }

@@ -95,13 +95,10 @@ test-exist: manifests generate fmt vet setup-envtest ## Run tests.
 	@go tool cover -func=cover.out | tail -n 1
 	@go tool cover -func=cover.out | awk '/^total:/ { gsub(/%/,"",$$3); if ($$3+0 < $(COVER_THRESH)) { printf "Coverage %.1f%% is below threshold %d%%\n", $$3, $(COVER_THRESH); exit 1 } }'
 
-# TODO(user): To use a different vendor for e2e tests, modify the setup under 'tests/e2e'.
-# The default setup assumes Kind is pre-installed and builds/loads the Manager Docker image locally.
-# CertManager is installed by default; skip with:
-# - CERT_MANAGER_INSTALL_SKIP=true
+# The e2e setup creates its own Kind cluster and builds/loads the Manager Docker image locally.
 KIND_CLUSTER ?= octovault-test-e2e
 # e2e 는 이 kubeconfig 만 쓴다. 사용자의 ~/.kube/config 와 현재 컨텍스트를 쓰면 테스트가 엉뚱한(운영) 클러스터에
-# cert-manager 를 설치하거나 지울 수 있고, kind create cluster 가 사용자의 현재 컨텍스트를 바꾼다.
+# CRD 와 컨트롤러를 설치하거나 지울 수 있고, kind create cluster 가 사용자의 현재 컨텍스트를 바꾼다.
 E2E_KUBECONFIG ?= $(LOCALBIN)/e2e-kubeconfig
 
 
@@ -178,7 +175,8 @@ docker-push: ## Push docker image with the manager.
 # 빌드나 push 가 실패하면 make 도 실패한다. builder 는 trap 으로 성공하든 실패하든 지우고, buildx use 대신 --builder 로
 # 골라 사용자의 현재 builder 를 바꾸지 않는다. 레시피 셸(SHELL, bash)은 INT, TERM, HUP 으로 끝날 때도 EXIT trap 을 돌린다.
 # 그래도 trap 이 돌 수 없게 끝나면(SIGKILL, 러너나 머신 종료) builder 가 남으므로, 있으면 그 builder 를 쓰고 없을 때만 만든다.
-PLATFORMS ?= linux/arm64,linux/amd64,linux/s390x,linux/ppc64le
+# 기본값은 release.yml 이 내는 플랫폼과 같다(test/ci 가 확인한다). 릴리스가 내지 않는 플랫폼은 검증하지 않은 것이다.
+PLATFORMS ?= linux/amd64,linux/arm64
 .PHONY: docker-buildx
 docker-buildx: ## Build and push docker image for the manager for cross-platform support
 	$(CONTAINER_TOOL) buildx inspect octovault-builder > /dev/null 2>&1 || \
@@ -187,12 +185,20 @@ docker-buildx: ## Build and push docker image for the manager for cross-platform
 	$(CONTAINER_TOOL) buildx build --builder octovault-builder --push --platform=$(PLATFORMS) \
 		--build-arg VERSION=${TAG} --tag ${IMG}:${TAG} .
 
-# kustomize-default 는 config/ 를 임시 디렉터리 $(1) 에 복사해, 그 사본의 이미지를 ${IMG}:${TAG} 로 바꾸고
+# user-set 변수 $(1) 을 사용자가 명령줄이나 환경으로 지정했는지. Makefile 의 기본값(?=)이면 비어 있다.
+user-set = $(filter command line environment%,$(origin $(1)))
+
+# deploy-image deploy 와 build-installer 가 쓸 이미지(kustomize edit set image 의 인자). IMG 나 TAG 를 지정했을 때만
+# 바꾼다. IMG 의 기본값 controller 는 push 대상(docker-push, docker-buildx)이 쓰는 로컬 이름이라 어디서도 받을 수 없다.
+# 지정하지 않았으면 kustomization 의 이미지(릴리스 저장소)를 그대로 둔다. TAG 만 지정하면 저장소는 두고 태그만 바꾼다.
+deploy-image = $(if $(call user-set,IMG),controller=${IMG}:${TAG},$(if $(call user-set,TAG),controller=*:${TAG}))
+
+# kustomize-default 는 config/ 를 임시 디렉터리 $(1) 에 복사해, 그 사본의 이미지를 deploy-image 로 바꾸고
 # config/default 를 렌더링한다. 추적되는 config/manager/kustomization.yaml 은 고치지 않는다(고쳐 쓰면 배포할 때마다
 # 커밋되지 않은 변경이 남고, 그대로 커밋되면 개인 이미지가 기본값이 된다).
 define kustomize-default
 cp -R config "$(1)/config" && \
-(cd "$(1)/config/manager" && $(KUSTOMIZE) edit set image controller=${IMG}:${TAG}) && \
+$(if $(deploy-image),(cd "$(1)/config/manager" && $(KUSTOMIZE) edit set image '$(deploy-image)') &&) \
 $(KUSTOMIZE) build "$(1)/config/default"
 endef
 
@@ -215,8 +221,25 @@ endif
 install: manifests kustomize ## Install CRDs into the K8s cluster specified in ~/.kube/config.
 	$(KUSTOMIZE) build config/crd | $(KUBECTL) apply -f -
 
+# delete-octovaults 컨트롤러가 아직 돌 때 모든 OctoVault 를 지우고 끝날 때까지 기다린다. OctoVault 에는 대상을 놓아주는
+# 파이널라이저가 있어, 컨트롤러나 CRD 를 먼저 지우면 OctoVault 가 Terminating 에 멈추고 CRD 삭제와 namespace 삭제도
+# 함께 멈춘다. 대상(ConfigMap, Secret)은 지워지지 않고 남는다(README 의 Uninstalling). CRD 가 없으면 지울 것도 없다.
+# CRD 를 읽지 못하면(권한, API 서버 오류) 없는 것으로 치지 않고 실패한다. 없는 것으로 치면 OctoVault 를 남긴 채
+# 컨트롤러를 지운다. UNINSTALL_TIMEOUT 안에 끝나지 않으면(컨트롤러가 돌지 않는 경우 등) 실패하고, 컨트롤러와 CRD 는
+# 지우지 않는다.
+UNINSTALL_TIMEOUT ?= 5m
+define delete-octovaults
+crd="$$($(KUBECTL) get crd octovaults.octovault.it --ignore-not-found -o name)" || \
+	{ echo "Cannot tell whether the OctoVault CRD exists; nothing was deleted." >&2; exit 1; }; \
+if [ -n "$$crd" ]; then \
+	$(KUBECTL) delete octovaults.octovault.it --all --all-namespaces --wait --timeout=$(UNINSTALL_TIMEOUT) || \
+	{ echo "OctoVaults were not deleted within $(UNINSTALL_TIMEOUT). Their finalizer needs the controller: start it (make run or make deploy) and run this again." >&2; exit 1; }; \
+fi
+endef
+
 .PHONY: uninstall
-uninstall: manifests kustomize ## Uninstall CRDs from the K8s cluster specified in ~/.kube/config. Call with ignore-not-found=true to ignore resource not found errors during deletion.
+uninstall: manifests kustomize ## Uninstall CRDs from the K8s cluster specified in ~/.kube/config, after deleting every OctoVault while the controller (make run) still runs. Call with ignore-not-found=true to ignore resource not found errors during deletion.
+	$(delete-octovaults)
 	$(KUSTOMIZE) build config/crd | $(KUBECTL) delete --ignore-not-found=$(ignore-not-found) -f -
 
 .PHONY: deploy
@@ -225,7 +248,8 @@ deploy: manifests kustomize ## Deploy controller to the K8s cluster specified in
 	$(call kustomize-default,$$tmp) | $(KUBECTL) apply -f -
 
 .PHONY: undeploy
-undeploy: kustomize ## Undeploy controller from the K8s cluster specified in ~/.kube/config. Call with ignore-not-found=true to ignore resource not found errors during deletion.
+undeploy: kustomize ## Undeploy controller from the K8s cluster specified in ~/.kube/config, after deleting every OctoVault while the controller still runs. Call with ignore-not-found=true to ignore resource not found errors during deletion.
+	$(delete-octovaults)
 	$(KUSTOMIZE) build config/default | $(KUBECTL) delete --ignore-not-found=$(ignore-not-found) -f -
 
 .PHONY: helm-sync-crds

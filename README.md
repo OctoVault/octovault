@@ -720,6 +720,34 @@ If you prefer manual steps:
 kubectl apply -f config/crd/bases/      # CRDs
 # then deploy controller manifests or Helm
 ```
+
+### Uninstalling
+
+Delete every `OctoVault` **while the controller is still running**, and wait until they are gone. Each
+`OctoVault` carries the `octovault.it/finalizer` finalizer, which the controller removes after it releases the
+object's targets. If the controller goes first, the `OctoVault`s stay in `Terminating`, and so do the deletion of
+their namespaces and of the CRDs. Deleting an `OctoVault` does not delete its `ConfigMap`s and `Secret`s: they stay
+behind, released, with `octovault.it/retained-from` (see Permissions & security). Delete them yourself if you no
+longer need them.
+
+With Helm:
+```bash
+kubectl delete octovaults.octovault.it --all --all-namespaces --wait --timeout=5m
+helm uninstall octovault-system -n octovault-system
+# Helm installs the CRDs from the chart's crds/ directory and never deletes them. Deleting them deletes every
+# OctoRepository:
+kubectl delete crd octovaults.octovault.it octorepositories.octovault.it
+```
+
+With the kustomize manifests, `make undeploy` (and `make uninstall` for CRDs installed with `make install`)
+deletes the `OctoVault`s first and waits up to `UNINSTALL_TIMEOUT` (default `5m`). If they are not gone by
+then, for example because the controller is not running, it stops without deleting the controller or the CRDs.
+
+If the controller is already gone, start it again and delete the `OctoVault`s. Removing the finalizer by hand
+(`kubectl patch ... --type=merge -p '{"metadata":{"finalizers":null}}'`) also ends the deletion, but leaves the
+targets marked as owned by an `OctoVault` that no longer exists. A new `OctoVault` will not write to them until
+you add `octovault.it/adopt: "true"`.
+
 ---
 
 ## Configuration & environment

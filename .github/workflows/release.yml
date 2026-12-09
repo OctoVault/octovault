@@ -1,7 +1,8 @@
 name: Release
 
 # 이미지와 차트를 한 워크플로에서 낸다. 따로 두면 같은 릴리스 이벤트로 동시에 돌아, 이미지 빌드가 실패해도 차트는
-# 올라가 없는 이미지를 가리키는 차트가 배포될 수 있다. 차트 작업은 이미지 작업이 성공한 뒤에만 돈다(needs).
+# 올라가 없는 이미지를 가리키는 차트가 배포될 수 있다. 순서: validate(아무것도 올리지 않는 검사) → 이미지 → 차트.
+# 차트 작업은 이미지 작업이 성공한 뒤에만 돈다(needs).
 #
 # prereleased: prerelease 로 publish 될 때, released: 정식 릴리스로 publish 되거나
 # prerelease 가 정식 릴리스로 승격될 때. published 는 승격 때 발생하지 않으므로 쓰지 않는다.
@@ -19,8 +20,73 @@ permissions:
   contents: read
 
 jobs:
+  # 릴리스를 막을 수 있는 검사는 무엇을 올리기 전에 한다. 차트 검사가 이미지 job 뒤에 있으면 버전이 틀린 릴리스도
+  # 이미지와 태그(latest 포함)를 먼저 내고, 차트만 실패한다. 이 job 은 쓰기 권한이 없고 아무것도 올리지 않는다.
+  validate:
+    name: Validate Release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      chart_version: ${{ steps.validate_chart.outputs.chart_version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Helm
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.17.0 # test.yml 의 chart 테스트와 같은 버전
+
+      - name: Validate chart
+        id: validate_chart
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          chart_version="$(helm show chart charts/octovault | awk '/^version:/ {print $2}')"
+          app_version="$(helm show chart charts/octovault | awk '/^appVersion:/ {gsub(/"/, "", $2); print $2}')"
+          ref_name="${RELEASE_TAG#v}"
+          chart_version_norm="${chart_version#v}"
+          app_version_norm="${app_version#v}"
+
+          echo "Release tag: ${RELEASE_TAG} (normalized: ${ref_name})"
+          echo "Chart version: ${chart_version} (normalized: ${chart_version_norm})"
+          echo "App version: ${app_version} (normalized: ${app_version_norm})"
+
+          if [ "${chart_version_norm}" != "${ref_name}" ]; then
+            echo "Chart version ${chart_version} does not match release tag ${RELEASE_TAG}"
+            exit 1
+          fi
+
+          # 차트의 기본 이미지 태그는 appVersion 이다. 같은 릴리스에서 만든 이미지를 가리켜야 차트 값
+          # (예: controller.tenancy.*)이 그 값을 읽는 컨트롤러와 함께 나간다. 이전 이미지를 가리키면
+          # 컨트롤러가 모르는 환경 변수를 무시해 켠 기능이 조용히 꺼진 채로 동작한다.
+          if [ "${app_version_norm}" != "${ref_name}" ]; then
+            echo "Chart appVersion ${app_version} does not match release tag ${RELEASE_TAG}"
+            exit 1
+          fi
+
+          # 실제로 배포되는 이미지가 이 릴리스의 이미지인지 렌더링 결과로 확인한다. values.yaml 에 image.tag 를
+          # 적어 두면 appVersion 을 올려도 이전 이미지를 가리키므로, appVersion 만 비교해서는 막지 못한다.
+          image="$(helm template octovault charts/octovault | awk '$1 == "image:" {gsub(/"/, "", $2); print $2; exit}')"
+          expected_image="ghcr.io/octovault/octovault-operator:${RELEASE_TAG}"
+          if [ "${image}" != "${expected_image}" ]; then
+            echo "Chart deploys ${image}, expected ${expected_image} (leave image.tag empty in values.yaml)"
+            exit 1
+          fi
+
+          helm lint charts/octovault
+
+          echo "chart_version=${chart_version}" >> "$GITHUB_OUTPUT"
+
+
   build_and_push_image:
     name: Build & Push Image
+    needs: validate
     runs-on: ubuntu-latest
     # 차트 작업과 같은 환경. 릴리스 승인과 보호 규칙이 둘 다에 걸린다.
     environment: production
@@ -96,7 +162,10 @@ jobs:
 
       # 한 번 빌드한 이미지를 승격한다. prerelease 로 만든 이미지가 정식 릴리스가 될 때 다시 빌드하면 검증한
       # 바이트와 다른 이미지가 나갈 수 있다(베이스 이미지나 의존성이 그사이 바뀜). 이 태그의 이미지가 이미 있으면
-      # 그 digest 에 latest 만 더한다.
+      # 그 digest 에 latest 만 더한다. 단, 이 릴리스의 커밋(GITHUB_SHA)에서 만든 이미지일 때만이다. 릴리스와 태그를
+      # 지우고 같은 이름으로 다른 커밋에 다시 만들면 레지스트리의 태그는 예전 커밋의 이미지를 가리킨다. 모든 플랫폼
+      # 이미지의 org.opencontainers.image.revision(docker/metadata-action 이 붙인다)이 GITHUB_SHA 와 같아야 하고,
+      # 다르거나 없으면 재사용하지도 다시 빌드하지도 않고 실패한다(같은 태그를 다른 바이트로 덮어쓰지 않는다).
       - name: Find an image already built for this tag
         id: existing
         env:
@@ -104,7 +173,15 @@ jobs:
         run: |
           set -euo pipefail
           if out="$(docker buildx imagetools inspect "${IMAGE_REPO}:${TAG}" --format '{{.Manifest.Digest}}' 2>&1)"; then
-            echo "Reusing ${IMAGE_REPO}:${TAG} (${out})"
+            # 한 플랫폼 이미지면 .Image 가 이미지 설정 하나, 여러 플랫폼이면 플랫폼 → 이미지 설정이다.
+            revisions="$(docker buildx imagetools inspect "${IMAGE_REPO}@${out}" --format '{{json .Image}}' \
+              | jq -r 'if has("config") then [.] else [.[]] end
+                       | map(.config.Labels["org.opencontainers.image.revision"] // "") | unique | join(" ")')"
+            if [ "${revisions}" != "${GITHUB_SHA}" ]; then
+              echo "::error::${IMAGE_REPO}:${TAG} (${out}) was built from '${revisions}', not ${GITHUB_SHA}. The tag was moved after its image was pushed; release a new tag instead."
+              exit 1
+            fi
+            echo "Reusing ${IMAGE_REPO}:${TAG} (${out}), built from ${GITHUB_SHA}"
             echo "digest=${out}" >> "$GITHUB_OUTPUT"
           elif printf '%s' "${out}" | grep -qi 'not found'; then
             echo "No image for ${TAG} yet; building it."
@@ -191,8 +268,8 @@ jobs:
           docker buildx imagetools create "${args[@]}" "${IMAGE_REPO}@${DIGEST}"
 
   chart:
-    name: Validate & Push Helm Chart
-    needs: build_and_push_image
+    name: Push Helm Chart
+    needs: [validate, build_and_push_image]
     runs-on: ubuntu-latest
     environment: production
     permissions:
@@ -209,49 +286,6 @@ jobs:
         with:
           version: v3.17.0 # test.yml 의 chart 테스트와 같은 버전
 
-      - name: Validate chart
-        id: validate_chart
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name || github.ref_name }}
-        run: |
-          set -euo pipefail
-
-          chart_version="$(helm show chart charts/octovault | awk '/^version:/ {print $2}')"
-          app_version="$(helm show chart charts/octovault | awk '/^appVersion:/ {gsub(/"/, "", $2); print $2}')"
-          ref_name="${RELEASE_TAG#v}"
-          chart_version_norm="${chart_version#v}"
-          app_version_norm="${app_version#v}"
-
-          echo "Release tag: ${RELEASE_TAG} (normalized: ${ref_name})"
-          echo "Chart version: ${chart_version} (normalized: ${chart_version_norm})"
-          echo "App version: ${app_version} (normalized: ${app_version_norm})"
-
-          if [ "${chart_version_norm}" != "${ref_name}" ]; then
-            echo "Chart version ${chart_version} does not match release tag ${RELEASE_TAG}"
-            exit 1
-          fi
-
-          # 차트의 기본 이미지 태그는 appVersion 이다. 같은 릴리스에서 만든 이미지를 가리켜야 차트 값
-          # (예: controller.tenancy.*)이 그 값을 읽는 컨트롤러와 함께 나간다. 이전 이미지를 가리키면
-          # 컨트롤러가 모르는 환경 변수를 무시해 켠 기능이 조용히 꺼진 채로 동작한다.
-          if [ "${app_version_norm}" != "${ref_name}" ]; then
-            echo "Chart appVersion ${app_version} does not match release tag ${RELEASE_TAG}"
-            exit 1
-          fi
-
-          # 실제로 배포되는 이미지가 이 릴리스의 이미지인지 렌더링 결과로 확인한다. values.yaml 에 image.tag 를
-          # 적어 두면 appVersion 을 올려도 이전 이미지를 가리키므로, appVersion 만 비교해서는 막지 못한다.
-          image="$(helm template octovault charts/octovault | awk '$1 == "image:" {gsub(/"/, "", $2); print $2; exit}')"
-          expected_image="ghcr.io/octovault/octovault-operator:${RELEASE_TAG}"
-          if [ "${image}" != "${expected_image}" ]; then
-            echo "Chart deploys ${image}, expected ${expected_image} (leave image.tag empty in values.yaml)"
-            exit 1
-          fi
-
-          helm lint charts/octovault
-
-          echo "chart_version=${chart_version}" >> "$GITHUB_OUTPUT"
-
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
@@ -261,7 +295,7 @@ jobs:
 
       - name: Push Helm Chart to GitHub Container Registry
         env:
-          CHART_VERSION: ${{ steps.validate_chart.outputs.chart_version }}
+          CHART_VERSION: ${{ needs.validate.outputs.chart_version }}
         run: |
           set -euo pipefail
           helm package charts/octovault

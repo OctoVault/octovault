@@ -13,7 +13,8 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// runMake 저장소 루트에서 make 를 돌려 합친 출력(stdout+stderr)과 에러를 돌려준다.
+// runMake 저장소 루트에서 make 를 돌려 합친 출력(stdout+stderr)과 에러를 돌려준다. 환경의 IMG 와 TAG 는 넘기지 않는다.
+// 지정하지 않은 경우의 기본값을 보는 테스트가 있고, 지정은 인자(IMG=..., TAG=...)로 한다.
 func runMake(t *testing.T, args ...string) (string, error) {
 
 	t.Helper()
@@ -23,6 +24,12 @@ func runMake(t *testing.T, args ...string) (string, error) {
 	}
 
 	cmd := exec.Command("make", append([]string{"-C", repoRoot, "--no-print-directory"}, args...)...)
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "IMG=") && !strings.HasPrefix(kv, "TAG=") {
+
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
 	out, err := cmd.CombinedOutput()
 
 	return string(out), err
@@ -141,14 +148,36 @@ func TestBuildInstallerLeavesConfigUntouched(t *testing.T) {
 	before, err := os.ReadFile(tracked)
 	require.NoError(t, err)
 
-	installer := filepath.Join(t.TempDir(), "install.yaml")
-	out, err := runMake(t, "-o", "manifests", "-o", "generate", "-o", "kustomize", "build-installer",
-		"KUSTOMIZE="+kustomize(t), "IMG=example.com/octovault", "TAG=v9.9.9", "INSTALLER="+installer)
-	require.NoError(t, err, out)
+	images := installerImages(t, "IMG=example.com/octovault", "TAG=v9.9.9")
 
 	after, err := os.ReadFile(tracked)
 	require.NoError(t, err)
 	assert.Equal(t, string(before), string(after), "build-installer must not rewrite config/manager/kustomization.yaml")
+	assert.Equal(t, []string{"example.com/octovault:v9.9.9"}, images)
+}
+
+// IMG 와 TAG 를 지정하지 않은 make deploy 와 build-installer 는 kustomization 의 이미지(릴리스 저장소)를 배포한다. IMG 의
+// 기본값 controller 는 push 대상용 로컬 이름이라, 그것으로 바꾸면 controller:latest 를 받지 못해 ImagePullBackOff 가 된다.
+// TAG 만 지정하면 저장소는 그대로 두고 태그만 바꾼다.
+func TestBuildInstallerDefaultsToTheReleaseImage(t *testing.T) {
+
+	repo := readWorkflow(t, "release.yml").Env["IMAGE_REPO"]
+	require.NotEmpty(t, repo, "release.yml env.IMAGE_REPO")
+
+	assert.Equal(t, []string{repo + ":latest"}, installerImages(t))
+	assert.Equal(t, []string{repo + ":v9.9.9"}, installerImages(t, "TAG=v9.9.9"))
+	assert.Equal(t, []string{"example.com/octovault:latest"}, installerImages(t, "IMG=example.com/octovault"))
+}
+
+// installerImages make build-installer 를 vars 로 돌려, 만든 설치 파일의 Deployment 이미지들을 돌려준다.
+func installerImages(t *testing.T, vars ...string) []string {
+
+	t.Helper()
+	installer := filepath.Join(t.TempDir(), "install.yaml")
+	args := append([]string{"-o", "manifests", "-o", "generate", "-o", "kustomize", "build-installer",
+		"KUSTOMIZE=" + kustomize(t), "INSTALLER=" + installer}, vars...)
+	out, err := runMake(t, args...)
+	require.NoError(t, err, out)
 
 	b, err := os.ReadFile(installer)
 	require.NoError(t, err, out)
@@ -168,7 +197,8 @@ func TestBuildInstallerLeavesConfigUntouched(t *testing.T) {
 			images = append(images, c.Image)
 		}
 	}
-	assert.Equal(t, []string{"example.com/octovault:v9.9.9"}, images)
+
+	return images
 }
 
 // make test 는 CI 가 돌리는 테스트다. reconcile, 캐시, 토큰 게이트는 여러 고루틴이 같은 값을 만지므로, 데이터 경쟁은
@@ -188,4 +218,99 @@ func TestMakeTestRunsRaceDetector(t *testing.T) {
 	}
 	require.NotEmpty(t, goTest, out)
 	assert.Contains(t, strings.Fields(goTest), "-race", goTest)
+}
+
+// crdState fakeKubectl 의 get crd 결과.
+type crdState int
+
+const (
+	crdPresent crdState = iota
+	crdAbsent
+	crdUnreadable // 권한이 없거나 API 서버 오류
+)
+
+// fakeKubectl 받은 인자를 한 줄씩 log 에 적는 KUBECTL. get crd 는 crd 에 따라 이름을 적거나, 아무것도 적지 않거나
+// (--ignore-not-found), 실패한다. delete octovaults 는 deleteFails 면 실패한다(시간 안에 끝나지 않은 경우).
+func fakeKubectl(t *testing.T, crd crdState, deleteFails bool) (tool, log string) {
+
+	t.Helper()
+	dir := t.TempDir()
+	tool, log = filepath.Join(dir, "kubectl"), filepath.Join(dir, "calls.log")
+	status := func(fail bool) string {
+		if fail {
+
+			return "1"
+		}
+
+		return "0"
+	}
+	script := "#!/bin/sh\necho \"$*\" >> '" + log + "'\ncase \"$*\" in\n" +
+		"'get crd '*) " + map[crdState]string{
+		crdPresent:    "echo customresourcedefinition.apiextensions.k8s.io/octovaults.octovault.it",
+		crdAbsent:     "exit 0",
+		crdUnreadable: "echo forbidden >&2; exit 1",
+	}[crd] + ";;\n" +
+		"'delete octovaults'*) exit " + status(deleteFails) + ";;\n" +
+		"'delete '*) cat > /dev/null;;\nesac\n"
+	require.NoError(t, os.WriteFile(tool, []byte(script), 0o755))
+
+	return tool, log
+}
+
+func kubectlCalls(t *testing.T, log string) []string {
+
+	t.Helper()
+	b, err := os.ReadFile(log)
+	require.NoError(t, err)
+
+	return strings.Split(strings.TrimSpace(string(b)), "\n")
+}
+
+// make undeploy 는 컨트롤러가 돌 때 OctoVault 를 먼저 지우고 끝날 때까지 기다린 뒤 나머지를 지운다. 한 번에 지우면
+// 파이널라이저를 지울 컨트롤러가 먼저 사라져 OctoVault 가 Terminating 에 멈추고, CRD 와 namespace 삭제도 멈춘다.
+// 기다려도 끝나지 않으면 컨트롤러를 지우지 않고 실패한다.
+func TestUndeployDeletesOctoVaultsFirst(t *testing.T) {
+
+	kustomizePath := kustomize(t)
+
+	t.Run("in order", func(t *testing.T) {
+
+		tool, log := fakeKubectl(t, crdPresent, false)
+		out, err := runMake(t, "undeploy", "KUBECTL="+tool, "KUSTOMIZE="+kustomizePath, "UNINSTALL_TIMEOUT=7s")
+		require.NoError(t, err, out)
+
+		calls := kubectlCalls(t, log)
+		require.Len(t, calls, 3, calls)
+		assert.Equal(t, "get crd octovaults.octovault.it --ignore-not-found -o name", calls[0])
+		assert.Equal(t, "delete octovaults.octovault.it --all --all-namespaces --wait --timeout=7s", calls[1])
+		assert.True(t, strings.HasPrefix(calls[2], "delete --ignore-not-found="), calls[2])
+	})
+
+	t.Run("stops when OctoVaults remain", func(t *testing.T) {
+
+		tool, log := fakeKubectl(t, crdPresent, true)
+		out, err := runMake(t, "undeploy", "KUBECTL="+tool, "KUSTOMIZE="+kustomizePath)
+		require.Error(t, err, out)
+		assert.Contains(t, out, "Their finalizer needs the controller")
+		assert.Len(t, kubectlCalls(t, log), 2, "the controller and CRDs stay")
+	})
+
+	t.Run("stops when the CRD cannot be read", func(t *testing.T) {
+
+		tool, log := fakeKubectl(t, crdUnreadable, false)
+		out, err := runMake(t, "undeploy", "KUBECTL="+tool, "KUSTOMIZE="+kustomizePath)
+		require.Error(t, err, out)
+		assert.Contains(t, out, "Cannot tell whether the OctoVault CRD exists")
+		assert.Len(t, kubectlCalls(t, log), 1, "nothing is deleted")
+	})
+
+	t.Run("without the CRD", func(t *testing.T) {
+
+		tool, log := fakeKubectl(t, crdAbsent, true)
+		out, err := runMake(t, "undeploy", "KUBECTL="+tool, "KUSTOMIZE="+kustomizePath, "ignore-not-found=true")
+		require.NoError(t, err, out)
+		calls := kubectlCalls(t, log)
+		require.Len(t, calls, 2, calls)
+		assert.True(t, strings.HasPrefix(calls[1], "delete --ignore-not-found=true"), calls[1])
+	})
 }

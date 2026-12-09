@@ -43,6 +43,51 @@ const metricsServiceName = "octovault-controller-manager-metrics-service"
 // metricsRoleBindingName is the name of the RBAC that will be created to allow get the metrics data
 const metricsRoleBindingName = "octovault-metrics-binding"
 
+// tenantNamespace OctoVault 를 만드는 namespace.
+const tenantNamespace = "octovault-e2e-tenant"
+
+// e2e 에서는 GitHub 에 접근할 수 없다. 자격증명 Secret 이 없는 OctoRepository 와 그것을 가리키는 OctoVault 로, 실제
+// 클러스터에서 CRD 검증, 컨트롤러의 RBAC, status 쓰기, 파이널라이저, 삭제 순서를 확인한다.
+const e2eObjects = `apiVersion: v1
+kind: Namespace
+metadata:
+  name: ` + tenantNamespace + `
+---
+apiVersion: octovault.it/v1alpha1
+kind: OctoRepository
+metadata:
+  name: e2e-repo
+spec:
+  organization: github.com/octovault
+  credentialsRef:
+    name: e2e-missing-credentials
+    namespace: ` + tenantNamespace + `
+---
+apiVersion: octovault.it/v1alpha1
+kind: OctoVault
+metadata:
+  name: e2e-deleted
+  namespace: ` + tenantNamespace + `
+spec:
+  octoRepositoryRef:
+    name: e2e-repo
+  repository: octovault/octovault
+  path: values.yaml
+  targetName: e2e-deleted
+---
+apiVersion: octovault.it/v1alpha1
+kind: OctoVault
+metadata:
+  name: e2e-left-for-undeploy
+  namespace: ` + tenantNamespace + `
+spec:
+  octoRepositoryRef:
+    name: e2e-repo
+  repository: octovault/octovault
+  path: values.yaml
+  targetName: e2e-left-for-undeploy
+`
+
 var _ = Describe("Manager", Ordered, func() {
 	var controllerPodName string
 
@@ -74,22 +119,33 @@ var _ = Describe("Manager", Ordered, func() {
 
 	// After all tests have been executed, clean up by undeploying the controller, uninstalling CRDs,
 	// and deleting the namespace.
+	// 지우는 순서는 make undeploy 가 정한다(OctoVault 먼저, 컨트롤러가 돌 때). 이 스위트가 만든 것은 클러스터 범위
+	// 객체(ClusterRoleBinding)까지 모두 지워, 같은 클러스터에서 다시 돌려도(make setup-test-e2e 는 있는 클러스터를
+	// 재사용한다) "already exists" 로 실패하지 않는다.
 	AfterAll(func() {
 		By("cleaning up the curl pod for metrics")
-		cmd := exec.Command("kubectl", "delete", "pod", "curl-metrics", "-n", namespace)
+		cmd := exec.Command("kubectl", "delete", "pod", "curl-metrics", "-n", namespace, "--ignore-not-found")
 		_, _ = utils.Run(cmd)
 
-		By("undeploying the controller-manager")
-		cmd = exec.Command("make", "undeploy")
+		By("removing the metrics ClusterRoleBinding")
+		cmd = exec.Command("kubectl", "delete", "clusterrolebinding", metricsRoleBindingName, "--ignore-not-found")
 		_, _ = utils.Run(cmd)
+
+		// 단계마다 결과를 모아 두고 끝에서 확인한다. 중간에 멈추면 namespace 가 남아, 클러스터를 재사용하는 다음 실행이
+		// 진짜 원인 대신 "already exists" 로 실패한다.
+		By("undeploying the controller-manager, which deletes the OctoVaults first")
+		_, undeployErr := utils.Run(exec.Command("make", "undeploy", "ignore-not-found=true"))
 
 		By("uninstalling CRDs")
-		cmd = exec.Command("make", "uninstall")
-		_, _ = utils.Run(cmd)
+		_, _ = utils.Run(exec.Command("make", "uninstall", "ignore-not-found=true"))
 
-		By("removing manager namespace")
-		cmd = exec.Command("kubectl", "delete", "ns", namespace)
-		_, _ = utils.Run(cmd)
+		By("removing the namespaces")
+		_, nsErr := utils.Run(exec.Command("kubectl", "delete", "ns", namespace, tenantNamespace, "--ignore-not-found",
+			"--wait", "--timeout=2m"))
+
+		Expect(undeployErr).NotTo(HaveOccurred(),
+			"make undeploy must finish: the OctoVaults' finalizer runs before the controller goes")
+		Expect(nsErr).NotTo(HaveOccurred(), "no namespace may hang on an OctoVault in Terminating")
 	})
 
 	// After each test, check for failures and collect logs, events,
@@ -260,14 +316,40 @@ var _ = Describe("Manager", Ordered, func() {
 
 		// +kubebuilder:scaffold:e2e-webhooks-checks
 
-		// TODO: Customize the e2e test suite with scenarios specific to your project.
-		// Consider applying sample/CR(s) and check their status and/or verifying
-		// the reconciliation by using the metrics, i.e.:
-		// metricsOutput := getMetricsOutput()
-		// Expect(metricsOutput).To(ContainSubstring(
-		//    fmt.Sprintf(`controller_runtime_reconcile_total{controller="%s",result="success"} 1`,
-		//    strings.ToLower(<Kind>),
-		// ))
+		It("should reconcile and finalize OctoVaults", func() {
+			By("creating the tenant namespace and the objects")
+			cmd := exec.Command("kubectl", "apply", "-f", "-")
+			cmd.Stdin = strings.NewReader(e2eObjects)
+			_, err := utils.Run(cmd)
+			Expect(err).NotTo(HaveOccurred(), "the API server must accept the objects (CRD schema)")
+
+			By("waiting for the OctoRepository to report the missing credentials")
+			Eventually(func(g Gomega) {
+				out, err := utils.Run(exec.Command("kubectl", "get", "octorepositories.octovault.it", "e2e-repo",
+					"-o", `jsonpath={.status.conditions[?(@.type=="Ready")].reason}`))
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(out).To(Equal("CredentialsNotFound"))
+			}).Should(Succeed())
+
+			By("waiting for the controller to take the OctoVaults (finalizer and a Ready condition)")
+			for _, name := range []string{"e2e-deleted", "e2e-left-for-undeploy"} {
+				Eventually(func(g Gomega) {
+					out, err := utils.Run(exec.Command("kubectl", "get", "octovaults.octovault.it", name,
+						"-n", tenantNamespace, "-o",
+						`jsonpath={.metadata.finalizers[*]}|{.status.conditions[?(@.type=="Ready")].status}`))
+					g.Expect(err).NotTo(HaveOccurred())
+					g.Expect(out).To(HavePrefix("octovault.it/finalizer|"))
+					g.Expect(out).NotTo(HaveSuffix("|"), "no Ready condition yet")
+				}).Should(Succeed(), name)
+			}
+
+			By("deleting an OctoVault: the running controller removes its finalizer")
+			cmd = exec.Command("kubectl", "delete", "octovaults.octovault.it", "e2e-deleted", "-n", tenantNamespace,
+				"--wait", "--timeout=1m")
+			_, err = utils.Run(cmd)
+			Expect(err).NotTo(HaveOccurred())
+			// e2e-left-for-undeploy 는 남겨 둔다. AfterAll 의 make undeploy 가 컨트롤러보다 먼저 지워야 한다.
+		})
 	})
 })
 
@@ -280,10 +362,10 @@ func serviceAccountToken() (string, error) {
 		"kind": "TokenRequest"
 	}`
 
-	// Temporary file to store the token request
-	secretName := fmt.Sprintf("%s-token-request", serviceAccountName)
-	tokenRequestFile := filepath.Join("/tmp", secretName)
-	err := os.WriteFile(tokenRequestFile, []byte(tokenRequestRawString), os.FileMode(0o644))
+	// 요청 본문 파일은 이 테스트의 임시 디렉터리에 둔다. 공용 /tmp 에 고정된 이름으로 쓰면 다른 사용자나 동시에 도는
+	// 실행이 만든 파일(심볼릭 링크 포함)을 덮어쓰거나 읽게 된다.
+	tokenRequestFile := filepath.Join(GinkgoT().TempDir(), "token-request.json")
+	err := os.WriteFile(tokenRequestFile, []byte(tokenRequestRawString), os.FileMode(0o600))
 	if err != nil {
 		return "", err
 	}

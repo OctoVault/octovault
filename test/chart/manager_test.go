@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/yaml"
 )
 
@@ -148,6 +149,11 @@ func TestDeploymentMatchesKustomize(t *testing.T) {
 	}{{"liveness", kc.LivenessProbe, hc.LivenessProbe}, {"readiness", kc.ReadinessProbe, hc.ReadinessProbe}} {
 
 		assert.Equal(t, p.k.HTTPGet.Path, p.h.HTTPGet.Path, p.name)
+		// 경로와 포트를 뺀 나머지(지연, 주기, 실패 기준)도 같아야 한다. 다르면 같은 멈춤에도 설치 방법에 따라 재시작
+		// 시점이 달라진다.
+		kh, hh := p.k.DeepCopy(), p.h.DeepCopy()
+		kh.HTTPGet.Port, hh.HTTPGet.Port = intstr.IntOrString{}, intstr.IntOrString{}
+		assert.Equal(t, kh, hh, p.name+" timing")
 		bound := strings.TrimPrefix(kf["--health-probe-bind-address"], ":")
 		assert.Equal(t, bound, p.k.HTTPGet.Port.String(), p.name+": kustomize probes the bound port")
 	}

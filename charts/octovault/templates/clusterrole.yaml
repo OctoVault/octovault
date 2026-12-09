@@ -17,12 +17,12 @@ rules:
   - apiGroups: ["octovault.it"]
     resources: ["octovaults"]
     verbs: ["get", "list", "patch", "watch"]
+  # status is only patched (Status().Patch), never read through the subresource. There is no
+  # octovaults/finalizers grant: that subresource is checked only when an ownerReference with
+  # blockOwnerDeletion is set, and the controller sets no ownerReferences (it only removes legacy ones).
   - apiGroups: ["octovault.it"]
     resources: ["octorepositories/status", "octovaults/status"]
-    verbs: ["get", "patch"]
-  - apiGroups: ["octovault.it"]
-    resources: ["octovaults/finalizers"]
-    verbs: ["update"]
+    verbs: ["patch"]
   # Core: targets are created, then written with patch (Server-Side Apply, JSON/merge patch); never update.
   # delete is used only to remove the previous target when an OctoVault's metadata.type switches between
   # ConfigMap and Secret, and only for objects that OctoVault controls.
