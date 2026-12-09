@@ -22,6 +22,18 @@ func TestExtract(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "3", string(got))
 
+	// 객체와 배열은 원본 바이트 그대로다. 다시 직렬화하면 키 순서가 바뀌고 & 가 유니코드 이스케이프가 된다.
+	got, err = Extract([]byte(`{"conf": {"z":1, "url":"a&b<c>", "a":[1, 2]} }`), "conf")
+	require.NoError(t, err)
+	require.Equal(t, `{"z":1, "url":"a&b<c>", "a":[1, 2]}`, string(got))
+
+	got, err = Extract([]byte(`{"t": true, "s": "A\tB"}`), "t")
+	require.NoError(t, err)
+	require.Equal(t, "true", string(got))
+	got, err = Extract([]byte(`{"t": true, "s": "A\tB"}`), "s")
+	require.NoError(t, err)
+	require.Equal(t, "A\tB", string(got), "strings are unquoted")
+
 	got, err = Extract([]byte(`{"arr":[1,2,3]}`), "arr")
 	require.NoError(t, err)
 	require.JSONEq(t, `[1,2,3]`, string(got))

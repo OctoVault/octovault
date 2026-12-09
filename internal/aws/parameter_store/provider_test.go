@@ -124,6 +124,37 @@ func TestProvider_Fetch_Success_AndCache(t *testing.T) {
 	require.Equal(t, 1, callCount)
 }
 
+// Secrets Manager 참조의 버전은 SourceResult 의 VersionId 다. Parameter.Version(늘 0)을 쓰면 시크릿을 교체해도
+// 버전이 그대로다. SourceResult 를 읽지 못하면 파라미터 버전을 쓴다.
+func TestProvider_Fetch_SecretsManagerReferenceVersion(t *testing.T) {
+	const name = "/aws/reference/secretsmanager/team-a/db"
+	for _, tc := range []struct {
+		name, sourceResult, want string
+	}{
+		{"version id", `{"Name":"team-a/db","SecretString":"s3cr3t","VersionId":"a1b2c3","VersionStages":["AWSCURRENT"]}`,
+			"a1b2c3"},
+		{"unreadable source result", `{"SecretString":"s3cr3t"`, "0"},
+		{"no source result", "", "0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := rtFunc(func(r *http.Request) (*http.Response, error) {
+				param := map[string]any{"Name": name, "Type": "SecureString", "Value": "s3cr3t", "Version": 0}
+				if tc.sourceResult != "" {
+					param["SourceResult"] = tc.sourceResult
+				}
+
+				return jsonResp(200, map[string]any{"Parameter": param}, nil), nil
+			})
+			p := newProviderWithHTTP(t, handler, time.Minute)
+
+			v, err := p.Fetch(context.Background(), extsrc.Ref{Name: name, WithDecryption: true})
+			require.NoError(t, err)
+			require.Equal(t, []byte("s3cr3t"), v.Data)
+			require.Equal(t, tc.want, v.VersionID)
+		})
+	}
+}
+
 func TestProvider_Fetch_CacheIsPerDecryptionMode(t *testing.T) {
 	// 같은 이름이라도 복호화 여부가 다르면 다른 값이므로 캐시를 공유하면 안 된다.
 	var seen []any

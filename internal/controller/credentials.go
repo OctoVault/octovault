@@ -19,6 +19,11 @@ var (
 	errMissingPassword         = errors.New("missing 'password' key")
 	errInvalidPasswordEncoding = errors.New("invalid base64 in 'password' key")
 
+	// errUnknownPasswordEncoding passwordEncoding 이 base64 도 plain 도 아니다. 모르는 값을 plain 으로 읽으면
+	// "Base64" 나 오타("bas64")로 적은 base64 토큰을 그대로 GitHub 에 보내, 원인이 Secret 인데도 AccessDenied(401)만
+	// 보인다.
+	errUnknownPasswordEncoding = errors.New("unsupported 'passwordEncoding'; use base64, plain or leave it empty")
+
 	// errInvalidToken 앞뒤 공백을 지운 뒤에도 HTTP 헤더에 넣을 수 없는 문자(제어 문자)가 남았다.
 	// 그대로 보내면 net/http 가 요청을 만들지 않고 거절해, 원인이 토큰인데도 네트워크 오류처럼 보인다.
 	errInvalidToken = errors.New("'password' contains control characters")
@@ -32,8 +37,9 @@ var (
 // legacyAnnotationKeys 이전 버전이 토큰을 읽던 Secret 어노테이션. 지금은 읽지 않는다.
 var legacyAnnotationKeys = []string{"octovault.it/password", "octovault.it/passwordEncoding"}
 
-// tokenFromSecret data.password 를 읽고 passwordEncoding=base64 면 디코딩한다.
-// 실패하면 errMissingPassword 또는 errInvalidPasswordEncoding 을 감싼 에러를 반환한다.
+// tokenFromSecret data.password 를 읽고 passwordEncoding=base64 면 디코딩한다(passwordEncoding 참고).
+// 실패하면 errMissingPassword, errLegacyPasswordEncoding, errUnknownPasswordEncoding, errInvalidPasswordEncoding,
+// errInvalidToken 중 하나를 감싼 에러를 반환한다.
 func tokenFromSecret(s *corev1.Secret) (string, error) {
 
 	token := secretValue(s, "password")
@@ -42,13 +48,13 @@ func tokenFromSecret(s *corev1.Secret) (string, error) {
 		return "", errMissingPassword
 	}
 
-	// 동작을 바꾸는 값은 base64 뿐이다. plain 같은 다른 값이 남아 있으면 지금처럼 그대로 쓰면 된다.
-	if secretValue(s, "passwordEncoding") == "" && s.Annotations["octovault.it/passwordEncoding"] == "base64" {
+	encoding, err := passwordEncoding(s)
+	if err != nil {
 
-		return "", errLegacyPasswordEncoding
+		return "", err
 	}
 
-	if secretValue(s, "passwordEncoding") == "base64" {
+	if encoding == "base64" {
 
 		dec, err := base64.StdEncoding.DecodeString(strings.TrimSpace(token))
 		if err != nil {
@@ -73,6 +79,28 @@ func tokenFromSecret(s *corev1.Secret) (string, error) {
 	}
 
 	return token, nil
+}
+
+// passwordEncoding data.passwordEncoding 을 읽는다. 대소문자와 앞뒤 공백(--from-file 이 남기는 줄바꿈)은 가리지
+// 않고, "" 와 plain 은 그대로, base64 는 디코딩이다. 그 밖의 값은 errUnknownPasswordEncoding 이다. data 에 없고
+// 이전 버전의 어노테이션에만 base64 가 있으면 errLegacyPasswordEncoding 이다(어노테이션의 다른 값은 읽지 않는다).
+func passwordEncoding(s *corev1.Secret) (string, error) {
+
+	raw := secretValue(s, "passwordEncoding")
+	encoding := strings.ToLower(strings.TrimSpace(raw))
+	switch encoding {
+	case "base64", "plain":
+		return encoding, nil
+	case "":
+		if strings.EqualFold(strings.TrimSpace(s.Annotations["octovault.it/passwordEncoding"]), "base64") {
+
+			return "", errLegacyPasswordEncoding
+		}
+
+		return "", nil
+	default:
+		return "", fmt.Errorf("%w: got %q", errUnknownPasswordEncoding, raw)
+	}
 }
 
 // tokenFailureReason tokenFromSecret 실패를 condition reason 으로 바꾼다.

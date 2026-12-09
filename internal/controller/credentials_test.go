@@ -36,6 +36,16 @@ func TestTokenFromSecret(t *testing.T) {
 		{name: "only whitespace", data: map[string][]byte{"password": []byte(" \n")}, reason: "SecretMissingPassword"},
 		{name: "control character inside", data: map[string][]byte{"password": []byte("to\x00k")},
 			reason: "SecretInvalidPassword"},
+		// passwordEncoding 은 대소문자와 앞뒤 공백을 가리지 않는다(--from-file 은 줄바꿈을 남긴다).
+		{name: "base64 with a newline and capitals", data: map[string][]byte{"password": []byte("dG9r"),
+			"passwordEncoding": []byte("Base64\n")}, token: "tok"},
+		{name: "explicit plain", data: map[string][]byte{"password": []byte("dG9r"),
+			"passwordEncoding": []byte(" PLAIN ")}, token: "dG9r"},
+		// 모르는 값을 plain 으로 읽으면 base64 토큰을 그대로 보내 AccessDenied 만 보인다.
+		{name: "unknown encoding", data: map[string][]byte{"password": []byte("dG9r"),
+			"passwordEncoding": []byte("bas64")}, reason: "SecretInvalidPasswordEncoding"},
+		{name: "legacy annotation in capitals", data: map[string][]byte{"password": []byte("dG9r")},
+			annotations: map[string]string{"octovault.it/passwordEncoding": "BASE64"}, reason: "SecretLegacyAnnotation"},
 		{name: "data encoding wins over legacy annotation",
 			data:        map[string][]byte{"password": []byte("dG9r"), "passwordEncoding": []byte("base64")},
 			annotations: map[string]string{"octovault.it/passwordEncoding": "base64"}, token: "tok"},

@@ -3,6 +3,7 @@ package awsps
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -62,6 +63,26 @@ func value(ref extsrc.Ref, out *ssm.GetParameterOutput) (extsrc.Value, error) {
 
 	return extsrc.Value{
 		Data:      []byte(aws.ToString(out.Parameter.Value)),
-		VersionID: strconv.FormatInt(out.Parameter.Version, 10),
+		VersionID: versionID(out.Parameter),
 	}, nil
+}
+
+// versionID 값의 버전. 보통은 파라미터 버전(정수)이다. Secrets Manager 참조(/aws/reference/secretsmanager/...)는
+// 파라미터가 아니라 Parameter.Version 이 늘 0 이라, 그대로 쓰면 시크릿을 교체해도 status 의 버전(@0)이 바뀌지 않는다.
+// 그 응답의 SourceResult 는 Secrets Manager 의 GetSecretValue 응답(JSON)이고, 그 VersionId 가 시크릿의 버전이다.
+// SourceResult 에는 시크릿 값(SecretString)도 들어 있으므로 VersionId 만 읽고, 읽지 못해도 그 내용이나 파서의
+// 에러(입력을 인용한다)를 어디에도 남기지 않고 파라미터 버전을 쓴다.
+func versionID(p *ssmtypes.Parameter) string {
+	if src := aws.ToString(p.SourceResult); src != "" {
+
+		var ref struct {
+			VersionID string `json:"VersionId"`
+		}
+		if json.Unmarshal([]byte(src), &ref) == nil && ref.VersionID != "" {
+
+			return ref.VersionID
+		}
+	}
+
+	return strconv.FormatInt(p.Version, 10)
 }

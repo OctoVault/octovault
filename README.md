@@ -151,7 +151,7 @@ type: Opaque
 stringData:
   username: "octovault"            # optional (defaults to "octovault")
   password: "<GITHUB_PAT>"         # required
-  # passwordEncoding: base64     # optional, if password is base64 text
+  # passwordEncoding: base64     # optional: base64 if password is base64 text, plain (the default) otherwise
 ```
 
 - Label: `octovault.it/repository: "true"` — required. The controller can read every Secret, and an `OctoRepository` is cluster-scoped, so without this opt-in anyone allowed to create an `OctoRepository` could point it at a token Secret they cannot read and have its private repositories copied into their namespace. A Secret without the label is reported as `CredentialsNotFound`. A change to a labelled Secret's data (a rotated token, say) re-verifies the `OctoRepository`s that reference it right away, and re-syncs the `OctoVault`s that use those `OctoRepository`s without waiting for their poll. Metadata-only edits to the Secret do not. Leading and trailing whitespace (such as the newline `kubectl create secret --from-file` keeps) is removed from the token.
@@ -288,7 +288,8 @@ spec:
 
 - `jsonKey` is the same for every type: it first looks for a top-level key with exactly that name (so
   `db.password` works as a key), then follows the dot path (`db.password` → `{"db":{"password":...}}`).
-  Strings are written as they are and other values as JSON. A `null` value fails like a missing key.
+  A string is written without its quotes; any other value (number, `true`/`false`, object, array) exactly as it
+  is written in the JSON, keys, order and spacing included. A `null` value fails like a missing key.
 
 > Notes
 >
@@ -296,7 +297,7 @@ spec:
 > 
 > -	Auth via your controller ServiceAccount (IRSA/web-identity/etc.).
 > 
-> -	jsonKey extracts a nested field from a JSON SecretString; non-string nodes are serialized to JSON.
+> -	jsonKey extracts a nested field from a JSON SecretString; non-string nodes are written as they appear in it.
 > 
 > -	The provider surfaces VersionId and VersionStages internally and caches results with a TTL.
 > 
@@ -306,7 +307,7 @@ spec:
 > 
 > -	withDecryption defaults to true. Set it to false only if you want the encrypted SecureString value.
 > 
-> -	If the parameter value is JSON, you may extract a field via jsonKey. Non-string nodes are serialized to JSON.
+> -	If the parameter value is JSON, you may extract a field via jsonKey. Non-string nodes are written as they appear in it.
 > 
 > -	StringList is returned as-is (comma-separated); OctoVault does not split it automatically.
 >
@@ -402,6 +403,17 @@ release workflow publishes to `ghcr.io/octovault/octovault-operator`.
 ### Upgrading
 
 Breaking changes to check before upgrading:
+
+- **A `jsonKey` that selects an object, array, number or boolean is written as it appears in the source.** Earlier
+  versions re-encoded such values, which sorted object keys, removed spacing and escaped `&`, `<` and `>`. The
+  first sync after the upgrade therefore rewrites such keys once (and restarts workloads that roll on that
+  change). Strings are unchanged.
+
+- **`passwordEncoding` in a credentials Secret accepts only `base64`, `plain` or nothing.** Case and surrounding
+  whitespace are ignored. Earlier versions treated every value other than exactly `base64` as plain, so a value such
+  as `none` or `raw` worked by accident, and `Base64` (or `base64` with a trailing newline from `--from-file`)
+  sent the base64 text itself to GitHub. Such Secrets now report `SecretInvalidPasswordEncoding` (an unknown value)
+  or are decoded (`Base64`); remove the field or set it to `plain` if the token is not base64.
 
 - **The CRDs must be upgraded first (schema revision 5).** Revision 5 checks references by the name rules of what
   they point at, and bounds the GitHub owner and every list:
@@ -1125,7 +1137,7 @@ either, depending on the cause (`FetchFailed` is `False` for a `404` and `Unknow
 | `SecretMissingPassword` | both | False | The credentials Secret has no `password` |
 | `SecretLegacyAnnotation` | both | False | `passwordEncoding` is still only in the old annotation |
 | `SecretInvalidPassword` | both | False | The token contains control characters |
-| `SecretInvalidPasswordEncoding` | both | False | `passwordEncoding: base64` but the token is not valid base64 |
+| `SecretInvalidPasswordEncoding` | both | False | `passwordEncoding` is neither `base64` nor `plain` (case and surrounding whitespace are ignored), or it is `base64` and the token is not valid base64 |
 | `InvalidOrganization` | OctoRepository | False | `spec.organization` is not `github.com/<owner>` |
 | `AccessDenied` | OctoRepository | False | GitHub rejected the token or the owner is not visible |
 | `AccessCheckFailed` | OctoRepository | Unknown or False | GitHub could not be asked: `Unknown` for a network error, timeout, `408` or `5xx`; `False` when the TLS certificate cannot be verified or the host does not exist |
