@@ -5,13 +5,20 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/credentials/endpointcreds"
+	"github.com/aws/aws-sdk-go-v2/credentials/stscreds"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
+	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/assert"
@@ -65,6 +72,19 @@ func TestClassify_Temporary(t *testing.T) {
 	assert.True(t, apierr.IsTemporary(unavailable))
 	assert.Equal(t, "503 Service Unavailable", unavailable.Error())
 
+	// SDK 는 보내지 못한 요청의 에러도 응답 없는 ResponseError 로 감싼다. 상태 코드(0)가 아니라 네트워크 오류다.
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	_, raw := secretsmanager.NewFromConfig(awstest.LoadDefaultConfig(t, awsconfig.WithRegion("us-east-1"),
+		awsconfig.WithBaseEndpoint(closed.URL), awsconfig.WithRetryer(func() aws.Retryer { return aws.NopRetryer{} }),
+		awsconfig.WithCredentialsProvider(credentials.NewStaticCredentialsProvider("AKID", "SECRET", "")))).
+		GetSecretValue(context.Background(), &secretsmanager.GetSecretValueInput{SecretId: aws.String("s")})
+	require.ErrorAs(t, raw, new(*awshttp.ResponseError), "the send error is wrapped in a ResponseError")
+	refused := Classify(raw)
+	assert.Equal(t, apierr.MsgNetworkError, refused.Error())
+	assert.True(t, apierr.IsTemporary(refused))
+	assert.False(t, apierr.IsNotSent(refused), "a request that failed on its way to AWS is a provider request")
+
 	assert.Nil(t, Classify(nil))
 }
 
@@ -110,6 +130,168 @@ func TestClassify_NotSent(t *testing.T) {
 	assert.True(t, apierr.IsTemporary(Classify(&smithy.OperationError{Err: dial})))
 	assert.Equal(t, "network error", Classify(&smithy.OperationError{Err: dial}).Error())
 	assert.Equal(t, "timeout", Classify(&smithy.OperationError{Err: context.DeadlineExceeded}).Error())
+}
+
+// 자격증명을 얻지 못한 실패는 실패한 출처와 원인으로 분류한다. 설정한 출처(IRSA 의 STS, EKS Pod Identity Agent)의
+// 일시적 실패(throttling, 5xx, 재시작 중인 에이전트)는 일시적이고, 설정을 고쳐야 하는 실패(AccessDenied,
+// InvalidIdentityToken, 읽을 수 없는 토큰 파일)와 출처를 설정하지 않아 고른 노드의 IMDS 의 실패는 영구 실패다.
+// 어느 쪽이든 요청을 보내지 못한 실패라 요청 지표에 세지 않는다. 에러는 실제 SDK 가 만든다.
+func TestClassify_CredentialSource(t *testing.T) {
+
+	// respond 테스트 서버가 status 와 body 로 답한다. body 가 "{" 로 시작하면 JSON 이다.
+	respond := func(status int, body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			if strings.HasPrefix(body, "{") {
+
+				w.Header().Set("Content-Type", "application/json")
+			}
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		}
+	}
+	stsError := func(status int, code string) http.HandlerFunc {
+		return respond(status, "<ErrorResponse><Error><Type>Sender</Type><Code>"+code+
+			"</Code><Message>m</Message></Error><RequestId>r</RequestId></ErrorResponse>")
+	}
+	closedURL := func() string {
+		s := httptest.NewServer(http.NotFoundHandler())
+		s.Close()
+
+		return s.URL
+	}
+
+	// 서비스 클라이언트도 자격증명 클라이언트도 재시도하지 않게 해 테스트가 SDK 의 backoff 를 기다리지 않게 한다.
+	// 서비스 클라이언트는 자격증명 출처의 일시적 실패(throttling 등)를 보고 호출 전체를 다시 시도한다.
+	noRetry := awsconfig.WithRetryer(func() aws.Retryer { return aws.NopRetryer{} })
+
+	// irsa IRSA 처럼 web identity 토큰 파일과 역할을 설정한다. STS 는 handler 가 답한다(nil 이면 닫힌 포트).
+	irsa := func(t *testing.T, handler http.HandlerFunc, tokenFile bool) aws.Config {
+		token := filepath.Join(t.TempDir(), "token")
+		if tokenFile {
+
+			require.NoError(t, os.WriteFile(token, []byte("jwt"), 0o600))
+		}
+		endpoint := closedURL()
+		if handler != nil {
+
+			s := httptest.NewServer(handler)
+			t.Cleanup(s.Close)
+			endpoint = s.URL
+		}
+
+		return awstest.LoadDefaultConfigWithEnv(t, map[string]string{
+			"AWS_WEB_IDENTITY_TOKEN_FILE": token, "AWS_ROLE_ARN": "arn:aws:iam::123456789012:role/octovault",
+		}, awsconfig.WithRegion("us-east-1"), noRetry, awsconfig.WithWebIdentityRoleCredentialOptions(
+			func(o *stscreds.WebIdentityRoleOptions) {
+				o.Client = sts.New(sts.Options{Region: "us-east-1", BaseEndpoint: aws.String(endpoint),
+					Retryer: aws.NopRetryer{}})
+			}))
+	}
+
+	// podIdentity EKS Pod Identity 처럼 에이전트 주소와 토큰 파일을 설정한다. 에이전트는 handler 가 답한다(nil 이면
+	// 닫힌 포트, 재시작 중인 에이전트).
+	podIdentity := func(t *testing.T, handler http.HandlerFunc) aws.Config {
+		token := filepath.Join(t.TempDir(), "token")
+		require.NoError(t, os.WriteFile(token, []byte("jwt"), 0o600))
+		endpoint := closedURL()
+		if handler != nil {
+
+			s := httptest.NewServer(handler)
+			t.Cleanup(s.Close)
+			endpoint = s.URL
+		}
+
+		return awstest.LoadDefaultConfigWithEnv(t, map[string]string{
+			"AWS_CONTAINER_CREDENTIALS_FULL_URI":     endpoint + "/v1/credentials",
+			"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE": token,
+		}, awsconfig.WithRegion("us-east-1"), noRetry, awsconfig.WithEndpointCredentialOptions(
+			func(o *endpointcreds.Options) { o.Retryer = aws.NopRetryer{} }))
+	}
+
+	for _, tc := range []struct {
+		name      string
+		cfg       func(t *testing.T) aws.Config
+		msg       string
+		temporary bool
+	}{
+		{
+			name: "no credential source: the node's IMDS refuses",
+			cfg: func(t *testing.T) aws.Config {
+				return awstest.LoadDefaultConfig(t, awsconfig.WithRegion("us-east-1"))
+			},
+			msg: ErrNotSent,
+		},
+		{
+			name: "IRSA: STS throttles",
+			cfg:  func(t *testing.T) aws.Config { return irsa(t, stsError(400, "Throttling"), true) },
+			msg:  MsgCredentials + ": Throttling", temporary: true,
+		},
+		{
+			name: "IRSA: STS is unavailable",
+			cfg:  func(t *testing.T) aws.Config { return irsa(t, stsError(503, "ServiceUnavailable"), true) },
+			msg:  MsgCredentials + ": ServiceUnavailable", temporary: true,
+		},
+		{
+			name: "IRSA: STS cannot reach the OIDC provider",
+			cfg:  func(t *testing.T) aws.Config { return irsa(t, stsError(400, "IDPCommunicationError"), true) },
+			msg:  MsgCredentials + ": IDPCommunicationError", temporary: true,
+		},
+		{
+			name: "IRSA: STS does not answer",
+			cfg:  func(t *testing.T) aws.Config { return irsa(t, nil, true) },
+			msg:  MsgCredentials + ": " + apierr.MsgNetworkError, temporary: true,
+		},
+		{
+			name: "IRSA: STS rejects the token",
+			cfg:  func(t *testing.T) aws.Config { return irsa(t, stsError(400, "InvalidIdentityToken"), true) },
+			msg:  MsgCredentials + ": InvalidIdentityToken",
+		},
+		{
+			name: "IRSA: the role's trust policy denies",
+			cfg:  func(t *testing.T) aws.Config { return irsa(t, stsError(403, "AccessDenied"), true) },
+			msg:  MsgCredentials + ": AccessDenied",
+		},
+		{
+			name: "IRSA: the token file is missing",
+			cfg:  func(t *testing.T) aws.Config { return irsa(t, nil, false) },
+			msg:  ErrNotSent,
+		},
+		{
+			name: "Pod Identity: the agent restarts",
+			cfg:  func(t *testing.T) aws.Config { return podIdentity(t, nil) },
+			msg:  MsgCredentials + ": " + apierr.MsgNetworkError, temporary: true,
+		},
+		{
+			name: "Pod Identity: the agent throttles in plain text",
+			cfg:  func(t *testing.T) aws.Config { return podIdentity(t, respond(429, "slow down")) },
+			msg:  MsgCredentials + ": 429 Too Many Requests", temporary: true,
+		},
+		{
+			name: "Pod Identity: the agent fails in plain text",
+			cfg:  func(t *testing.T) aws.Config { return podIdentity(t, respond(500, "internal error")) },
+			msg:  MsgCredentials + ": 500 Internal Server Error", temporary: true,
+		},
+		{
+			name: "Pod Identity: the agent denies the token",
+			cfg: func(t *testing.T) aws.Config {
+				return podIdentity(t, respond(400, `{"code":"InvalidTokenException","message":"m"}`))
+			},
+			msg: MsgCredentials + ": InvalidTokenException",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+
+			_, raw := secretsmanager.NewFromConfig(WithCredentialErrors(tc.cfg(t))).
+				GetSecretValue(context.Background(), &secretsmanager.GetSecretValueInput{SecretId: aws.String("s")})
+			require.Error(t, raw)
+
+			err := Classify(raw)
+			assert.Equal(t, tc.msg, err.Error())
+			assert.Equal(t, tc.temporary, apierr.IsTemporary(err))
+			assert.True(t, apierr.IsNotSent(err), "a request that was never sent is not a provider request")
+			assert.Equal(t, raw.Error(), apierr.Detail(err), "the cause stays available for logs")
+		})
+	}
 }
 
 // 자격증명을 기다리던 호출자의 ctx 가 끝난 것은 자격증명 출처의 실패가 아니다.

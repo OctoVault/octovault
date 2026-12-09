@@ -18,7 +18,8 @@ import (
 var credentialEnv = []string{
 	"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE", "AWS_DEFAULT_PROFILE",
 	"AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN", "AWS_CONTAINER_CREDENTIALS_FULL_URI",
-	"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_AUTHORIZATION_TOKEN", "AWS_EC2_METADATA_DISABLED",
+	"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+	"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", "AWS_EC2_METADATA_DISABLED",
 	"AWS_REGION", "AWS_DEFAULT_REGION",
 }
 
@@ -31,8 +32,21 @@ var credentialEnv = []string{
 func LoadDefaultConfig(t *testing.T, opts ...func(*awsconfig.LoadOptions) error) aws.Config {
 	t.Helper()
 
+	return LoadDefaultConfigWithEnv(t, nil, opts...)
+}
+
+// LoadDefaultConfigWithEnv LoadDefaultConfig 와 같되, 비운 환경변수 위에 env 를 둔다. IRSA
+// (AWS_WEB_IDENTITY_TOKEN_FILE)나 EKS Pod Identity(AWS_CONTAINER_CREDENTIALS_FULL_URI)를 설정한 컨트롤러를 흉내 낼 때
+// 쓴다.
+func LoadDefaultConfigWithEnv(t *testing.T, env map[string]string,
+	opts ...func(*awsconfig.LoadOptions) error) aws.Config {
+	t.Helper()
+
 	for _, k := range credentialEnv {
 		t.Setenv(k, "")
+	}
+	for k, v := range env {
+		t.Setenv(k, v)
 	}
 	dir := t.TempDir()
 	t.Setenv("AWS_CONFIG_FILE", filepath.Join(dir, "config"))

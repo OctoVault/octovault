@@ -545,9 +545,13 @@ Breaking changes to check before upgrading:
   `Ready=False` fire only for failures that need a fix. The OctoRepository no longer emits a `Synced` event
   alongside `Accessible`; watch `Accessible` instead. A failure to clean up the previous target after a type
   or `targetName` change follows the same rule (it used to be `Failed` until the next poll). An AWS lookup
-  that never reached AWS because the controller has no credentials or region is a configuration error and sets
-  `Ready=False` (it used to show a temporary "network error"); an NCP Pod Identity or Server Role endpoint that
-  does not answer is temporary. A Pod Identity token the endpoint rejects (`4xx`, for example a ServiceAccount
+  that never reached AWS because the controller has no credential source (no IRSA, EKS Pod Identity, keys or
+  profile, so the SDK falls back to the node's IMDS) or no region is a configuration error and sets `Ready=False`
+  (it used to show a temporary "network error"). When a configured source fails, the message is
+  `could not get AWS credentials: <cause>`: STS throttling, `5xx` or `IDPCommunicationError` and an EKS Pod
+  Identity Agent that does not answer (for example while it restarts) or answers `429`/`5xx` are temporary;
+  `AccessDenied`, `InvalidIdentityToken` and an unreadable token file are configuration errors. An NCP Pod
+  Identity or Server Role endpoint that does not answer is temporary. A Pod Identity token the endpoint rejects (`4xx`, for example a ServiceAccount
   not linked to a Service Role), a token file that cannot be read, or an answer without credentials is a
   configuration error and sets `Ready=False`; it used to stay `Ready=Unknown`. Setting only one of
   `NCLOUD_POD_IDENTITY_TOKEN_FILE` and `NCLOUD_POD_IDENTITY_API_ENDPOINT` now stops the controller at start-up.
