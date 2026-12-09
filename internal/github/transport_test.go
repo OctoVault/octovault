@@ -512,3 +512,44 @@ func TestAPIClient_URL(t *testing.T) {
 		require.Equal(t, want, api.url("/orgs/acme/repos"), base)
 	}
 }
+
+// 응답의 Request 는 http.Client 가 보낸 요청이다. Transport 가 채우지 않아도, 토큰을 붙인 사본을 적어도 그렇다.
+// 304 가 어느 요청의 답인지(answersCondition)를 이것으로 판단한다.
+func TestAuthTransport_ResponseRequestIsTheClientRequest(t *testing.T) {
+
+	cases := []struct {
+		name   string
+		filled bool // 아래 Transport 가 resp.Request 를 토큰을 붙인 사본으로 채운다
+	}{
+		{name: "left empty"},
+		{name: "filled with the outgoing copy", filled: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+
+			stub := &stubRT{t: t}
+			stub.handler = func(r *http.Request) (*http.Response, error) {
+
+				resp := jsonResp(http.StatusOK, nil)
+				if tc.filled {
+
+					resp.Request = r
+				}
+
+				return resp, nil
+			}
+			at := &authTransport{origin: "https://api.github.com", userAgent: "ua", next: stub}
+
+			req, err := newRequest(context.Background(), "https://api.github.com/x", "contents", "secret-token")
+			require.NoError(t, err)
+
+			resp, err := at.RoundTrip(req)
+			require.NoError(t, err)
+			httpbody.DrainAndClose(resp.Body)
+
+			require.Same(t, req, resp.Request)
+			require.Empty(t, resp.Request.Header.Get("Authorization"), "the token stays in the outgoing copy")
+		})
+	}
+}

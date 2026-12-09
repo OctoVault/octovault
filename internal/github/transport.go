@@ -156,7 +156,19 @@ func (t *authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		out.Header.Set("Authorization", "Bearer "+meta.token)
 	}
 
-	return t.next.RoundTrip(out)
+	resp, err := t.next.RoundTrip(out)
+	if err != nil {
+
+		return nil, err
+	}
+
+	// resp.Request 는 이 응답을 받은 요청이다. http.Client 는 이 필드를 채우지 않고 Transport 에 맡기는데, 호출자가 준
+	// Transport 는 채우지 않을 수 있고, http.Transport 는 토큰을 붙인 사본(out)을 적는다. http.Client 가 보낸 요청으로
+	// 적는다. 리다이렉트 사슬(Request.Response)과 리다이렉트에서 뗀 조건부 헤더가 그대로 남아, 304 가 어느 요청의
+	// 답인지(answersCondition)와 리다이렉트 루프(redirect.Exhausted)를 이것으로 판단한다.
+	resp.Request = req
+
+	return resp, nil
 }
 
 // sendsTokenTo req 에 토큰을 붙여도 되는지.

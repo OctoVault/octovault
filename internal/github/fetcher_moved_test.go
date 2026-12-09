@@ -114,6 +114,88 @@ func TestFetcher_RefusesAMovedRepositoryEvenWithACachedETag(t *testing.T) {
 	require.Empty(t, stub.requests[2].Header.Get("If-None-Match"), "the redirected request is not conditional")
 }
 
+// 304 는 ETag 를 붙여 보낸 그 주소의 답일 때만 캐시한 내용으로 바꾼다. 리다이렉트를 따라간 요청에는 조건을 떼므로
+// 거기에 오는 304 는(스스로 조건을 붙이는 중간 캐시) 옮겨 간 저장소의 답인지 확인할 수 없다. 옛 저장소에 대해
+// 캐시한 내용을 쓰지 않고 조건 없이 다시 받는다.
+func TestFetcher_NotModifiedAfterARedirectIsNotTheCachedAnswer(t *testing.T) {
+
+	const etag = `"blob-sha"`
+
+	cases := []struct {
+		name string
+
+		// notModified 옮겨 간 저장소의 주소(/repositories/42/...)에 조건 없이 보낸 몇 번째 요청까지 304 를 받는지.
+		notModified int
+
+		wantMoved bool   // RepositoryMovedError 로 거절한다
+		wantErr   string // 그 밖의 에러
+	}{
+		{name: "the retry gets the body", notModified: 1, wantMoved: true},
+		{name: "the retry gets 304 again", notModified: 2, wantErr: "304 Not Modified"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+
+			moved, redirected := false, 0
+
+			stub := &stubRT{t: t}
+			stub.handler = func(r *http.Request) (*http.Response, error) {
+				if moved && strings.HasPrefix(r.URL.Path, "/repos/acme/app/") {
+
+					resp := jsonResp(http.StatusMovedPermanently, nil)
+					resp.Header.Set("Location", "https://api.github.com/repositories/42/contents/values.yaml?ref=main")
+
+					return resp, nil
+				}
+
+				owner := "acme/app"
+				if moved {
+
+					// 조건 없이 와도 중간 캐시가 제 조건을 붙여 받은 304 를 그대로 넘긴다.
+					require.Empty(t, r.Header.Get("If-None-Match"), "the redirected request is not conditional")
+					if redirected++; redirected <= tc.notModified {
+
+						return rawResp(http.StatusNotModified, "", nil), nil
+					}
+
+					owner = "evil/other"
+				}
+
+				resp := jsonResp(http.StatusOK, contentResp{
+					URL:  "https://api.github.com/repos/" + owner + "/contents/values.yaml?ref=main",
+					Type: "file", Encoding: "base64", Content: b64WithNewline("from: " + owner), Path: "values.yaml",
+					SHA: "blob-sha"})
+				resp.Header.Set("ETag", etag)
+
+				return resp, nil
+			}
+			f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}})
+
+			values, _, err := f.Fetch(context.Background(), appRef(t), "tok")
+			require.NoError(t, err)
+			require.Equal(t, "from: acme/app", string(values))
+
+			moved = true
+
+			values, _, err = f.Fetch(context.Background(), appRef(t), "tok")
+			require.Empty(t, values, "the content cached for acme/app is not returned")
+			if tc.wantMoved {
+
+				require.ErrorAs(t, err, new(*RepositoryMovedError))
+			} else {
+
+				require.ErrorContains(t, err, tc.wantErr)
+			}
+
+			// 처음 요청(200), 조건부 요청과 그 리다이렉트, 조건 없이 다시 보낸 요청과 그 리다이렉트.
+			require.Len(t, stub.requests, 5)
+			require.Equal(t, etag, stub.requests[1].Header.Get("If-None-Match"), "the old address is asked conditionally")
+			require.Empty(t, stub.requests[3].Header.Get("If-None-Match"), "the retry is not conditional")
+		})
+	}
+}
+
 // 같은 owner 안에서 이름만 바뀐 저장소는 경계 안이다. GitHub 의 권장대로 리다이렉트를 따라가 받는다.
 func TestFetcher_FollowsARenameWithinTheOwner(t *testing.T) {
 

@@ -27,7 +27,8 @@ const maxResponseBytes = 2 << 20
 // errResponseTooLarge 성공 응답이 maxResponseBytes 를 넘었다. 영구 실패다. 같은 응답이면 다시 받아도 같다.
 var errResponseTooLarge = fmt.Errorf("GitHub response is larger than %d bytes", maxResponseBytes)
 
-// errUnexpectedNotModified If-None-Match 없이 보낸 요청에 304 가 왔다. 되돌려줄 본문이 없다.
+// errUnexpectedNotModified If-None-Match 없이 보낸 요청에 304 가 왔다. 되돌려줄 본문이 없다. 처음 요청에는 붙였어도
+// 리다이렉트를 따라간 요청에서 304 가 왔다면 그 요청에는 붙지 않았으므로 여기에 든다(answersCondition).
 var errUnexpectedNotModified = errors.New("GitHub answered 304 Not Modified to a request without If-None-Match")
 
 // malformedResponse 200 응답을 끝까지 받았는데 GitHub 의 JSON 이 아니다(프록시의 오류 페이지, 잘린 본문). 영구
@@ -448,8 +449,9 @@ func (f *Fetcher) fetchLatestCommitSHA(ctx context.Context, cr commitRequest) (s
 // fetchResource 조건부 요청을 담당하는 단일 진입점. 헤더, rate limit, 메트릭은 transport 체인이 맡는다.
 // 200 이면 바디를 B 로 풀고 interpret 로 해석해, 그 결과를 ETag 와 함께 캐시한다. 304 면 캐시한 결과를 돌려준다.
 //
-// If-None-Match 는 요청한 주소에 대한 조건이라 리다이렉트를 따라간 요청에는 붙지 않는다(redirect.SameOrigin). 그래서
-// 304 는 언제나 요청한 주소의 응답이고, 리다이렉트 뒤에는 본문이 와서 어느 저장소의 응답인지 확인할 수 있다(checkOwner).
+// If-None-Match 는 요청한 주소에 대한 조건이라 리다이렉트를 따라간 요청에는 붙지 않는다(redirect.SameOrigin). 304 는
+// 그 조건을 붙여 보낸 요청에 대한 답일 때만 캐시한 결과로 바꾼다(answersCondition). 그래서 리다이렉트 뒤에는 언제나
+// 본문을 받아 어느 저장소의 응답인지 확인한다(checkOwner).
 //
 // If-None-Match 는 304 에 되돌려줄 결과가 있을 때만 보낸다. 그런데도 조건 없이 보낸 요청에 304 가 오면(스스로
 // 조건부 요청을 붙이는 중간 캐시 등) 같은 호출 안에서 한 번만 다시 조건 없이 요청한다. 다음 poll 까지 미루면
@@ -533,7 +535,7 @@ func request[B any](ctx context.Context, f *Fetcher, cr contentRequest, key stri
 		return res, err
 
 	case http.StatusNotModified:
-		if cond == nil {
+		if cond == nil || !answersCondition(resp, req, cond.etag) {
 
 			return resource{}, errUnexpectedNotModified
 		}
@@ -563,6 +565,27 @@ func request[B any](ctx context.Context, f *Fetcher, cr contentRequest, key stri
 	}
 
 	return resource{}, err
+}
+
+// answersCondition 304 응답 resp 가 req 의 주소에 etag 로 보낸 조건부 요청에 대한 답인지.
+//
+// 304 는 받은 요청의 조건이 거짓이라는 답이다(RFC 9110 15.4.5). 그 조건은 요청 대상에 대해 평가되고, 서버는
+// 리다이렉트로 답할 요청의 조건은 평가하지 않는다(RFC 9110 13.2.1). 그러니 캐시한 결과로 바꿔도 되는 304 는 그
+// 결과를 받은 주소(캐시 키)에 그 ETag 를 붙여 보낸 요청의 답뿐이다. 리다이렉트를 따라간 요청은 주소가 다르고
+// 조건도 떼었다(redirect.SameOrigin). 거기에 304 가 오면(스스로 조건을 붙이는 중간 캐시 등) 옮겨 간 저장소의
+// 응답인지 확인하지 못한 채 옛 저장소에 대해 캐시한 내용을 쓰게 된다.
+//
+// 응답을 받은 요청은 resp.Request 다. 리다이렉트를 따라갔다면 마지막 요청이다. 호출자가 준 Transport 가 이 필드를
+// 채우지 않아도 authTransport 가 채운다.
+func answersCondition(resp *http.Response, req *http.Request, etag string) bool {
+
+	sent := resp.Request
+	if sent == nil || sent.URL == nil {
+
+		return false
+	}
+
+	return sent.URL.String() == req.URL.String() && sent.Header.Get("If-None-Match") == etag
 }
 
 func escapePath(pth string) string {
