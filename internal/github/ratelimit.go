@@ -1,8 +1,6 @@
 package github
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -22,6 +20,12 @@ const (
 
 	// FallbackRateLimitBackoff 헤더가 전혀 없을 때 사용
 	FallbackRateLimitBackoff = time.Minute
+
+	// SecondaryRateLimitBackoff Retry-After 없이 secondary rate limit 을 받았을 때의 첫 대기 시간. GitHub 는 이때
+	// 최소 1분을 기다리고, 계속 걸리면 대기 시간을 지수적으로 늘리라고 안내한다. 연속으로 걸릴 때마다 두 배로
+	// 늘리고 MaxRateLimitBackoff 를 넘지 않는다. 마지막 대기 구간이 열린 뒤에 보낸 같은 토큰의 요청이 한 번이라도
+	// 통과하면 처음부터 센다.
+	SecondaryRateLimitBackoff = time.Minute
 )
 
 // LimitKind primary(시간당 할당량) 와 secondary(순간 버스트 제한) 를 구분한다.
@@ -35,16 +39,17 @@ const (
 
 // RateLimit 응답 헤더에서 읽은 사용량 스냅샷
 type RateLimit struct {
-	Resource   string
-	Limit      int
-	Remaining  int
-	Reset      time.Time
-	Credential string
-	Known      bool
+	Resource  string
+	Limit     int
+	Remaining int
+	Reset     time.Time
+	Known     bool
 }
 
 // RateLimitError rate limit 으로 거절된 요청. 호출자는 RetryAfter 만큼 기다려야 한다.
 type RateLimitError struct {
+	// StatusCode GitHub 가 돌려준 상태 코드(403/429). 성공 응답에서 할당량을 다 쓴 것을 알고 보내지 않은
+	// 요청이면, 보냈을 때 GitHub 가 돌려줄 403 이다.
 	StatusCode int
 	Kind       LimitKind
 	Snapshot   RateLimit
@@ -72,20 +77,9 @@ func (e *RateLimitError) Error() string {
 	return fmt.Sprintf("%d %s rate limit exhausted; retry after %s", e.StatusCode, e.Kind, retry)
 }
 
-// AsRateLimitError 에러 체인에서 RateLimitError 를 꺼낸다.
-func AsRateLimitError(err error) (*RateLimitError, bool) {
-	var rle *RateLimitError
-	if errors.As(err, &rle) {
-
-		return rle, true
-	}
-
-	return nil, false
-}
-
 // RetryAfterFor rate limit 에러라면 권장 대기 시간을 반환한다.
 func RetryAfterFor(err error) (time.Duration, bool) {
-	if rle, ok := AsRateLimitError(err); ok {
+	if rle, ok := errors.AsType[*RateLimitError](err); ok {
 
 		return rle.RetryAfter, true
 	}
@@ -130,13 +124,23 @@ func parseRateLimit(h http.Header) RateLimit {
 	return out
 }
 
-// retryAfterFrom Retry-After(초) 헤더가 우선이고, 없으면 리셋 시각까지의 잔여 시간을 쓴다.
-func retryAfterFrom(h http.Header, snap RateLimit, now time.Time) time.Duration {
+// retryAfterFrom GitHub 의 안내("Handling rate limit errors") 순서를 따른다.
+//  1. Retry-After(초) 헤더가 있으면 그만큼.
+//  2. secondary 면 SecondaryRateLimitBackoff 부터 연속 횟수(streak, 1 부터)만큼 두 배씩. secondary 응답에도
+//     X-RateLimit-Reset 이 오지만 그것은 primary 할당량의 리셋 시각이라 secondary 와 상관이 없다. 그 시각이
+//     몇 초 뒤면 같은 토큰이 곧바로 다시 걸리고, 한 시간 뒤면 쓸데없이 오래 기다린다.
+//  3. primary 면 리셋 시각까지.
+func retryAfterFrom(h http.Header, snap RateLimit, kind LimitKind, streak int, now time.Time) time.Duration {
 	if v := strings.TrimSpace(h.Get("Retry-After")); v != "" {
 		if secs, err := strconv.Atoi(v); err == nil && secs > 0 {
 
 			return clampBackoff(time.Duration(secs) * time.Second)
 		}
+	}
+
+	if kind == LimitSecondary {
+
+		return secondaryBackoff(streak)
 	}
 
 	if !snap.Reset.IsZero() {
@@ -145,6 +149,17 @@ func retryAfterFrom(h http.Header, snap RateLimit, now time.Time) time.Duration 
 	}
 
 	return FallbackRateLimitBackoff
+}
+
+// secondaryBackoff streak 번째 연속 secondary rate limit 의 대기 시간.
+func secondaryBackoff(streak int) time.Duration {
+
+	d := SecondaryRateLimitBackoff
+	for i := 1; i < streak && d < MaxRateLimitBackoff; i++ {
+		d *= 2
+	}
+
+	return clampBackoff(d)
 }
 
 func clampBackoff(d time.Duration) time.Duration {
@@ -196,66 +211,8 @@ func isRateLimited(status int, h http.Header, snap RateLimit, body []byte) (Limi
 	return "", false
 }
 
-// observeRateLimit 모든 응답에서 사용량 헤더를 메트릭으로 내보낸다.
-// Fetcher 와 AccessChecker 가 공유한다.
-func observeRateLimit(kind, token string, resp *http.Response) {
+// observeRequestStatus 논리적인 요청 하나의 최종 상태 코드를 센다. apiClient.do 가 부른다.
+func observeRequestStatus(kind string, status int) {
 
-	ovmetrics.RequestsTotal.WithLabelValues(kind, strconv.Itoa(resp.StatusCode)).Inc()
-
-	snap := parseRateLimit(resp.Header)
-	if !snap.Known {
-
-		return
-	}
-
-	cred := credentialLabel(token)
-	ovmetrics.RateLimitRemaining.WithLabelValues(snap.Resource, cred).Set(float64(snap.Remaining))
-
-	if snap.Limit > 0 {
-
-		ovmetrics.RateLimitTotal.WithLabelValues(snap.Resource, cred).Set(float64(snap.Limit))
-	}
-
-	if !snap.Reset.IsZero() {
-
-		ovmetrics.RateLimitResetSeconds.WithLabelValues(snap.Resource, cred).Set(float64(snap.Reset.Unix()))
-	}
-}
-
-// rateLimitErrorFrom 403/429 응답을 rate limit 에러로 변환한다.
-// rate limit 이 아니면 (nil, false) 를 반환한다. 호출 전에 바디를 peek 해서 넘겨야 한다.
-func rateLimitErrorFrom(kind string, resp *http.Response, body []byte, now time.Time) (*RateLimitError, bool) {
-
-	snap := parseRateLimit(resp.Header)
-
-	limitKind, limited := isRateLimited(resp.StatusCode, resp.Header, snap, body)
-	if !limited {
-
-		return nil, false
-	}
-
-	ovmetrics.RateLimitedTotal.WithLabelValues(kind).Inc()
-
-	retryAfter := retryAfterFrom(resp.Header, snap, now)
-
-	return &RateLimitError{
-		StatusCode: resp.StatusCode,
-		Kind:       limitKind,
-		Snapshot:   snap,
-		RetryAfter: retryAfter,
-		Until:      now.Add(retryAfter).Truncate(time.Second),
-	}, true
-}
-
-// credentialLabel 토큰을 메트릭 라벨로 쓰기 위한 비가역 지문.
-// 원문 토큰은 절대 라벨/로그에 노출하지 않는다.
-func credentialLabel(token string) string {
-	if strings.TrimSpace(token) == "" {
-
-		return "anonymous"
-	}
-
-	sum := sha256.Sum256([]byte(token))
-
-	return hex.EncodeToString(sum[:4])
+	ovmetrics.RequestsTotal.WithLabelValues(kind, strconv.Itoa(status)).Inc()
 }

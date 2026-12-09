@@ -18,854 +18,480 @@ package controller
 
 import (
 	"context"
-	"crypto/sha1"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
-	"sort"
-	"strconv"
 	"strings"
 	"sync"
-
-	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
-	awsps "github.com/octovault/octovault/internal/aws/parameter_store"
-	awssm "github.com/octovault/octovault/internal/aws/secret_manager"
-	ghclient "github.com/octovault/octovault/internal/github"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
-	"sigs.k8s.io/controller-runtime/pkg/controller"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
-	"sigs.k8s.io/controller-runtime/pkg/source"
-
-	"sigs.k8s.io/yaml"
-
 	"time"
 
+	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
+	"github.com/octovault/octovault/internal/extsrc"
+	ghclient "github.com/octovault/octovault/internal/github"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
-
-	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
-
-// DefaultPollInterval spec.pollInterval 이 비었을 때의 기본 폴링 주기.
-//
-// 이전 기본값 1m 은 OctoVault 하나당 시간당 180 요청을 소모해 PAT 한도(5000/h)를
-// 28개면 고갈시켰다. ETag 조건부 요청과 함께 쓰면 실제 소모는 이보다 훨씬 낮다.
-const DefaultPollInterval = 5 * time.Minute
-
-// MinPollInterval spec.pollInterval 의 하한. 이보다 짧은 값은 이 값으로 올린다.
-// 한 PAT 를 여러 OctoVault 가 나눠 쓰므로 짧은 주기 하나가 전체 한도를 잠식할 수 있다.
-const MinPollInterval = 30 * time.Second
-
-// warnUnparsablePollInterval CRD 패턴은 통과했지만 Go duration 범위를 넘는 값(예: 9999999999h)은
-// 기본값으로 쓰되 조용히 넘기지 않는다. 같은 OctoVault 의 같은 값은 한 번만 로그로 남긴다.
-// 값이 정상으로 돌아오면(그리고 삭제될 때) 기록을 지워, 기록이 계속 쌓이지 않게 한다.
-func (r *OctoVaultReconciler) warnUnparsablePollInterval(ctx context.Context, ov *octovaultv1alpha1.OctoVault) {
-
-	uid := string(ov.UID)
-	v := strings.TrimSpace(ov.Spec.PollInterval)
-	_, err := time.ParseDuration(v)
-	if v == "" || err == nil {
-
-		r.pollWarned.Delete(uid)
-		return
-	}
-
-	if prev, seen := r.pollWarned.Swap(uid, v); seen && prev == v {
-
-		return
-	}
-
-	logf.FromContext(ctx).Info("spec.pollInterval cannot be parsed; using the default",
-		"pollInterval", v, "default", DefaultPollInterval, "error", err.Error())
-	r.Recorder.Eventf(ov, corev1.EventTypeWarning, "InvalidPollInterval",
-		"spec.pollInterval %q cannot be used (%v); polling every %s instead", v, err, DefaultPollInterval)
-}
-
-// pollIntervalOf spec.pollInterval 을 해석한다. 비었거나, 0 이거나, 해석할 수 없으면 기본값을 쓴다.
-// 0 보다 크고 하한보다 짧으면 하한을 쓴다.
-//
-// 0 을 기본값으로 보는 것은 예전 동작 그대로다. 하한으로 올리면 0m 을 쓰던 OctoVault 가 업그레이드 후
-// 5m 대신 30s 마다 polling 해 호출이 10배가 된다.
-func pollIntervalOf(ov *octovaultv1alpha1.OctoVault) time.Duration {
-
-	v, err := time.ParseDuration(strings.TrimSpace(ov.Spec.PollInterval))
-	if err != nil || v == 0 {
-
-		return DefaultPollInterval
-	}
-
-	return max(v, MinPollInterval)
-}
-
-const (
-	CondReady = "Ready"
-
-	LabelManagedBy   = "app.kubernetes.io/managed-by"
-	LabelOVOwnerNS   = "octovault.it/owner-ns"   // <namespace>
-	LabelOVOwnerName = "octovault.it/owner-name" // <name>
-	AnnoOVOwnerFull  = "octovault.it/owner"      // "<ns>/<name>"
-	AnnoOVRetainedBy = "octovault.it/retained-from"
-	// AnnoOVAdopt 이 값이 "true" 인 기존 대상만 OctoVault 가 이어받는다(claimTarget).
-	AnnoOVAdopt = "octovault.it/adopt"
-	// AnnoOVOwnerUID 대상을 관리하는 OctoVault 의 UID. 소유 판단에 ownerReference 대신 쓴다(target_ownership.go).
-	AnnoOVOwnerUID = "octovault.it/owner-uid"
-	FinalizerOV    = "octovault.it/finalizer"
-)
-
-func labelSafe(v string) string {
-	if len(v) <= 63 {
-
-		return v
-	}
-
-	sum := sha1.Sum([]byte(v))
-	return v[:31] + "-" + hex.EncodeToString(sum[:4])
-}
-
-func buildSysLabels(ov *octovaultv1alpha1.OctoVault, rev string) map[string]string {
-
-	return map[string]string{
-		"reconcile.octovault.it/managed-by": "octovault",
-		"reconcile.octovault.it/owner":      labelSafe(ov.Name),
-		"reconcile.octovault.it/revision":   rev,
-		LabelManagedBy:                      "octovault",
-		LabelOVOwnerNS:                      ov.Namespace,
-		LabelOVOwnerName:                    labelSafe(ov.Name),
-	}
-}
-
-func buildSysAnnotations(ov *octovaultv1alpha1.OctoVault, dataHash string) map[string]string {
-
-	return map[string]string{
-		"reconcile.octovault.it/data-hash": dataHash,
-		AnnoOVOwnerFull:                    ov.Namespace + "/" + labelSafe(ov.Name),
-		AnnoOVOwnerUID:                     string(ov.UID),
-	}
-}
-
-// values.yaml 모델
-// ConfigMap/Secret 공용: metadata.type
-// ConfigMap: spec.data[].{key.value}
-// Secret: spec.data[].{key,type,value,name}
-type valuesDoc struct {
-	Metadata struct {
-		Type        string            `yaml:"type"`
-		Annotations map[string]string `yaml:"annotations,omitempty"`
-		Labels      map[string]string `yaml:"labels,omitempty"`
-	} `yaml:"metadata"`
-	Spec struct {
-		Data []struct {
-			Key     string `yaml:"key"`
-			Value   string `yaml:"value,omitempty"`   // Text일 때 사용
-			Type    string `yaml:"type,omitempty"`    // "Text" | "AwsSecretManager"
-			Name    string `yaml:"name,omitempty"`    // SecretManager일 때 참조
-			JSONKey string `yaml:"jsonKey,omitempty"` // SecretManager의 SecretString(JSON) 키
-
-			// WithDecryption AwsParameterStore 의 복호화 여부. 생략하면 true 로 본다
-			// (이전 버전은 항상 복호화했으므로 기존 values.yaml 의 동작을 바꾸지 않는다).
-			WithDecryption *bool `yaml:"withDecryption,omitempty"`
-		} `yaml:"data"`
-	} `yaml:"spec"`
-}
-
-// errTargetNotOwned 같은 이름의 ConfigMap/Secret 이 이미 있지만 이 OctoVault 가 소유하지 않은 경우.
-// 덮어쓰면 OctoVault 생성 권한만으로 컨트롤러 권한을 빌려 남의 리소스를 바꿀 수 있게 된다.
-var errTargetNotOwned = errors.New("target exists and is not controlled by this OctoVault")
 
 type GitFetcher interface {
 	// Fetch fetches values.yaml from the given GitHub repository.
-	// org: github.com/<org>, repo: <repo>, ref: <ref> path: path/to/values.yaml
-	Fetch(ctx context.Context, org, repo, path, ref, token string) (valuesYAML []byte, schemaJSON []byte, revision string, err error)
+	// src 는 ghclient.ParseContentRef 로 검증한 저장소, 경로, ref 다.
+	//
+	// err 가 github.RevisionLookupError 면 내용(valuesYAML)은 유효하고 revision 만 알아내지 못한 것이다.
+	Fetch(ctx context.Context, src ghclient.ContentRef, token string) (valuesYAML []byte, revision string, err error)
 }
 
-type Validator interface {
-	Validate(valuesYAML []byte, schemaJSON []byte) error
-}
+// RevisionUnresolved 커밋 revision 을 알아내지 못한 채 바뀐 내용을 적용했을 때 대상 라벨과 status 에 기록하는 값.
+// 라벨 값으로 쓸 수 있는 문자열이다. 다음 주기에 커밋 조회가 성공하면 커밋 SHA 로 바뀐다.
+const RevisionUnresolved = "unresolved"
 
-type AwsSecretsProvider interface {
-	GetSecret(ctx context.Context, name string) (value []byte, meta awssm.Meta, err error)
-	ExtractJSONKey(value []byte, jsonKey string) ([]byte, error)
-}
-
-type AwsParamProvider interface {
-	GetParameter(ctx context.Context, name string, withDecryption bool) (value []byte, meta awsps.Meta, err error)
-	ExtractJSONKey(value []byte, jsonKey string) (out []byte, err error)
+// gitRevision 조회한 values.yaml 의 revision. lookupErr 가 있으면 value 는 비어 있고, 기록할 revision 은
+// 적용할 내용을 계산한 뒤 revisionFor 로 정한다.
+type gitRevision struct {
+	value     string
+	lookupErr error
 }
 
 type OctoVaultReconciler struct {
 	client.Client
-	Scheme    *runtime.Scheme
-	Recorder  record.EventRecorder
-	Git       GitFetcher
-	Validator Validator
+	Recorder events.EventRecorder
+	Git      GitFetcher
 
 	Workers int
 
-	AwsSM AwsSecretsProvider
-	AwsPS AwsParamProvider
+	// AwsSM, AwsPS, NcpSM 외부 소스 provider. nil 이면 설정되지 않은 것이다(newExternalSources). 값을 가져오기만
+	// 하고, jsonKey 추출은 파이프라인(resolveExternal)이 jsonkey.Extract 로 한 번 한다.
+	AwsSM extsrc.Source
+	AwsPS extsrc.Source
+	NcpSM extsrc.Source
 
-	// statusBackoff conflict 가 아닌 status 기록 실패가 이어질 때 재시도 간격을 늘린다.
-	statusBackoff statusBackoff
+	// sources 위 provider 로 만든 외부 소스 Registry(externalSources). 처음 쓸 때 한 번 만든다.
+	sourcesOnce sync.Once
+	sources     *extsrc.Registry
 
-	// reservedWarned UID → 이미 알린, values.yaml 에서 무시한 octovault.it 키 목록.
-	reservedWarned sync.Map
+	// states OctoVault 별로 reconcile 사이에 남겨 두는 것(object_state.go).
+	states objectStates
+
+	// ownWrites 대상에 마지막으로 쓴 resourceVersion. 그 쓰기로 생긴 watch 이벤트를 거른다(own_writes.go).
+	ownWrites ownWrites
 
 	// SecretCache 라벨로 범위를 좁힌 Secret 캐시. 자격증명 Secret 을 여기서 먼저 찾는다. nil 이면 API 서버만 쓴다.
 	SecretCache client.Reader
 
-	// pollWarned UID → 이미 로그로 남긴 해석할 수 없는 pollInterval 값.
-	pollWarned sync.Map
+	// APIReader 캐시를 거치지 않는 reader(mgr.GetAPIReader). 빠짐없이 찾아야 하는 한 번뿐인 처리(삭제 시 대상
+	// 놓아주기)에 쓴다. nil 이면 Client 를 쓴다.
+	APIReader client.Reader
 
-	// migrated 이전 버전의 ownerReference 를 이미 정리한 OctoVault UID. 프로세스마다 한 번만 찾는다.
-	migrated sync.Map
-
-	// targetConflicts UID → 대상 Update 가 연속으로 conflict 난 횟수(tolerateTargetConflict).
-	targetConflicts sync.Map
-
-	// TargetSecrets OctoVault 가 만든 Secret 만 담는 메타데이터 캐시(managed-by 라벨로 제한).
-	// 기본 Secret 캐시는 자격증명 Secret 만 담으므로 대상 Secret 변경은 여기서 받는다.
-	// nil 이면 대상 Secret 을 watch 하지 않고 poll 주기에만 맞춘다.
-	TargetSecrets cache.Cache
+	// TargetMetadata OctoVault 가 만든 대상(ConfigMap, Secret)의 메타데이터만 담는 캐시(managed-by 라벨로 제한).
+	// 대상 변경은 여기서 받고, 남은 대상을 찾을 때도 먼저 여기서 찾는다. 대상의 전체 객체는 캐시하지 않는다
+	// (Client 가 API 서버에서 읽는다). Setup 은 이것 없이 시작하지 않는다. nil 이면(Setup 을 거치지 않고 만든
+	// reconciler) 남은 대상을 API 서버에서 찾는다.
+	TargetMetadata cache.Cache
 
 	// DefaultRef spec.gitRef 가 비었을 때 Git 이 쓰는 ref(GIT_REF). status.observedRef 표시에만 쓴다.
 	DefaultRef string
+
+	// RequireAllowedNamespaces true 면 spec.allowedNamespaces 가 빈 OctoRepository 는 어떤 네임스페이스도
+	// 쓸 수 없다(fail-closed). 모든 네임스페이스를 허용하려면 "*" 를 넣어야 한다. false(기본)면 빈 목록은
+	// 모든 네임스페이스를 허용한다(--require-allowed-namespaces, REQUIRE_ALLOWED_NAMESPACES).
+	RequireAllowedNamespaces bool
+
+	// RequireExternalSecretAllowlist true 면 OctoRepository 의 spec.externalSecrets 에 목록이 없는 provider 의
+	// 외부 시크릿은 조회하지 않는다(fail-closed). false(기본)면 목록이 없는 provider 는 모든 이름을 허용한다
+	// (--require-external-secret-allowlist, REQUIRE_EXTERNAL_SECRET_ALLOWLIST).
+	RequireExternalSecretAllowlist bool
 }
 
-// +kubebuilder:rbac:groups=octovault.it,resources=octovaults,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=octovault.it,resources=octovaults/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=octovault.it,resources=octovaults/finalizers,verbs=update
+// +kubebuilder:rbac:groups=octovault.it,resources=octovaults,verbs=get;list;watch;patch
+// +kubebuilder:rbac:groups=octovault.it,resources=octovaults/status,verbs=patch
 // +kubebuilder:rbac:groups=octovault.it,resources=octorepositories,verbs=get;list;watch
-// +kubebuilder:rbac:groups="",resources=secrets;configmaps,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
+// +kubebuilder:rbac:groups="",resources=secrets;configmaps,verbs=get;list;watch;create;patch;delete
+// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
-func (r *OctoVaultReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-
-	// status 기록이 실패하면 poll 주기(기본 5분)까지 기다리지 않고 곧 다시 본다(statusWrites).
-	ctx, writes := trackStatusWrites(ctx, &r.statusBackoff, req.String())
-
-	return writes.apply(r.reconcile(ctx, req))
-}
-
-func (r *OctoVaultReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-
-	logger := logf.FromContext(ctx)
+func (r *OctoVaultReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.Result, retErr error) {
 
 	var ov octovaultv1alpha1.OctoVault
 	if err := r.Get(ctx, req.NamespacedName, &ov); err != nil {
+		if apierrors.IsNotFound(err) {
+
+			// 파이널라이저를 손으로 지웠으면 삭제 처리 없이 바로 사라진다. 여기서도 정리한다.
+			r.states.forget(req.NamespacedName)
+		}
 
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
-	// 삭제 중이면 대상 리소스에서 이 OctoVault 의 소유 표시(owner-uid, 이전 버전의 ownerReference)를 지워
-	// 대상을 남긴 뒤 파이널라이저를 지운다.
 	if !ov.DeletionTimestamp.IsZero() {
-		if controllerutil.ContainsFinalizer(&ov, FinalizerOV) {
 
-			// 실패한 채로 파이널라이저를 지우면 소유 표시가 남는다. 이전 버전의 ownerReference 가 남은
-			// 대상은 GC 로 삭제될 수 있다.
-			if err := r.orphanTargets(ctx, &ov); err != nil {
-
-				logger.Error(err, "failed to orphan targets; keeping finalizer")
-				// 삭제가 끝나지 않는 이유를 kubectl describe 로 볼 수 있게 남긴다(같은 이벤트는 모아서 센다).
-				r.Recorder.Eventf(&ov, corev1.EventTypeWarning, "ReleaseTargetsFailed",
-					"deletion is waiting: could not release targets: %v", err)
-				return ctrl.Result{}, err
-			}
-
-			controllerutil.RemoveFinalizer(&ov, FinalizerOV)
-
-			if err := r.Update(ctx, &ov); err != nil {
-
-				logger.Error(err, "failed to remove finalizer")
-				return ctrl.Result{}, err
-			}
-		}
-
-		// UID 별로 남겨 둔 기록을 지워, 지워진 OctoVault 의 항목이 메모리에 쌓이지 않게 한다.
-		r.reservedWarned.Delete(string(ov.UID))
-
-		r.pollWarned.Delete(string(ov.UID))
-		r.migrated.Delete(string(ov.UID))
-		r.targetConflicts.Delete(string(ov.UID))
-
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, r.finalize(ctx, &ov)
 	}
 
-	// 파이널라이저 보장
-	if !controllerutil.ContainsFinalizer(&ov, FinalizerOV) {
+	if err := r.ensureFinalizer(ctx, &ov); err != nil {
 
-		controllerutil.AddFinalizer(&ov, FinalizerOV)
-		if err := r.Update(ctx, &ov); err != nil {
-
-			logger.Error(err, "failed to add finalizer")
-			return ctrl.Result{}, err
-		}
-	}
-
-	r.ensurePendingInit(ctx, &ov)
-
-	poll := pollIntervalOf(&ov)
-	r.warnUnparsablePollInterval(ctx, &ov)
-
-	// 동기화(GitHub 조회, apply)보다 먼저 한다. 동기화가 실패하는 OctoVault 나 이전 targetName 으로 남은
-	// 대상도 ownerReference 가 남아 있으면 foreground 삭제 때 GC 가 지운다.
-	r.migrateLegacyOwnerRefs(ctx, &ov)
-
-	// 아래 헬퍼들은 res 와 err 중 하나만 채워 반환한다.
-	// 둘을 함께 반환하면 controller-runtime 이 res 를 버리고 5ms 부터 시작하는
-	// 지수 백오프로 재시도하는데, 그 재시도마다 GitHub 를 다시 호출하게 된다.
-	//
-	// 1) OctoRepository & PAT Secret
-	orepo, token, res, err := r.loadRepoAndToken(ctx, &ov)
-	if err != nil {
-
-		logger.Error(err, "failed to load repo and token")
 		return ctrl.Result{}, err
 	}
 
-	if res.RequeueAfter > 0 {
+	// status 는 reconcile 동안 메모리에서만 고치고, 끝날 때 바뀐 것이 있으면 한 번 쓴다(writeStatus).
+	before := ov.DeepCopy()
+	defer func() {
+		if err := r.writeStatus(ctx, before, &ov); err != nil {
 
-		return res, nil
-	}
+			res, retErr = ctrl.Result{}, errors.Join(retErr, err)
+		}
+	}()
 
-	// 2) Fetch values.yaml
-	valuesYAML, schemaJSON, rev, res := r.tryFetch(ctx, &ov, orepo, token, poll)
-	if res.RequeueAfter > 0 {
-
-		return res, nil
-	}
-
-	// revision 은 라벨 값으로도 쓰이므로 라벨에 허용되지 않는 ':' 를 쓰지 않는다.
-	if rev == "" {
-		rev = "sha256-" + shortSHA(valuesYAML)
-	}
-
-	if f := r.validate(valuesYAML, schemaJSON); f != nil {
-
-		r.updateStatusIfChanged(ctx, &ov, fail(ov.Status, f.reason, f.msg))
-		return ctrl.Result{RequeueAfter: poll}, nil
-	}
-
-	// 3) parse values.yaml
-	doc, resolvedType, f := parseValues(valuesYAML)
-	if f != nil {
-
-		r.updateStatusIfChanged(ctx, &ov, fail(ov.Status, f.reason, f.msg))
-		return ctrl.Result{RequeueAfter: poll}, nil
-	}
-
-	r.warnReservedKeys(ctx, &ov, doc)
-
-	targetNS := ov.Spec.TargetNamespace
-	if targetNS == "" {
-		targetNS = ov.Namespace
-	}
-
-	if targetNS != ov.Namespace {
-		r.updateStatusIfChanged(ctx, &ov, fail(ov.Status, "InvalidTargetNamespace",
-			fmt.Sprintf("targetNamespace %q must match OctoVault namespace %q: cross-namespace targets are not supported", targetNS, ov.Namespace)))
-		return ctrl.Result{RequeueAfter: poll}, nil
-	}
-
-	// 4) apply
-	applied, res, err := r.applyOutput(ctx, &ov, doc, poll, resolvedType, rev, targetNS)
-	if err != nil {
-
-		logger.Error(err, "failed to apply output")
-		return ctrl.Result{}, err
-	}
-
-	if res.RequeueAfter > 0 {
-
-		return res, nil
-	}
-
-	r.targetConflicts.Delete(string(ov.UID))
-
-	// 5) 방금 적용한 것과 다른 종류의 대상이 이 OctoVault 소유로 남아 있으면 지운다(metadata.type 전환).
-	//
-	// "정리가 필요하다"는 기록을 상태에 따로 두지 않고 매번 확인한다. Ready reason 같은 기록은
-	// 사이에 끼는 다른 실패(FetchFailed 등)에 덮어써져 재시도가 사라질 수 있다. 확인은 캐시에서
-	// 하므로(ConfigMap 은 기본 캐시, Secret 은 메타데이터 캐시) 남은 대상이 없으면 API 호출이 없다.
-	// 실패해도 ResolvedType 은 실제로 적용한 종류로 기록해 상태가 사실과 어긋나지 않게 한다.
-	if err := r.deleteStaleTarget(ctx, &ov, otherOutputKind(resolvedType)); err != nil {
-
-		r.updateStatusIfChanged(ctx, &ov, fail(r.syncedStatus(&ov, applied), ReasonStaleTargetCleanupFailed,
-			fmt.Sprintf("applied %s but failed to delete the previous %s %s/%s: %v",
-				resolvedType, otherOutputKind(resolvedType), targetNS, ov.Spec.TargetName, err)))
-		return ctrl.Result{RequeueAfter: poll}, nil
-	}
-
-	// 6) status
-	r.setSyncedStatus(ctx, &ov, applied)
-
-	return ctrl.Result{RequeueAfter: poll}, nil
-}
-
-func (r *OctoVaultReconciler) ensurePendingInit(ctx context.Context, ov *octovaultv1alpha1.OctoVault) {
 	if ov.Status.Phase == "" {
 
-		desired := ov.Status
-		desired.Phase = octovaultv1alpha1.OVPhasePending
-		desired.Message = "initializing"
-		r.updateStatusIfChanged(ctx, ov, desired)
+		ov.Status.Phase = octovaultv1alpha1.OVPhasePending
+		ov.Status.Message = "initializing"
 	}
+
+	poll := pollIntervalOf(&ov)
+	r.state(&ov, func(s *objectState) { s.pollInterval = poll })
+	r.warnUnparsablePollInterval(ctx, &ov)
+
+	res, err := r.sync(ctx, &ov, poll)
+
+	// tolerateTargetConflict 는 "연속" conflict 를 센다. 대상 쓰기 conflict 가 아닌 결과(성공, 다른 실패)로
+	// 끝나면 연속이 끊긴다. 대상을 쓰기 전에 실패한 reconcile(FetchFailed 등)도 마찬가지다.
+	if !onlyConflicts(err) {
+
+		r.state(&ov, func(s *objectState) { s.targetConflicts = 0 })
+	}
+
+	return settle(ctx, res, err, poll, ovStatus.pass(&ov, &ov.Status, before.Status))
 }
 
-func (r *OctoVaultReconciler) loadRepoAndToken(ctx context.Context, ov *octovaultv1alpha1.OctoVault) (*octovaultv1alpha1.OctoRepository, string, ctrl.Result, error) {
+// finalize 삭제 중인 OctoVault 의 대상 리소스에서 소유 표시(owner-uid, 이전 버전의 ownerReference)를 지워 대상을
+// 남긴 뒤 파이널라이저를 지운다(patchFinalizers).
+func (r *OctoVaultReconciler) finalize(ctx context.Context, ov *octovaultv1alpha1.OctoVault) error {
+	if controllerutil.ContainsFinalizer(ov, FinalizerOV) {
 
-	poll := pollIntervalOf(ov)
-	var orepo octovaultv1alpha1.OctoRepository
+		// 실패한 채로 파이널라이저를 지우면 소유 표시가 남는다. 이전 버전의 ownerReference 가 남은
+		// 대상은 GC 로 삭제될 수 있다.
+		if err := r.orphanTargets(ctx, ov); err != nil {
 
-	if err := r.Get(ctx, types.NamespacedName{Name: ov.Spec.OctoRepositoryRef.Name}, &orepo); err != nil {
-		if apierrors.IsNotFound(err) {
+			// 삭제가 끝나지 않는 이유를 kubectl describe 로 볼 수 있게 남긴다(같은 이벤트는 모아서 센다).
+			r.Recorder.Eventf(ov, nil, corev1.EventTypeWarning, octovaultv1alpha1.EventReasonReleaseTargetsFailed, ActionDelete,
+				"deletion is waiting: could not release targets: %v", err)
 
-			r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "OctoRepositoryNotFound", fmt.Sprintf("no OctoRepository %q", ov.Spec.OctoRepositoryRef.Name)))
-
-			return nil, "", ctrl.Result{RequeueAfter: poll}, nil
+			return fmt.Errorf("release targets (keeping the finalizer): %w", err)
 		}
 
-		return nil, "", ctrl.Result{}, err
-	}
+		if err := r.patchFinalizers(ctx, ov,
+			func(obj client.Object) { controllerutil.RemoveFinalizer(obj, FinalizerOV) }); err != nil {
 
-	// 자격증명 Secret 을 읽기 전에 막아야 한다. 허용되지 않은 네임스페이스가
-	// 다른 팀의 토큰으로 private repo 를 읽는 경로가 된다.
-	if !namespaceAllowed(&orepo, ov.Namespace) {
-
-		r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "NamespaceNotAllowed", fmt.Sprintf("OctoRepository %q does not allow namespace %q", orepo.Name, ov.Namespace)))
-
-		return nil, "", ctrl.Result{RequeueAfter: poll}, nil
-	}
-
-	// "owner/repo" 의 owner 가 OctoRepository 의 조직과 다르면 조용히 다른 조직에서 받아오게 된다.
-	// 사용자가 적은 저장소와 실제로 읽는 저장소가 같아야 한다. 자격증명을 읽기 전에 거른다.
-	if owner, ok := repositoryOwner(ov.Spec.Repository); ok && !strings.EqualFold(owner, strings.TrimPrefix(strings.TrimSpace(orepo.Spec.Organization), "github.com/")) {
-
-		r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "RepositoryOwnerMismatch",
-			fmt.Sprintf("repository owner %q does not match OctoRepository organization %q", owner, orepo.Spec.Organization)))
-
-		return nil, "", ctrl.Result{RequeueAfter: poll}, nil
-	}
-
-	var cred corev1.Secret
-	secKey := types.NamespacedName{Namespace: orepo.Spec.CredentialsRef.Namespace, Name: orepo.Spec.CredentialsRef.Name}
-
-	if err := getCredentialSecret(ctx, r.SecretCache, r.Client, secKey, &cred); err != nil {
-		if apierrors.IsNotFound(err) {
-
-			r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "CredentialsNotFound", fmt.Sprintf("no Secret %q for OctoRepository %q", orepo.Spec.CredentialsRef.Name, orepo.Name)))
-
-			return nil, "", ctrl.Result{RequeueAfter: poll}, nil
+			return fmt.Errorf("remove finalizer: %w", err)
 		}
-
-		return nil, "", ctrl.Result{}, err
 	}
 
-	token, err := tokenFromSecret(&cred)
-	if err != nil {
+	// 남겨 둔 기록을 지워, 지워진 OctoVault 의 항목이 메모리에 쌓이지 않게 한다.
+	r.states.forget(client.ObjectKeyFromObject(ov))
 
-		var msg string
-		switch {
-		case errors.Is(err, errMissingPassword):
-			msg = fmt.Sprintf("no 'password' key in Secret %q for OctoRepository %q", cred.Name, orepo.Name) + legacyAnnotationHint(&cred)
-		case errors.Is(err, errLegacyPasswordEncoding):
-			msg = fmt.Sprintf("Secret %q for OctoRepository %q: %v", cred.Name, orepo.Name, err)
-		default:
-			msg = fmt.Sprintf("invalid base64 in 'password' key in Secret %q for OctoRepository %q", orepo.Spec.CredentialsRef.Name, orepo.Name)
-		}
-
-		r.updateStatusIfChanged(ctx, ov, fail(ov.Status, tokenFailureReason(err), msg))
-
-		return nil, "", ctrl.Result{RequeueAfter: poll}, nil
-	}
-
-	return &orepo, token, ctrl.Result{}, nil
+	return nil
 }
 
-func (r *OctoVaultReconciler) tryFetch(ctx context.Context, ov *octovaultv1alpha1.OctoVault, orepo *octovaultv1alpha1.OctoRepository, token string, poll time.Duration) ([]byte, []byte, string, ctrl.Result) {
-
-	logger := logf.FromContext(ctx)
-
-	org := orepo.Spec.Organization
-
-	ref := strings.TrimSpace(ov.Spec.GitRef)
-	repo := normalizeRepoName(ov.Spec.Repository)
-	// ctx context.Context, org, repo, path, ref, token string
-	valuesYAML, schemaJSON, rev, err := r.fetch(ctx, org, repo, ov.Spec.Path, ref, token)
-
-	if err != nil {
-
-		// rate limit 이면 GitHub 이 알려준 리셋 시각까지 기다린다.
-		// poll 주기로 계속 찔러보면 secondary rate limit 까지 유발한다.
-		if retryAfter, limited := ghclient.RetryAfterFor(err); limited {
-
-			logger.Info("github rate limit hit while fetching values; backing off until reset",
-				"repository", repo, "path", ov.Spec.Path, "retryAfter", retryAfter)
-
-			r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "RateLimited", fmt.Sprintf("github rate limit: %v", err)))
-
-			return nil, nil, "", ctrl.Result{RequeueAfter: retryAfter}
-		}
-
-		logger.Error(err, "failed to fetch values", "repository", repo, "path", ov.Spec.Path)
-		r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "FetchFailed", fmt.Sprintf("failed to fetch values: %v", err)))
-
-		return nil, nil, "", ctrl.Result{RequeueAfter: poll}
-	}
-
-	return valuesYAML, schemaJSON, rev, ctrl.Result{}
-}
-
-// syncFailure 상태에 기록할 실패. 호출자가 reconcile 의 ctx 로 기록한다.
-type syncFailure struct {
-	reason string
-	msg    string
-}
-
-func (r *OctoVaultReconciler) validate(valuesYAML, schemaJSON []byte) *syncFailure {
-	if r.Validator == nil {
+// ensureFinalizer 삭제될 때 대상을 놓아줄 수 있도록 파이널라이저를 붙인다.
+func (r *OctoVaultReconciler) ensureFinalizer(ctx context.Context, ov *octovaultv1alpha1.OctoVault) error {
+	if controllerutil.ContainsFinalizer(ov, FinalizerOV) {
 
 		return nil
 	}
 
-	if err := r.Validator.Validate(valuesYAML, schemaJSON); err != nil {
+	if err := r.patchFinalizers(ctx, ov,
+		func(obj client.Object) { controllerutil.AddFinalizer(obj, FinalizerOV) }); err != nil {
 
-		return &syncFailure{reason: "ValidateFailed", msg: fmt.Sprintf("failed to validate values: %v", err)}
+		return fmt.Errorf("add finalizer: %w", err)
 	}
 
 	return nil
 }
 
-func parseValues(valuesYAML []byte) (valuesDoc, string, *syncFailure) {
-
-	var doc valuesDoc
-	if err := yaml.Unmarshal(valuesYAML, &doc); err != nil {
-
-		return doc, "", &syncFailure{reason: "ParseFailed", msg: fmt.Sprintf("yaml parse failed: %v", err)}
-	}
-
-	resolvedType := strings.TrimSpace(doc.Metadata.Type)
-	if resolvedType != string(octovaultv1alpha1.OutputConfigMap) && resolvedType != string(octovaultv1alpha1.OutputSecret) {
-
-		return doc, "", &syncFailure{reason: "InvalidType", msg: "metadata.type must be 'ConfigMap' or 'Secret'"}
-	}
-
-	return doc, resolvedType, nil
-}
-
-// appliedOutput 대상에 적용한 결과. 상태에는 setSyncedStatus 가 한 번에 기록한다.
-type appliedOutput struct {
-	resolvedType string
-	targetUID    types.UID
-	rev          string
-	hash         string
-	extRefs      []octovaultv1alpha1.ExternalRefStatus
-}
-
-func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1alpha1.OctoVault, doc valuesDoc, poll time.Duration, resolvedType, rev, targetNS string) (appliedOutput, ctrl.Result, error) {
-
-	var appliedHash string
-	var targetUID types.UID
-	var extRefs []octovaultv1alpha1.ExternalRefStatus
-	switch resolvedType {
-	case string(octovaultv1alpha1.OutputConfigMap):
-		data := make(map[string]string, len(doc.Spec.Data))
-		for _, it := range doc.Spec.Data {
-
-			k := strings.TrimSpace(it.Key)
-			if k == "" {
-
-				r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "InvalidData", "data.key must be non-empty"))
-				return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
-			}
-			data[k] = it.Value
-		}
-		appliedHash = sha256OfStringMap(data)
-
-		uid, err := r.applyConfigMap(ctx, ov, targetNS, ov.Spec.TargetName, rev, appliedHash, data, doc.Metadata.Labels, doc.Metadata.Annotations)
-		if err != nil {
-			// 소유하지 않은 리소스는 재시도해도 결과가 같다. 사용자가 이름을 바꾸거나
-			// 기존 리소스를 정리할 때까지 poll 주기로 물러난다.
-			if errors.Is(err, errTargetNotOwned) {
-
-				r.updateStatusIfChanged(ctx, ov, targetNotOwned(ov.Status, err))
-				return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
-			}
-
-			if apierrors.IsConflict(err) && r.tolerateTargetConflict(ov) {
-
-				return appliedOutput{}, ctrl.Result{RequeueAfter: StatusRetryInterval}, nil
-			}
-
-			r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "ApplyFailed", fmt.Sprintf("failed to apply configmap: %v", err)))
-			return appliedOutput{}, ctrl.Result{}, err
-		}
-
-		targetUID = uid
-
-	case string(octovaultv1alpha1.OutputSecret):
-		bytes := make(map[string][]byte, len(doc.Spec.Data))
-
-		for _, it := range doc.Spec.Data {
-
-			k := strings.TrimSpace(it.Key)
-			if k == "" {
-
-				r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "InvalidData", "data.key must be non-empty"))
-				return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
-			}
-			switch strings.ToLower(strings.TrimSpace(it.Type)) {
-			case "", "text":
-				bytes[k] = []byte(it.Value)
-			case "awssecretmanager":
-
-				if r.AwsSM == nil {
-
-					r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "AwsNotConfigured", "AwsSecretManager type requires controller to be configured with AWS provider"))
-
-					return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
-				}
-
-				name := strings.TrimSpace(it.Name)
-				if name == "" {
-
-					r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "InvalidData",
-						fmt.Sprintf("Secret data item %q missing 'name' for AwsSecretManager", k)))
-
-					return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
-				}
-
-				val, meta, err2 := r.AwsSM.GetSecret(ctx, name)
-				if err2 != nil {
-
-					// 외부 소스 조회 실패는 poll 주기로 물러난다. err 를 반환하면 5ms 백오프로
-					// 재시도하면서 이번엔 AWS 쪽 throttling 을 유발한다.
-					// AwsParameterStore 경로와 동일하게 처리한다.
-					r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "AwsSecretFetchFailed",
-						fmt.Sprintf("failed to fetch from AWS secret manager %q: %v", name, err2)))
-
-					return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
-				}
-
-				if jk := strings.TrimSpace(it.JSONKey); jk != "" {
-					var err error
-					val, err = r.AwsSM.ExtractJSONKey(val, jk)
-					if err != nil {
-
-						r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "AWSSecretJSONKeyError",
-							fmt.Sprintf("aws secret %q jsonKey=%q: %v", name, jk, err)))
-
-						return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
-					}
-				}
-
-				bytes[k] = val
-
-				extRefs = append(extRefs, octovaultv1alpha1.ExternalRefStatus{
-					Provider:  "AwsSecretsManager",
-					Name:      name,
-					VersionID: meta.VersionID,
-					// 순서가 바뀌어도 같은 상태로 보도록 정렬한다(AWS 가 순서를 보장하지 않는다).
-					VersionStages: sortedCopy(meta.VersionStages),
-					Key:           k,
-				})
-
-			case "awsparameterstore", "parameterstore", "ssm":
-				if r.AwsPS == nil {
-
-					r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "ExternalSourceUnavailable",
-						fmt.Sprintf("AwsParameterStore provider unavailable for %q", k)))
-
-					return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
-				}
-				paramName := strings.TrimSpace(it.Name)
-				if paramName == "" {
-
-					r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "InvalidData",
-						fmt.Sprintf("Secret data item %q requires .name for AwsParameterStore", k)))
-
-					return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
-				}
-				withDecryption := it.WithDecryption == nil || *it.WithDecryption
-				pv, psMeta, err2 := r.AwsPS.GetParameter(ctx, paramName, withDecryption)
-				if err2 != nil {
-
-					r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "ExternalSourceFetchFailed",
-						fmt.Sprintf("failed to fetch from AWS parameter store %q: %v", paramName, err2)))
-
-					return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
-				}
-				if jk := strings.TrimSpace(it.JSONKey); jk != "" {
-
-					// 값이 JSON일 때 특정 키만
-					out, err := r.AwsPS.ExtractJSONKey(pv, jk)
-					if err != nil {
-
-						r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "ExternalJSONExtractFailed",
-							fmt.Sprintf("aws parameter %q jsonKey=%q: %v", paramName, jk, err)))
-
-						return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
-					}
-
-					pv = out
-				}
-
-				bytes[k] = pv
-
-				extRefs = append(extRefs, octovaultv1alpha1.ExternalRefStatus{
-					Provider:  "AwsParameterStore",
-					Name:      paramName,
-					VersionID: strconv.FormatInt(psMeta.Version, 10),
-					Key:       k,
-				})
-
-			default:
-
-				r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "UnsupportedDataType",
-					fmt.Sprintf("unsupported data.type %q for key %q", it.Type, k)))
-
-				return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
-			}
-		}
-
-		appliedHash = sha256OfBytesMap(bytes)
-		uid, err := r.applySecret(ctx, ov, targetNS, ov.Spec.TargetName, rev, appliedHash, bytes, doc.Metadata.Labels, doc.Metadata.Annotations)
-		if err != nil {
-			// 소유하지 않은 리소스는 재시도해도 결과가 같다. 사용자가 이름을 바꾸거나
-			// 기존 리소스를 정리할 때까지 poll 주기로 물러난다.
-			if errors.Is(err, errTargetNotOwned) {
-
-				r.updateStatusIfChanged(ctx, ov, targetNotOwned(ov.Status, err))
-				return appliedOutput{}, ctrl.Result{RequeueAfter: poll}, nil
-			}
-
-			if apierrors.IsConflict(err) && r.tolerateTargetConflict(ov) {
-
-				return appliedOutput{}, ctrl.Result{RequeueAfter: StatusRetryInterval}, nil
-			}
-
-			r.updateStatusIfChanged(ctx, ov, fail(ov.Status, "ApplyFailed",
-				fmt.Sprintf("failed to apply secret: %v", err)))
-
-			return appliedOutput{}, ctrl.Result{}, err
-		}
-
-		targetUID = uid
-	}
-
-	return appliedOutput{resolvedType: resolvedType, targetUID: targetUID, rev: rev, hash: appliedHash, extRefs: extRefs}, ctrl.Result{}, nil
-}
-
-// targetNotOwned TargetNotOwned 실패 상태. 대상이 더는 이 OctoVault 의 것이 아니므로(예: 다른 OctoVault 가
-// adopt 로 가져감) status.targetUID 도 비운다. 남겨 두면 나중에 owner-uid 가 지워졌을 때 그 대상을 다시
-// 자기 것으로 볼 수 있다.
-func targetNotOwned(prev octovaultv1alpha1.OctoVaultStatus, err error) octovaultv1alpha1.OctoVaultStatus {
-
-	next := fail(prev, "TargetNotOwned", err.Error())
-	next.TargetUID = ""
-
-	return next
-}
-
-// ReasonStaleTargetCleanupFailed 타입 전환 후 이전 종류의 대상을 지우지 못했다. 다음 poll 에서 다시 시도한다.
-const ReasonStaleTargetCleanupFailed = "StaleTargetCleanupFailed"
-
-// staleSecretExpected 이전 출력이 Secret 이었거나 지난 정리가 실패해, 남은 Secret 이 있을 수 있다.
-func staleSecretExpected(ov *octovaultv1alpha1.OctoVault) bool {
-	if ov.Status.ResolvedType == string(octovaultv1alpha1.OutputSecret) {
-
-		return true
-	}
-
-	for _, c := range ov.Status.Conditions {
-		if c.Type == CondReady && c.Reason == ReasonStaleTargetCleanupFailed {
-
-			return true
-		}
-	}
-
-	return false
-}
-
-func otherOutputKind(kind string) string {
-	if kind == string(octovaultv1alpha1.OutputConfigMap) {
-
-		return string(octovaultv1alpha1.OutputSecret)
-	}
-
-	return string(octovaultv1alpha1.OutputConfigMap)
-}
-
-func (r *OctoVaultReconciler) setSyncedStatus(ctx context.Context, ov *octovaultv1alpha1.OctoVault, out appliedOutput) {
-
-	targetNS := ov.Spec.TargetNamespace
-	if targetNS == "" {
-
-		targetNS = ov.Namespace
-	}
-
-	// 이벤트는 상태가 실제로 바뀔 때만 남긴다. 매 폴링마다 남기면 OctoVault 수에 비례해
-	// 의미 없는 이벤트가 쌓인다.
-	if r.updateStatusIfChanged(ctx, ov, r.syncedStatus(ov, out)) {
-
-		r.Recorder.Eventf(ov, corev1.EventTypeNormal, "Synced",
-			"OctoVault synced: revision=%s, type=%s, target=%s/%s", out.rev, out.resolvedType, targetNS, ov.Spec.TargetName)
-	}
-}
-
-// syncedStatus 적용 결과를 반영한 Synced 상태. 기록은 호출자가 한다.
-func (r *OctoVaultReconciler) syncedStatus(ov *octovaultv1alpha1.OctoVault, out appliedOutput) octovaultv1alpha1.OctoVaultStatus {
-
-	now := metav1.Now()
-	next := ov.Status
-	next.Phase = octovaultv1alpha1.OVPhaseSynced
-	next.Message = ""
-	next.ObservedRevision = out.rev
-	next.ObservedRef = r.effectiveRef(ov)
-	next.LastSyncedTime = &now
-	next.AppliedDataHash = out.hash
-	next.ResolvedType = out.resolvedType
-	next.TargetUID = string(out.targetUID)
-	next.ExternalRefs = out.extRefs
-	next.ExternalRefsSummary = summarizeExtRefs(out.extRefs)
-	next.Conditions = upsertReadyCondition(next.Conditions, metav1.ConditionTrue, "Synced", "values applied")
-
-	return next
-}
-
-// maxSilentTargetConflicts 대상 Update conflict 를 실패로 기록하지 않고 다시 시도하는 연속 횟수.
-const maxSilentTargetConflicts = 3
-
-// tolerateTargetConflict 대상 Update 의 conflict 를 조용히 다시 시도해도 되면 true.
+// patchFinalizers mutate 로 고친 파이널라이저 목록을 merge patch 로 쓴다.
 //
-// conflict 는 대상이 그사이 바뀌었다는 뜻이다. 대부분 곧 풀린다(ConfigMap 은 캐시가 방금 쓴 내용을 아직
-// 받지 못한 경우, 예: 마이그레이션 직후). 하지만 다른 컨트롤러가 같은 대상을 계속 고치면 영원히
-// 이어지므로, 연속 maxSilentTargetConflicts 번을 넘으면 ApplyFailed 로 드러낸다. 성공하면 초기화한다.
-func (r *OctoVaultReconciler) tolerateTargetConflict(ov *octovaultv1alpha1.OctoVault) bool {
+//   - Update 를 쓰지 않는다. Update 는 컨트롤러의 타입이 아는 필드만 담은 객체 전체를 보내므로, 더 새로운 CRD 에
+//     생긴 필드를 이전 컨트롤러(롤백)가 지운다. patch 는 바뀐 필드만 보낸다(Kubernetes API 규약). 그래서
+//     octovaults 에는 update 권한이 필요 없다.
+//   - resourceVersion 을 함께 보낸다(optimistic lock). merge patch 는 리스트를 통째로 바꾸므로, 그사이 다른 주체가
+//     붙인 파이널라이저를 낡은 목록으로 덮지 않고 conflict 로 실패해 다시 읽는다.
+func (r *OctoVaultReconciler) patchFinalizers(ctx context.Context, ov *octovaultv1alpha1.OctoVault,
+	mutate func(client.Object)) error {
 
-	n := 1
-	if v, ok := r.targetConflicts.Load(string(ov.UID)); ok {
+	before := ov.DeepCopy()
+	mutate(ov)
 
-		n = v.(int) + 1
+	return r.Patch(ctx, ov, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+}
+
+// sync values.yaml 을 받아 대상에 적용하고 ov.Status 를 고친다(기록은 Reconcile 이 한다).
+//
+// 에러로 실패를 알린다. syncFailure 는 상태에 남고, reconcile.TerminalError 로 감싼 실패는 poll 주기에,
+// 그 밖의 에러는 rate limiter 간격으로 다시 시도한다(settle).
+func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.OctoVault,
+	poll time.Duration) (ctrl.Result, error) {
+
+	// spec 만으로 알 수 있는 실패는 어떤 호출(Kubernetes, GitHub, 외부 소스)보다 먼저 본다. 고칠 때까지 poll 마다
+	// 호출을 쓰지 않게 한다.
+	if err := validateTargetNamespace(ov); err != nil {
+
+		return ctrl.Result{}, err
 	}
 
-	r.targetConflicts.Store(string(ov.UID), n)
+	// 동기화(GitHub 조회, apply)보다 먼저 한다. 동기화가 실패하는 OctoVault 나 이전 targetName 으로 남은
+	// 대상도 ownerReference 가 남아 있으면 foreground 삭제 때 GC 가 지운다. 놓아준 뒤 남은 표시도 동기화 결과와
+	// 상관없이 지워, 놓아준 대상이 owner 라벨로 고르는 목록에 이 OctoVault 의 것으로 잡히지 않게 한다.
+	r.migrateLegacyTargets(ctx, ov)
 
-	return n <= maxSilentTargetConflicts
+	// 1) OctoRepository & PAT Secret
+	access, err := r.loadRepoAccess(ctx, ov)
+	if err != nil {
+
+		return ctrl.Result{}, err
+	}
+
+	// values.yaml 이 참조하는 외부 시크릿은 이 OctoRepository 의 허용 목록 가운데 OctoVault 의 네임스페이스에
+	// 적용되는 항목 안에서만 조회한다.
+	ctx = withExternalSecretPolicy(ctx,
+		newExternalSecretPolicy(access.orepo, ov.Namespace, r.RequireExternalSecretAllowlist))
+
+	// 2) Fetch values.yaml
+	valuesYAML, rev, err := r.tryFetch(ctx, access)
+	if err != nil {
+
+		return ctrl.Result{}, err
+	}
+
+	// revision 은 라벨 값으로도 쓰이므로 라벨에 허용되지 않는 ':' 를 쓰지 않는다.
+	if rev.value == "" && rev.lookupErr == nil {
+		rev.value = "sha256-" + shortSHA(valuesYAML)
+	}
+
+	// 3) parse values.yaml
+	doc, kind, f := parseValues(valuesYAML)
+	if f != nil {
+
+		return ctrl.Result{}, reconcile.TerminalError(f)
+	}
+
+	r.warnReservedKeys(ctx, ov, doc)
+
+	// 대상은 언제나 OctoVault 와 같은 네임스페이스에 둔다(validateTargetNamespace).
+	targetNS := ov.Namespace
+
+	// 4) apply
+	applied, err := r.applyOutput(ctx, ov, doc, kind, rev, targetNS)
+	if err != nil {
+
+		return ctrl.Result{}, err
+	}
+
+	// 5) 방금 적용한 것과 다른 종류의 대상이 이 OctoVault 소유로 남아 있으면 지운다(metadata.type 전환).
+	//
+	// "정리가 필요하다"는 기록을 상태에 따로 두지 않고 매번 확인한다. Ready reason 같은 기록은
+	// 사이에 끼는 다른 실패(FetchFailed 등)에 덮어써져 재시도가 사라질 수 있다. 이 프로세스에서 API 서버로 한 번
+	// 확인한 뒤에는 대상 메타데이터 캐시에서 확인하므로 남은 대상이 없으면 API 호출이 없다(deleteStaleTarget).
+	// 실패해도 ResolvedType 은 실제로 적용한 종류로 기록해 상태가 사실과 어긋나지 않게 한다.
+	// 소유 판단(ownedBy)이 이전 status.targetUID 를 보므로 상태를 바꾸기 전에 한다.
+	//
+	// 실패는 대상 쓰기와 같은 규칙으로 분류한다(targetWriteFailure: conflict 는 몇 번 조용히 다시 시도하고, 그 밖은
+	// kubeFailure). API 서버의 일시적인 실패(timeout, 5xx, 403)까지 영구 실패로 남기면 phase Failed 로 poll 주기 내내
+	// 기다린다. 조용히 다시 시도하면 위에서 계산한 상태도 기록하지 않는다(settle).
+	var staleErrs []error
+	var staleMsgs []string
+	for _, stale := range otherTargetKinds(kind) {
+		if err := r.deleteStaleTarget(ctx, ov, stale); err != nil {
+
+			cause := kubeCause(err)
+			staleErrs = append(staleErrs, cause)
+			staleMsgs = append(staleMsgs,
+				fmt.Sprintf("the previous %s %s/%s: %v", stale.name(), targetNS, ov.Spec.TargetName, cause))
+		}
+	}
+
+	// 6) targetName 을 바꾸기 전 이름으로 남은 대상을 놓아준다. 위와 같은 이유로 매번 확인한다.
+	if err := r.releaseRenamedTargets(ctx, ov); err != nil {
+
+		cause := kubeCause(err)
+		staleErrs = append(staleErrs, cause)
+		staleMsgs = append(staleMsgs, "release targets left under a previous targetName: "+cause.Error())
+	}
+
+	ov.Status = r.syncedStatus(ov, applied)
+	if len(staleErrs) > 0 {
+
+		return ctrl.Result{}, r.targetWriteFailure(ov, octovaultv1alpha1.ReasonStaleTargetCleanupFailed,
+			fmt.Sprintf("applied %s but failed to clean up previous targets: %s", kind.name(), strings.Join(staleMsgs, "; ")),
+			errors.Join(staleErrs...))
+	}
+
+	return ctrl.Result{RequeueAfter: poll}, nil
+}
+
+// validateTargetNamespace spec.targetNamespace 는 비었거나 OctoVault 의 네임스페이스와 같아야 한다. 다른
+// 네임스페이스에 대상을 만들면 그 네임스페이스에 쓸 권한이 없는 사용자도 OctoVault 로 쓸 수 있게 되므로
+// 지원하지 않는다. 필드는 더 쓰이지 않으며(deprecated) 호환을 위해 같은 값만 받는다.
+func validateTargetNamespace(ov *octovaultv1alpha1.OctoVault) error {
+	if ns := ov.Spec.TargetNamespace; ns != "" && ns != ov.Namespace {
+
+		return permanentFailure(octovaultv1alpha1.ReasonInvalidTargetNamespace,
+			fmt.Sprintf("targetNamespace %q must match OctoVault namespace %q: cross-namespace targets are not "+
+				"supported; remove spec.targetNamespace", ns, ov.Namespace))
+	}
+
+	return nil
+}
+
+// repoAccess OctoVault 가 values.yaml 을 받는 데 쓰는 OctoRepository, 검증한 파일 좌표, 토큰.
+type repoAccess struct {
+	orepo   *octovaultv1alpha1.OctoRepository
+	content ghclient.ContentRef
+	token   string
+}
+
+// loadRepoAccess OctoRepository 를 읽고, 이 OctoVault 가 그것을 쓸 수 있는지와 저장소 좌표를 검증한 뒤 토큰을 읽는다.
+func (r *OctoVaultReconciler) loadRepoAccess(ctx context.Context, ov *octovaultv1alpha1.OctoVault) (repoAccess, error) {
+
+	var orepo octovaultv1alpha1.OctoRepository
+
+	if err := r.Get(ctx, types.NamespacedName{Name: ov.Spec.OctoRepositoryRef.Name}, &orepo); err != nil {
+		if apierrors.IsNotFound(err) {
+
+			return repoAccess{}, permanentFailure(octovaultv1alpha1.ReasonOctoRepositoryNotFound,
+				fmt.Sprintf("no OctoRepository %q", ov.Spec.OctoRepositoryRef.Name))
+		}
+
+		return repoAccess{}, fmt.Errorf("failed to get OctoRepository %q: %w", ov.Spec.OctoRepositoryRef.Name, err)
+	}
+
+	// 자격증명 Secret 을 읽기 전에 막아야 한다. 허용되지 않은 네임스페이스가
+	// 다른 팀의 토큰으로 private repo 를 읽는 경로가 된다.
+	if !namespaceAllowed(orepo.Spec.AllowedNamespaces, ov.Namespace, r.RequireAllowedNamespaces) {
+
+		return repoAccess{}, permanentFailure(octovaultv1alpha1.ReasonNamespaceNotAllowed,
+			namespaceNotAllowedMessage(&orepo, ov.Namespace))
+	}
+
+	// 사용자가 적은 저장소와 실제로 읽는 저장소가 같아야 한다. "owner/repo" 의 owner 가 조직과 다르거나 경로에
+	// ".." 가 있으면 이 OctoRepository 의 토큰으로 다른 저장소를 읽게 된다. 자격증명을 읽기 전에 거른다.
+	content, err := ghclient.ParseContentRef(ghclient.ContentSpec{
+		Organization: orepo.Spec.Organization,
+		Repository:   ov.Spec.Repository,
+		Path:         ov.Spec.Path,
+		Ref:          ov.Spec.GitRef,
+	})
+	if err != nil {
+
+		return repoAccess{}, contentRefFailure(&orepo, err)
+	}
+
+	token, err := repositoryToken(ctx, credentialReader(r.SecretCache, r.Client), &orepo)
+	if err != nil {
+
+		return repoAccess{}, err
+	}
+
+	return repoAccess{orepo: &orepo, content: content, token: token}, nil
+}
+
+// contentRefFailure ParseContentRef 실패를 상태에 남길 실패로 바꾼다.
+func contentRefFailure(orepo *octovaultv1alpha1.OctoRepository, err error) error {
+
+	if mismatch, ok := errors.AsType[*ghclient.OwnerMismatchError](err); ok {
+
+		return permanentFailure(octovaultv1alpha1.ReasonRepositoryOwnerMismatch,
+			fmt.Sprintf("repository owner %q does not match OctoRepository organization %q", mismatch.RepositoryOwner,
+				orepo.Spec.Organization))
+	}
+
+	return permanentFailure(octovaultv1alpha1.ReasonInvalidRepositoryReference,
+		fmt.Sprintf("OctoRepository %q: %v", orepo.Name, err))
+}
+
+// tryFetch values.yaml 을 받는다. 실패는 poll 주기에(rate limit 이면 GitHub 이 알려준 리셋 시각에) 다시 본다.
+// 에러를 돌려 백오프로 재시도하면 실패할 때마다 GitHub 을 다시 부른다.
+func (r *OctoVaultReconciler) tryFetch(ctx context.Context, access repoAccess) ([]byte, gitRevision, error) {
+
+	valuesYAML, rev, err := r.Git.Fetch(ctx, access.content, access.token)
+
+	// 내용은 받았고 커밋 revision 만 알아내지 못했다. 동기화는 그대로 진행한다. 커밋 조회가 rate limit 에
+	// 걸렸어도 마찬가지다. 다음 조회는 Fetcher 가 리셋 시각까지 막고, 그때 아래의 RateLimited 로 물러난다.
+	if lookupErr, ok := errors.AsType[*ghclient.RevisionLookupError](err); ok {
+
+		logf.FromContext(ctx).Info("commit revision lookup failed; syncing the fetched values without a resolved revision",
+			"repository", access.content.Repo(), "path", access.content.Path(), "error", lookupErr.Error())
+
+		return valuesYAML, gitRevision{lookupErr: lookupErr}, nil
+	}
+
+	if err != nil {
+
+		// 같은 토큰의 차례를 기다리다 보내지 않았다. 상태를 바꾸지 않고 곧 다시 본다.
+		if errors.Is(err, ghclient.ErrTokenBusy) {
+
+			return nil, gitRevision{}, tokenBusy(err)
+		}
+
+		// 저장소가 organization 밖의 owner 로 옮겨졌다. 옛 주소는 GitHub 이 새 저장소로 리다이렉트하지만, owner 경계는
+		// 요청 주소만이 아니라 받은 응답에도 적용된다(contentRefFailure 와 같은 reason).
+		if moved, ok := errors.AsType[*ghclient.RepositoryMovedError](err); ok {
+
+			return nil, gitRevision{}, permanentFailure(octovaultv1alpha1.ReasonRepositoryOwnerMismatch,
+				fmt.Sprintf("repository %q moved to %q, outside OctoRepository organization %q; update spec.repository",
+					moved.Requested, moved.Actual, access.orepo.Spec.Organization))
+		}
+
+		// rate limit 이면 GitHub 이 알려준 리셋 시각까지 기다린다.
+		// poll 주기로 계속 찔러보면 secondary rate limit 까지 유발한다.
+		if retryAfter, limited := ghclient.RetryAfterFor(err); limited {
+
+			return nil, gitRevision{}, rateLimited(fmt.Sprintf("github rate limit: %v", err), err, retryAfter)
+		}
+
+		// 네트워크 오류, 타임아웃, 5xx 는 Ready=Unknown 으로 남긴다. 어느 쪽이든 poll 주기에 다시 본다.
+		return nil, gitRevision{}, reconcile.TerminalError(externalFailure(octovaultv1alpha1.ReasonFetchFailed,
+			fmt.Sprintf("failed to fetch values: %v", err), err))
+	}
+
+	return valuesYAML, gitRevision{value: rev}, nil
+}
+
+// revisionFor 대상 라벨과 status 에 기록할 revision.
+//
+// 커밋 조회가 실패했으면 blob SHA 로 대신하지 않는다. 그러면 조회가 실패할 때마다 라벨이 commit SHA 와
+// blob SHA 를 오가며 내용이 같아도 대상을 다시 쓴다. 대신 이 OctoVault 가 지난번에 쓴 대상(previous)의 내용이
+// 지금 쓸 내용과 같으면(같은 ref, 같은 data 해시) 대상도 그대로이므로 그 대상의 revision 라벨을 유지하고,
+// 내용이 바뀌었거나 지난번 대상이 없으면 어느 커밋인지 모르므로 RevisionUnresolved 로 표시한다. 라벨이 바뀌는
+// 것은 내용이 실제로 바뀌었을 때와, 그 뒤 조회가 성공해 커밋 SHA 를 확정할 때뿐이다.
+//
+// 비교는 대상의 data-hash 어노테이션으로 한다. 해시를 status 에 두면 대상(Secret)을 읽을 수 없고 OctoVault 만
+// 읽을 수 있는 사용자에게 값의 해시가 드러나, 짧거나 짐작할 수 있는 값은 대입으로 알아낼 수 있다.
+func (r *OctoVaultReconciler) revisionFor(ov *octovaultv1alpha1.OctoVault, rev gitRevision, previous metav1.Object,
+	dataHash string) string {
+	if rev.lookupErr == nil {
+
+		return rev.value
+	}
+
+	if previous == nil || ov.Status.ObservedRef != r.effectiveRef(ov) ||
+		previous.GetAnnotations()[AnnoDataHash] != dataHash {
+
+		return RevisionUnresolved
+	}
+
+	if kept := previous.GetLabels()[LabelRevision]; kept != "" {
+
+		return kept
+	}
+
+	return RevisionUnresolved
 }
 
 // effectiveRef 동기화에 쓴 ref. 둘 다 비어 있으면 저장소의 기본 브랜치를 뜻하는 빈 문자열이다.
@@ -878,533 +504,73 @@ func (r *OctoVaultReconciler) effectiveRef(ov *octovaultv1alpha1.OctoVault) stri
 	return strings.TrimSpace(r.DefaultRef)
 }
 
-func (r *OctoVaultReconciler) fetch(ctx context.Context, org, repo, path, ref, token string) ([]byte, []byte, string, error) {
-	if r.Git == nil {
+// state ov 의 objectState 를 fn 으로 읽거나 고친다.
+func (r *OctoVaultReconciler) state(ov *octovaultv1alpha1.OctoVault, fn func(*objectState)) {
 
-		return nil, nil, "", fmt.Errorf("git fetcher not configured")
-	}
-
-	return r.Git.Fetch(ctx, org, repo, path, ref, token)
+	r.states.update(client.ObjectKeyFromObject(ov), ov.UID, fn)
 }
 
-func (r *OctoVaultReconciler) applyConfigMap(ctx context.Context, ov *octovaultv1alpha1.OctoVault, ns, name, rev, dataHash string, data map[string]string, userLabels, userAnnotations map[string]string) (types.UID, error) {
-
-	sysLabels := buildSysLabels(ov, rev)
-	sysAnnotations := buildSysAnnotations(ov, dataHash)
-
-	var cm corev1.ConfigMap
-	err := r.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, &cm)
-
-	if apierrors.IsNotFound(err) {
-
-		cm = corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Labels:      mergeLabels(sysLabels, userLabels),
-				Annotations: mergeAnnotations(sysAnnotations, userAnnotations),
-				Name:        name,
-				Namespace:   ns,
-			},
-			Data: data,
-		}
-
-		err = r.Create(ctx, &cm)
-
-		return cm.UID, err
-	} else if err != nil {
-
-		return "", err
-	}
-
-	adopted, owned := r.claimTarget(ctx, &cm.ObjectMeta, ov)
-	if !owned {
-
-		return "", fmt.Errorf("configmap %s/%s: %w", ns, name, errTargetNotOwned)
-	}
-
-	// 이전 버전이 붙인 ownerReference 를 뗀다. 남겨 두면 foreground 삭제에서 GC 가 대상을 지운다.
-	migrated := dropLegacyOwnerRef(&cm.ObjectMeta, ov.UID)
-
-	desiredLabels := mergeLabels(sysLabels, userLabels)
-	desiredAnnotations := mergeAnnotations(sysAnnotations, userAnnotations)
-
-	if !adopted && !migrated &&
-		reflect.DeepEqual(cm.Labels, desiredLabels) &&
-		reflect.DeepEqual(cm.Annotations, desiredAnnotations) &&
-		reflect.DeepEqual(cm.Data, data) &&
-		len(cm.BinaryData) == 0 {
-		return cm.UID, nil
-	}
-
-	// OctoVault owns the resource it creates; labels/annotations are fully replaced
-	// by the desired state (system + user-specified keys). Third-party keys not
-	// declared in values.yaml are intentionally pruned on each reconcile.
-	// values.yaml 은 binaryData 를 만들지 않으므로, 손으로 넣은 binaryData 도 지운다(watch 가 반응하는 변경을
-	// 실제로 되돌리지 않으면 이벤트마다 reconcile 만 돈다).
-	cm.Labels = desiredLabels
-	cm.Annotations = desiredAnnotations
-	cm.Data = data
-	cm.BinaryData = nil
-
-	err = r.Update(ctx, &cm)
-
-	return cm.UID, err
+// warning warnOnce 가 남길 로그 한 줄과 Warning 이벤트 하나.
+type warning struct {
+	log    string
+	kv     []any
+	reason string
+	note   string
 }
 
-func (r *OctoVaultReconciler) applySecret(ctx context.Context, ov *octovaultv1alpha1.OctoVault, ns, name, rev, dataHash string, data map[string][]byte, userLabels, userAnnotations map[string]string) (types.UID, error) {
+// warnOnce 같은 OctoVault 의 같은 v 는 한 번만 로그와 Warning 이벤트로 알린다. slot 은 objectState 에서 이 경고의
+// 기록을 고른다(warnChanged). v 가 비면 알릴 것이 없다는 뜻이고 기록을 지운다. w 는 알릴 때만 부른다.
+func (r *OctoVaultReconciler) warnOnce(ctx context.Context, ov *octovaultv1alpha1.OctoVault,
+	slot func(*objectState) *string, v string, w func() warning) {
 
-	sysLabels := buildSysLabels(ov, rev)
-	sysAnnotations := buildSysAnnotations(ov, dataHash)
+	warn := false
+	r.state(ov, func(s *objectState) { warn = warnChanged(slot(s), v) })
+	if !warn {
 
-	var sec corev1.Secret
-	err := r.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, &sec)
-
-	if apierrors.IsNotFound(err) {
-
-		sec = corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Labels:      mergeLabels(sysLabels, userLabels),
-				Annotations: mergeAnnotations(sysAnnotations, userAnnotations),
-				Name:        name,
-				Namespace:   ns,
-			},
-			Data: data,
-			Type: corev1.SecretTypeOpaque,
-		}
-
-		err = r.Create(ctx, &sec)
-
-		return sec.UID, err
-	} else if err != nil {
-
-		return "", err
+		return
 	}
 
-	adopted, owned := r.claimTarget(ctx, &sec.ObjectMeta, ov)
-	if !owned {
-
-		return "", fmt.Errorf("secret %s/%s: %w", ns, name, errTargetNotOwned)
-	}
-
-	// 이전 버전이 붙인 ownerReference 를 뗀다. 남겨 두면 foreground 삭제에서 GC 가 대상을 지운다.
-	migrated := dropLegacyOwnerRef(&sec.ObjectMeta, ov.UID)
-
-	desiredLabels := mergeLabels(sysLabels, userLabels)
-	desiredAnnotations := mergeAnnotations(sysAnnotations, userAnnotations)
-
-	if !adopted && !migrated &&
-		reflect.DeepEqual(sec.Labels, desiredLabels) &&
-		reflect.DeepEqual(sec.Annotations, desiredAnnotations) &&
-		reflect.DeepEqual(sec.Data, data) {
-		return sec.UID, nil
-	}
-
-	// OctoVault owns the resource it creates; labels/annotations are fully replaced
-	// by the desired state (system + user-specified keys). Third-party keys not
-	// declared in values.yaml are intentionally pruned on each reconcile.
-	sec.Labels = desiredLabels
-	sec.Annotations = desiredAnnotations
-	sec.Data = data
-
-	err = r.Update(ctx, &sec)
-
-	return sec.UID, err
+	msg := w()
+	logf.FromContext(ctx).Info(msg.log, msg.kv...)
+	r.Recorder.Eventf(ov, nil, corev1.EventTypeWarning, msg.reason, ActionSync, "%s", msg.note)
 }
 
-// deleteStaleTarget 이전 종류(kind)의 대상을 지운다. 이 OctoVault 가 소유한 것만 지운다.
-func (r *OctoVaultReconciler) deleteStaleTarget(ctx context.Context, ov *octovaultv1alpha1.OctoVault, kind string) error {
+// namespaceAllowed allowed 에 ns 나 "*"(AllNamespaces)가 있으면 허용한다. 목록이 비어 있으면
+// requireList 가 false 일 때만(기본) 모든 네임스페이스를 허용한다.
+func namespaceAllowed(allowed []string, ns string, requireList bool) bool {
+	if len(allowed) == 0 {
 
-	key := types.NamespacedName{Namespace: ov.Namespace, Name: ov.Spec.TargetName}
-
-	var obj client.Object
-	switch kind {
-	case string(octovaultv1alpha1.OutputConfigMap):
-		obj = &corev1.ConfigMap{}
-	case string(octovaultv1alpha1.OutputSecret):
-		// Secret 조회는 캐시를 거치지 않으므로, 평소에는 매 poll 마다 API 를 부르지 않도록 메타데이터
-		// 캐시로 먼저 존재와 소유를 확인한다. 지우는 데에는 이름과 UID 만 있으면 된다.
-		// 다만 이 캐시는 managed-by 라벨로 범위가 좁혀져 있어, 라벨이 바뀐 Secret 은 보이지 않는다.
-		// 남은 Secret 이 있을 법한 때(방금 Secret 에서 바뀌었거나 지난 정리가 실패했을 때)는 API 를 본다.
-		if r.TargetSecrets != nil && !staleSecretExpected(ov) {
-
-			secretMeta := &metav1.PartialObjectMetadata{}
-			secretMeta.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
-			if err := r.TargetSecrets.Get(ctx, key, secretMeta); err != nil {
-
-				return client.IgnoreNotFound(err)
-			}
-
-			if !ownedBy(secretMeta, ov) {
-
-				return nil
-			}
-
-			return r.deleteWithUID(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}}, secretMeta.UID)
-		}
-
-		obj = &corev1.Secret{}
-	default:
-		return nil
+		return !requireList
 	}
 
-	if err := r.Get(ctx, key, obj); err != nil {
-
-		return client.IgnoreNotFound(err)
-	}
-
-	if !ownedBy(obj, ov) {
-
-		return nil
-	}
-
-	return r.deleteWithUID(ctx, obj, obj.GetUID())
+	return slices.Contains(allowed, octovaultv1alpha1.AllNamespaces) || slices.Contains(allowed, ns)
 }
 
-// deleteWithUID 조회와 삭제 사이에 같은 이름으로 다시 만들어진 객체를 지우지 않도록 UID 를 고정해 지운다.
-func (r *OctoVaultReconciler) deleteWithUID(ctx context.Context, obj client.Object, uid types.UID) error {
-
-	err := r.Delete(ctx, obj, client.Preconditions{UID: &uid})
-
-	return client.IgnoreNotFound(err)
-}
-
-func (r *OctoVaultReconciler) orphanTargets(ctx context.Context, ov *octovaultv1alpha1.OctoVault) error {
-
-	// 대상은 언제나 OctoVault 와 같은 네임스페이스에 만든다(다른 네임스페이스는 InvalidTargetNamespace 로
-	// 거부한다). spec.targetNamespace 를 나중에 다른 값으로 바꿔도 실제 대상은 원래 네임스페이스에 있다.
-	targetNS := ov.Namespace
-
-	// releaseTarget 이 실제로 뭔가 바꿨는지(놓아줄 소유 표시가 있었는지) 반환한다.
-	removeOwner := func(obj metav1.Object) bool {
-		return releaseTarget(obj, ov)
-	}
-
-	var firstErr error
-	// 이미 지워진 대상(NotFound)은 놓아줄 것이 없으므로 실패로 보지 않는다.
-	recordErr := func(err error) {
-		if err != nil && !apierrors.IsNotFound(err) && firstErr == nil {
-
-			firstErr = err
-		}
-	}
-
-	release := func(obj client.Object) {
-		if removeOwner(obj) {
-
-			recordErr(r.Update(ctx, obj))
-		}
-	}
-
-	// 현재 spec.targetName 만 보면 안 된다. targetName 을 바꾸면 이전 이름의 대상도 여전히 이
-	// OctoVault 소유로 남아 있다(이전 버전이 붙인 ownerReference 가 있으면 GC 가 함께 지운다).
-	// 그래서 생성 시 붙인 owner 라벨로 이 OctoVault 가 만든 대상을 모두 찾는다. 라벨이 없는 오래된
-	// 대상을 위해 현재 이름도 직접 확인한다. ResolvedType 과 무관하게 두 종류를 모두 본다.
-	// releaseTarget 은 이 OctoVault 의 소유 표시만 지우므로 남의 리소스에는 영향이 없다.
-	owned := client.MatchingLabels{LabelOVOwnerNS: ov.Namespace, LabelOVOwnerName: labelSafe(ov.Name)}
-	current := types.NamespacedName{Namespace: targetNS, Name: ov.Spec.TargetName}
-
-	var cms corev1.ConfigMapList
-	recordErr(r.List(ctx, &cms, client.InNamespace(targetNS), owned))
-	seenCM := map[string]bool{}
-	for i := range cms.Items {
-
-		seenCM[cms.Items[i].Name] = true
-		release(&cms.Items[i])
-	}
-
-	if !seenCM[current.Name] {
-
-		var cm corev1.ConfigMap
-		err := r.Get(ctx, current, &cm)
-		recordErr(err)
-		if err == nil {
-
-			release(&cm)
-		}
-	}
-
-	var secs corev1.SecretList
-	recordErr(r.List(ctx, &secs, client.InNamespace(targetNS), owned))
-	seenSec := map[string]bool{}
-	for i := range secs.Items {
-
-		seenSec[secs.Items[i].Name] = true
-		release(&secs.Items[i])
-	}
-
-	if !seenSec[current.Name] {
-
-		var sec corev1.Secret
-		err := r.Get(ctx, current, &sec)
-		recordErr(err)
-		if err == nil {
-
-			release(&sec)
-		}
-	}
-
-	return firstErr
-}
-
-// updateStatusIfChanged 상태가 바뀌어 기록에 성공했으면 true 를 반환한다.
-func (r *OctoVaultReconciler) updateStatusIfChanged(ctx context.Context, ov *octovaultv1alpha1.OctoVault, desired octovaultv1alpha1.OctoVaultStatus) bool {
-
-	prev := ov.Status
-	if statusEqualOV(prev, desired) {
-
-		return false
-	}
-
-	ov.Status = desired
-	if err := r.Status().Update(ctx, ov); err != nil {
-
-		logf.FromContext(ctx).Error(err, "status update failed")
-		noteStatusWriteError(ctx, err)
-		return false
-	}
-
-	return true
-}
-
-// fail 직전 상태를 바탕으로 실패 상태를 만든다.
-//
-// ResolvedType, ObservedRevision, LastSyncedTime, ExternalRefs 는 마지막으로 성공한
-// 동기화의 기록이므로 실패해도 지우지 않는다. 실패 한 번으로 상태가 실제 대상과 어긋나지 않게 한다.
-func fail(prev octovaultv1alpha1.OctoVaultStatus, reason, msg string) octovaultv1alpha1.OctoVaultStatus {
-
-	next := prev
-	next.Phase = octovaultv1alpha1.OVPhaseFailed
-	next.Message = msg
-
-	next.Conditions = upsertReadyCondition(prev.Conditions, metav1.ConditionFalse, reason, msg)
-
-	return next
-}
-
-func statusEqualOV(a, b octovaultv1alpha1.OctoVaultStatus) bool {
-	if a.Phase != b.Phase || a.Message != b.Message || a.ObservedRevision != b.ObservedRevision || a.ObservedRef != b.ObservedRef || a.AppliedDataHash != b.AppliedDataHash || a.ResolvedType != b.ResolvedType || a.TargetUID != b.TargetUID {
-
-		return false
-	}
-
-	// 외부 시크릿이 회전돼 값은 같고 버전만 바뀐 경우도 상태에 남아야 한다.
-	// Semantic 은 nil 과 빈 슬라이스를 같게 본다. reflect.DeepEqual 로 비교하면 VersionStages 가
-	// nil 로 돌아오는지 [] 로 돌아오는지에 따라 매번 바뀐 것으로 보고 쓰기와 이벤트를 반복할 수 있다.
-	if !equality.Semantic.DeepEqual(a.ExternalRefs, b.ExternalRefs) {
-
-		return false
-	}
-
-	return readyConditionEqual(a.Conditions, b.Conditions)
-}
-
-// ParseDurationOr 비었거나, 파싱에 실패하거나, 0 이하면 기본값을 쓴다.
-func ParseDurationOr(s string, d time.Duration) time.Duration {
-
-	s = strings.TrimSpace(s)
-	if s == "" {
-
-		return d
-	}
-
-	if v, err := time.ParseDuration(s); err == nil && v > 0 {
-
-		return v
-	}
-
-	return d
-}
-
-// namespaceAllowed AllowedNamespaces 가 비어 있으면 모든 네임스페이스를 허용한다.
-func namespaceAllowed(orepo *octovaultv1alpha1.OctoRepository, ns string) bool {
+// namespaceNotAllowedMessage NamespaceNotAllowed 메시지. 목록이 비어서 거부됐다면(strict 모드) 무엇을
+// 고쳐야 하는지 알려 준다. 빈 목록이 "모두 허용"이던 기본 동작과 헷갈리지 않게 한다.
+func namespaceNotAllowedMessage(orepo *octovaultv1alpha1.OctoRepository, ns string) string {
 	if len(orepo.Spec.AllowedNamespaces) == 0 {
 
-		return true
+		return fmt.Sprintf("OctoRepository %q has no allowedNamespaces and the controller requires them "+
+			"(--require-allowed-namespaces): add %q, or %q to allow every namespace", orepo.Name, ns,
+			octovaultv1alpha1.AllNamespaces)
 	}
 
-	return slices.Contains(orepo.Spec.AllowedNamespaces, ns)
+	return fmt.Sprintf("OctoRepository %q does not allow namespace %q", orepo.Name, ns)
 }
 
-// repositoryOwner "owner/repo" 에서 owner 를 꺼낸다. owner 가 없으면 false.
-func repositoryOwner(repository string) (string, bool) {
-
-	owner, _, found := strings.Cut(strings.TrimSpace(repository), "/")
-	if !found || owner == "" {
-
-		return "", false
-	}
-
-	return owner, true
-}
-
-func normalizeRepoName(s string) string {
-	for i := len(s) - 1; i >= 0; i-- {
-		if s[i] == '/' {
-
-			return s[i+1:]
-		}
-	}
-
-	return s
-}
-
-func shortSHA(b []byte) string {
-
-	h := sha256.New()
-	h.Write(b)
-
-	return hex.EncodeToString(h.Sum(nil))[:8]
-}
-
-func sha256OfStringMap(m map[string]string) string {
-	if len(m) == 0 {
-
-		return ""
-	}
-
-	keys := make([]string, 0, len(m))
-	for k := range m {
-
-		keys = append(keys, k)
-	}
-
-	sort.Strings(keys)
-	h := sha256.New()
-	for _, k := range keys {
-
-		h.Write([]byte(k))
-		h.Write([]byte{0})
-		h.Write([]byte(m[k]))
-		h.Write([]byte{0})
-	}
-
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-func sha256OfBytesMap(m map[string][]byte) string {
-	if len(m) == 0 {
-
-		return ""
-	}
-
-	keys := make([]string, 0, len(m))
-	for k := range m {
-
-		keys = append(keys, k)
-	}
-
-	sort.Strings(keys)
-	h := sha256.New()
-	for _, k := range keys {
-
-		h.Write([]byte(k))
-		h.Write([]byte{0})
-		h.Write(m[k])
-		h.Write([]byte{0})
-	}
-
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-func summarizeExtRefs(refs []octovaultv1alpha1.ExternalRefStatus) string {
-	if len(refs) == 0 {
-
-		return ""
-	}
-
-	parts := make([]string, 0, len(refs))
-	for _, r := range refs {
-
-		st := ""
-		if len(r.VersionStages) > 0 {
-
-			st = "[" + strings.Join(r.VersionStages, ",") + "]"
-		}
-
-		// key=name@vid[stages]
-		parts = append(parts, fmt.Sprintf("%s=%s@%s%s", r.Key, r.Name, r.VersionID, st))
-	}
-
-	// 너무 길어지는 경우, k8s printer가 자르겠지만 기본 합침
-	return strings.Join(parts, "; ")
-}
-
-func (r *OctoVaultReconciler) SetupWithManager(mgr ctrl.Manager) error {
-
-	// 핫루프 방지
-	b := ctrl.NewControllerManagedBy(mgr).
-		WithOptions(controller.Options{
-			MaxConcurrentReconciles: r.maxWorkers(),
-		}).
-		For(&octovaultv1alpha1.OctoVault{}, builder.WithPredicates(predicate.GenerationChangedPredicate{}))
-
-	// OctoRepository -> OctoVault Requeue ( 인덱서: octoRepositoryRef.name )
-	mapOrepoToOV := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
-		var list octovaultv1alpha1.OctoVaultList
-		if err := r.List(ctx, &list,
-			client.MatchingFields{"spec.octoRepositoryRef.name": obj.GetName()}); err != nil {
-
-			return nil
-		}
-
-		reqs := make([]reconcile.Request, 0, len(list.Items))
-		for i := range list.Items {
-
-			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{
-				Namespace: list.Items[i].Namespace,
-				Name:      list.Items[i].Name,
-			}})
-		}
-
-		return reqs
-	})
-
-	// OctoRepository 의 spec 이 바뀔 때만 fan-out 한다.
-	//
-	// predicate 가 없으면 status-only 업데이트와 informer 의 주기적 resync 까지
-	// 이 매핑을 태우고, 그때마다 해당 OctoRepository 를 참조하는 모든 OctoVault 가
-	// 한꺼번에 큐에 들어간다. rate limit 초과 -> 프로브 403 -> status 변경 ->
-	// 전체 fan-out -> 요청 폭증 -> 한도 더 초과 로 이어지는 양성 피드백 루프가 된다.
-	b = b.Watches(&octovaultv1alpha1.OctoRepository{}, mapOrepoToOV,
-		builder.WithPredicates(predicate.GenerationChangedPredicate{}))
-
-	// 대상이 지워지거나 컨트롤러가 책임지는 부분이 손으로 바뀌면 poll 주기를 기다리지 않고 바로
-	// 되돌린다. 어떤 변경에 반응하는지는 targetEventFilter 를 본다.
-	// 컨트롤러 자신의 갱신도 이벤트가 되지만, 다음 reconcile 에서 바뀐 것이 없어 끝난다.
-	b = b.Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.mapTargetToOctoVault),
-		builder.WithPredicates(targetEventFilter[client.Object]()))
-
-	if r.TargetSecrets != nil {
-
-		secretMeta := &metav1.PartialObjectMetadata{}
-		secretMeta.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
-
-		b = b.WatchesRawSource(source.Kind(r.TargetSecrets, secretMeta,
-			handler.TypedEnqueueRequestsFromMapFunc(func(ctx context.Context, obj *metav1.PartialObjectMetadata) []reconcile.Request {
-				return r.mapTargetToOctoVault(ctx, obj)
-			}),
-			targetEventFilter[*metav1.PartialObjectMetadata]()))
-	}
-
-	return b.Complete(r)
-}
-
-func (r *OctoVaultReconciler) maxWorkers() int {
-	if r.Workers > 0 {
-
-		return r.Workers
-	}
-
-	return 1
-}
-
+// sortedCopy 정렬한 복사본. 비었으면 nil.
 func sortedCopy(in []string) []string {
-	if len(in) == 0 {
 
-		return nil
+	return slices.Sorted(slices.Values(in))
+}
+
+// apiReader 캐시를 거치지 않는 reader. APIReader 가 없으면 Client.
+func (r *OctoVaultReconciler) apiReader() client.Reader {
+	if r.APIReader != nil {
+
+		return r.APIReader
 	}
 
-	out := append([]string(nil), in...)
-	sort.Strings(out)
-
-	return out
+	return r.Client
 }

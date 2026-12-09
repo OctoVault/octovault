@@ -4,13 +4,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"sigs.k8s.io/yaml"
 )
 
-// __analysis/2_METADATA.md > Red Task List > 1. valuesDoc 파싱 - Annotations/Labels 필드 인식
-
 func TestValuesDocParsing_AnnotationsAndLabels(t *testing.T) {
-	// __analysis/2_METADATA.md > Red Task List > 1. valuesDoc 파싱 - Annotations/Labels 필드 인식
 
 	t.Run("metadata.annotations가 있는 values.yaml 파싱 시 Annotations map이 채워짐", func(t *testing.T) {
 		input := []byte(`
@@ -24,8 +20,8 @@ spec:
     - key: token
       value: s3cr3t
 `)
-		var doc valuesDoc
-		require.NoError(t, yaml.Unmarshal(input, &doc))
+		doc, _, f := parseValues(input)
+		require.Nil(t, f)
 
 		require.Equal(t, "bar", doc.Metadata.Annotations["foo"])
 		require.Equal(t, "backend", doc.Metadata.Annotations["team"])
@@ -43,8 +39,8 @@ spec:
     - key: setting
       value: val
 `)
-		var doc valuesDoc
-		require.NoError(t, yaml.Unmarshal(input, &doc))
+		doc, _, f := parseValues(input)
+		require.Nil(t, f)
 
 		require.Equal(t, "doe", doc.Metadata.Labels["john"])
 		require.Equal(t, "production", doc.Metadata.Labels["env"])
@@ -63,8 +59,8 @@ spec:
     - key: x
       value: y
 `)
-		var doc valuesDoc
-		require.NoError(t, yaml.Unmarshal(input, &doc))
+		doc, _, f := parseValues(input)
+		require.Nil(t, f)
 
 		require.Equal(t, "bar", doc.Metadata.Annotations["foo"])
 		require.Equal(t, "doe", doc.Metadata.Labels["john"])
@@ -79,8 +75,8 @@ spec:
     - key: k
       value: v
 `)
-		var doc valuesDoc
-		require.NoError(t, yaml.Unmarshal(input, &doc))
+		doc, _, f := parseValues(input)
+		require.Nil(t, f)
 
 		require.Nil(t, doc.Metadata.Annotations)
 	})
@@ -94,8 +90,8 @@ spec:
     - key: k
       value: v
 `)
-		var doc valuesDoc
-		require.NoError(t, yaml.Unmarshal(input, &doc))
+		doc, _, f := parseValues(input)
+		require.Nil(t, f)
 
 		require.Nil(t, doc.Metadata.Labels)
 	})
@@ -107,10 +103,9 @@ metadata:
 spec:
   data: []
 `)
-		var doc valuesDoc
-		err := yaml.Unmarshal(input, &doc)
+		doc, _, f := parseValues(input)
 
-		require.NoError(t, err)
+		require.Nil(t, f)
 		require.Nil(t, doc.Metadata.Annotations)
 		require.Nil(t, doc.Metadata.Labels)
 	})
@@ -124,8 +119,8 @@ metadata:
 spec:
   data: []
 `)
-		var doc valuesDoc
-		require.NoError(t, yaml.Unmarshal(input, &doc))
+		doc, _, f := parseValues(input)
+		require.Nil(t, f)
 
 		val, ok := doc.Metadata.Annotations["empty-val"]
 		require.True(t, ok)

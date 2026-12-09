@@ -1,0 +1,39 @@
+name: Docker Build
+
+# 릴리스 때만 이미지를 빌드하면 Dockerfile 이 깨져도 알 수 없다. PR 마다 push 없이 빌드만 확인한다.
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  docker-build:
+    name: Build image (no push)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # govulncheck 는 Makefile 이 정한 버전(GOVULNCHECK_VERSION)을 go run 으로 받는다.
+      - name: Setup Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+
+      - name: Build
+        run: docker build --tag octovault:ci .
+
+      # vuln.yml 은 소스의 호출 경로를 본다. 여기서는 이미지에 실제로 들어간 바이너리(링크된 심볼, 빌드한 Go)를 본다.
+      - name: Scan the image binary
+        run: |
+          set -euo pipefail
+          id="$(docker create octovault:ci)"
+          docker cp "${id}:/manager" "${RUNNER_TEMP}/manager"
+          docker rm "${id}" > /dev/null
+          make vulncheck-binary BINARY="${RUNNER_TEMP}/manager"

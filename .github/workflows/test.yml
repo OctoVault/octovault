@@ -4,21 +4,48 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
+  tidy:
+    name: Verify go.mod and go.sum are tidy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+
+      # -diff 는 파일을 고치지 않고 차이만 출력한다. 추적되지 않은 go.sum 도 비교 대상이다.
+      - name: Check go mod tidy
+        run: |
+          if ! go mod tidy -diff; then
+            echo "::error::go.mod/go.sum are not tidy. Run 'go mod tidy' locally and commit the result."
+            exit 1
+          fi
+
   test:
     name: Run on Ubuntu
     runs-on: ubuntu-latest
     steps:
       - name: Clone the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
-          go-version: 1.24
+          go-version-file: go.mod
 
       - name: Cache Go build
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cache/go-build
@@ -27,23 +54,17 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-go-
 
-      - name: Install tools (controller-gen, kustomize)
-        run: |
-          go install sigs.k8s.io/controller-tools/cmd/controller-gen@v0.18.0
-          go install sigs.k8s.io/kustomize/kustomize/v5@v5.4.3
-          echo "$HOME/go/bin" >> $GITHUB_PATH
+      - name: Set up Helm (chart render tests in test/chart)
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.17.0 # release.yml 의 차트 패키징과 같은 버전
 
-      - name: Setup envtest
-        run: |
-          go install sigs.k8s.io/controller-runtime/tools/setup-envtest@latest
-          echo "$HOME/go/bin" >> $GITHUB_PATH
-          K8S_VERSION="1.33.0"
-          echo "KUBEBUILDER_ASSETS=$(setup-envtest use ${K8S_VERSION} -p path)" >> $GITHUB_ENV
+      # make test 는 manifests/generate/fmt 로 파일을 고쳐 쓴 뒤 테스트하므로, 커밋된 생성물이 낡았어도
+      # CI 안에서 조용히 고쳐지고 통과한다. 테스트 전에 생성물이 커밋과 같은지 먼저 확인한다.
+      - name: Verify generated files
+        run: make verify-generated
 
+      # controller-gen, setup-envtest, envtest 바이너리와 KUBEBUILDER_ASSETS 는
+      # Makefile 이 ./bin 에 고정된 버전으로 준비한다. 워크플로에서 따로 설치하지 않는다.
       - name: Running Tests
-        run: |
-          go mod tidy
-          
-          rm -rf ./bin/*
-          make controller-gen  
-          make test
+        run: make test

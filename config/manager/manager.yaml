@@ -84,16 +84,17 @@ spec:
             port: 8081
           initialDelaySeconds: 5
           periodSeconds: 10
-        # TODO(user): Configure the resources accordingly based on the project requirements.
-        # More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+        # Same as the Helm chart's controller.resources (test/chart checks that the two agree). The lookup caches
+        # keep fetched values in memory, so the memory limit leaves room for them.
         resources:
           limits:
-            cpu: 500m
-            memory: 128Mi
+            cpu: 100m
+            memory: 256Mi
           requests:
-            cpu: 10m
-            memory: 64Mi
+            cpu: 50m
+            memory: 128Mi
         volumeMounts: []
       volumes: []
       serviceAccountName: controller-manager
-      terminationGracePeriodSeconds: 10
+      # Longer than the controller's graceful shutdown timeout (25s), so it can finish reconciles and release the lease.
+      terminationGracePeriodSeconds: 30

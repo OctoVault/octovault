@@ -1,140 +1,62 @@
+// Package awssm AWS Secrets Manager 에서 시크릿 값을 읽는다.
 package awssm
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
-
-	"github.com/octovault/octovault/internal/aws/jsonkey"
-	"github.com/octovault/octovault/internal/aws/ttlcache"
-	ovmetrics "github.com/octovault/octovault/internal/metrics"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
 	sm "github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
+
+	"github.com/octovault/octovault/internal/aws/awserr"
+	"github.com/octovault/octovault/internal/aws/awssource"
+	"github.com/octovault/octovault/internal/extsrc"
+	"github.com/octovault/octovault/internal/ttlcache"
 )
 
-type Meta struct {
-	VersionID     string
-	VersionStages []string
-}
+// New cfg(컨트롤러가 한 번 읽은 AWS 설정, Parameter Store 와 같은 것)와 캐시 설정으로 Secrets Manager 소스를
+// 만든다. ref.Name 은 시크릿 이름이나 ARN 이고 캐시 키도 그것이다. VersionID 와 VersionStages 는 응답의 것이다.
+func New(cfg aws.Config, cache ttlcache.Config) *awssource.Source {
 
-type AWSSecretsProvider interface {
-	GetSecret(ctx context.Context, name string) (value []byte, meta Meta, err error)
-	ExtractJSONKey(value []byte, jsonKey string) (out []byte, err error)
-}
+	api := sm.NewFromConfig(awserr.WithCredentialErrors(cfg))
 
-type Provider struct {
-	client *sm.Client
-	cache  *ttlcache.Cache[cacheEntry]
-}
-
-type cacheEntry struct {
-	value []byte
-	meta  Meta
-}
-
-// CacheOptions 조회 결과 캐시 설정.
-type CacheOptions struct {
-	// TTL 0 이하면 1분.
-	TTL time.Duration
-
-	// MaxEntries 0 이하면 ttlcache.DefaultMaxEntries.
-	MaxEntries int
-}
-
-func New(ctx context.Context, region string, cache CacheOptions, optFns ...func(*config.LoadOptions) error) (*Provider, error) {
-
-	var opts []func(*config.LoadOptions) error
-	opts = append(opts, optFns...)
-
-	if region != "" {
-
-		opts = append(opts, config.WithRegion(region))
-	}
-
-	cfg, err := config.LoadDefaultConfig(ctx, opts...)
-	if err != nil {
-
-		return nil, fmt.Errorf("load aws config: %w", err)
-	}
-
-	ttl := cache.TTL
-	if ttl <= 0 {
-
-		ttl = time.Minute
-	}
-
-	return &Provider{
-		client: sm.NewFromConfig(cfg),
-		cache: ttlcache.New(ttl,
-			ttlcache.WithMaxEntries[cacheEntry](cache.MaxEntries),
-			ttlcache.WithEvictHook[cacheEntry](func(n int) {
-				ovmetrics.AWSCacheEvictionsTotal.WithLabelValues("AwsSecretsManager").Add(float64(n))
-			})),
-	}, nil
-}
-
-func (p *Provider) GetSecret(ctx context.Context, name string) ([]byte, Meta, error) {
-
-	if name == "" {
-
-		return nil, Meta{}, errors.New("secret name required")
-	}
-
-	ent, err := p.cache.Get(ctx, name, func(ctx context.Context) (cacheEntry, error) {
-		return p.fetch(ctx, name)
+	return awssource.New(cache, awssource.API[*sm.GetSecretValueOutput]{
+		Provider: extsrc.ProviderAwsSecretsManager,
+		CacheKey: func(ref extsrc.Ref) string { return ref.Name },
+		Call: func(ctx context.Context, ref extsrc.Ref) (*sm.GetSecretValueOutput, error) {
+			return api.GetSecretValue(ctx, &sm.GetSecretValueInput{SecretId: aws.String(ref.Name)})
+		},
+		Describe: describe,
+		Value:    value,
 	})
-	if err != nil {
-
-		return nil, ent.meta, err
-	}
-
-	return ent.value, ent.meta, nil
 }
 
-func (p *Provider) fetch(ctx context.Context, name string) (cacheEntry, error) {
-
-	out, err := p.client.GetSecretValue(ctx, &sm.GetSecretValueInput{SecretId: aws.String(name)})
-	if err != nil {
-
-		var rnfe *types.ResourceNotFoundException
-		var ne *types.DecryptionFailure
-		var pe *types.InvalidRequestException
-		switch {
-		case errors.As(err, &rnfe):
-			return cacheEntry{}, fmt.Errorf("aws sm: secret %q not found", name)
-		case errors.As(err, &ne):
-			return cacheEntry{}, fmt.Errorf("aws sm: decryption failure for %q: %v", name, err)
-		case errors.As(err, &pe):
-			return cacheEntry{}, fmt.Errorf("aws sm: invalid request for %q: %v", name, err)
-		default:
-			return cacheEntry{}, fmt.Errorf("aws sm: get secret value: %w", err)
-		}
+func describe(ref extsrc.Ref, err error) string {
+	switch {
+	case errors.As(err, new(*types.ResourceNotFoundException)):
+		return fmt.Sprintf("aws sm: secret %q not found", ref.Name)
+	case errors.As(err, new(*types.DecryptionFailure)):
+		return fmt.Sprintf("aws sm: decryption failure for %q", ref.Name)
+	case errors.As(err, new(*types.InvalidRequestException)):
+		return fmt.Sprintf("aws sm: invalid request for %q", ref.Name)
+	default:
+		return "aws sm: get secret value"
 	}
-
-	meta := Meta{
-		VersionID:     aws.ToString(out.VersionId),
-		VersionStages: out.VersionStages,
-	}
-
-	var val []byte
-	if out.SecretString != nil {
-
-		val = []byte(*out.SecretString)
-	} else if out.SecretBinary != nil {
-
-		val = out.SecretBinary
-	} else {
-
-		return cacheEntry{meta: meta}, fmt.Errorf("aws sm: secret %q has neither SecretString nor SecretBinary", name)
-	}
-
-	return cacheEntry{value: val, meta: meta}, nil
 }
 
-func (p *Provider) ExtractJSONKey(value []byte, jsonKey string) ([]byte, error) {
-	return jsonkey.Extract(value, jsonKey)
+func value(ref extsrc.Ref, out *sm.GetSecretValueOutput) (extsrc.Value, error) {
+
+	v := extsrc.Value{VersionID: aws.ToString(out.VersionId), VersionStages: out.VersionStages}
+	switch {
+	case out.SecretString != nil:
+		v.Data = []byte(*out.SecretString)
+	case out.SecretBinary != nil:
+		v.Data = out.SecretBinary
+	default:
+		return extsrc.Value{}, fmt.Errorf("aws sm: secret %q has neither SecretString nor SecretBinary", ref.Name)
+	}
+
+	return v, nil
 }

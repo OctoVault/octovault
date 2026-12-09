@@ -1,10 +1,11 @@
 package awsps
 
 import (
+	"github.com/octovault/octovault/internal/ttlcache"
+
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"testing"
@@ -12,8 +13,15 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	ssmtypes "github.com/aws/aws-sdk-go-v2/service/ssm/types"
+	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 
+	"github.com/octovault/octovault/internal/apierr"
+	"github.com/octovault/octovault/internal/aws/awserr"
+	"github.com/octovault/octovault/internal/aws/awssource"
+	"github.com/octovault/octovault/internal/aws/awstest"
+	"github.com/octovault/octovault/internal/extsrc"
 	ovmetrics "github.com/octovault/octovault/internal/metrics"
 
 	"github.com/stretchr/testify/require"
@@ -44,16 +52,22 @@ func jsonResp(status int, v any, hdr http.Header) *http.Response {
 
 // --- Helpers ------------------------------------------------------------------
 
-func newProviderWithHTTP(t *testing.T, handler rtFunc, ttl time.Duration) *Provider {
+func newProviderWithHTTP(t *testing.T, handler rtFunc, ttl time.Duration) *awssource.Source {
+	t.Helper()
+
+	return newProviderWithCache(t, handler, ttlcache.Config{TTL: ttl})
+}
+
+func newProviderWithCache(t *testing.T, handler rtFunc, cache ttlcache.Config) *awssource.Source {
 	t.Helper()
 	cli := &http.Client{Transport: handler}
-	ctx := context.Background()
-	p, err := New(ctx, "us-east-1", CacheOptions{TTL: ttl},
+	cfg, err := config.LoadDefaultConfig(context.Background(),
+		config.WithRegion("us-east-1"),
 		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider("AKID", "SECRET", "")),
 		config.WithHTTPClient(cli),
 	)
 	require.NoError(t, err)
-	return p
+	return New(cfg, cache)
 }
 
 func readJSONBody(t *testing.T, r *http.Request) map[string]any {
@@ -70,7 +84,7 @@ func readJSONBody(t *testing.T, r *http.Request) map[string]any {
 
 const ssmTargetGetParameter = "AmazonSSM.GetParameter"
 
-func TestProvider_GetParameter_Success_AndCache(t *testing.T) {
+func TestProvider_Fetch_Success_AndCache(t *testing.T) {
 	callCount := 0
 	handler := rtFunc(func(r *http.Request) (*http.Response, error) {
 		if r.Header.Get("X-Amz-Target") == ssmTargetGetParameter {
@@ -96,23 +110,51 @@ func TestProvider_GetParameter_Success_AndCache(t *testing.T) {
 	p := newProviderWithHTTP(t, handler, 5*time.Minute)
 
 	// 첫 호출: HTTP 1회
-	v1, meta1, err := p.GetParameter(context.Background(), "/my/param", true)
+	v1, err := p.Fetch(context.Background(), extsrc.Ref{Name: "/my/param", WithDecryption: true})
 	require.NoError(t, err)
-	require.Equal(t, []byte("hello-secret"), v1)
-	require.EqualValues(t, 3, meta1.Version)
-	require.Equal(t, "SecureString", meta1.Type)
-	require.Equal(t, "arn:aws:ssm:us-east-1:123456789012:parameter/my/param", meta1.ARN)
+	require.Equal(t, []byte("hello-secret"), v1.Data)
+	require.Equal(t, "3", v1.VersionID)
 	require.Equal(t, 1, callCount)
 
 	// 두 번째 호출: 캐시 적중 → HTTP 호출 증가 없음
-	v2, meta2, err := p.GetParameter(context.Background(), "/my/param", true)
+	v2, err := p.Fetch(context.Background(), extsrc.Ref{Name: "/my/param", WithDecryption: true})
 	require.NoError(t, err)
 	require.Equal(t, v1, v2)
-	require.Equal(t, meta1.Version, meta2.Version)
 	require.Equal(t, 1, callCount)
 }
 
-func TestProvider_GetParameter_CacheIsPerDecryptionMode(t *testing.T) {
+// Secrets Manager 참조의 버전은 SourceResult 의 VersionId 다. Parameter.Version(늘 0)을 쓰면 시크릿을 교체해도
+// 버전이 그대로다. SourceResult 를 읽지 못하면 파라미터 버전을 쓴다.
+func TestProvider_Fetch_SecretsManagerReferenceVersion(t *testing.T) {
+	const name = "/aws/reference/secretsmanager/team-a/db"
+	for _, tc := range []struct {
+		name, sourceResult, want string
+	}{
+		{"version id", `{"Name":"team-a/db","SecretString":"s3cr3t","VersionId":"a1b2c3","VersionStages":["AWSCURRENT"]}`,
+			"a1b2c3"},
+		{"unreadable source result", `{"SecretString":"s3cr3t"`, "0"},
+		{"no source result", "", "0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := rtFunc(func(r *http.Request) (*http.Response, error) {
+				param := map[string]any{"Name": name, "Type": "SecureString", "Value": "s3cr3t", "Version": 0}
+				if tc.sourceResult != "" {
+					param["SourceResult"] = tc.sourceResult
+				}
+
+				return jsonResp(200, map[string]any{"Parameter": param}, nil), nil
+			})
+			p := newProviderWithHTTP(t, handler, time.Minute)
+
+			v, err := p.Fetch(context.Background(), extsrc.Ref{Name: name, WithDecryption: true})
+			require.NoError(t, err)
+			require.Equal(t, []byte("s3cr3t"), v.Data)
+			require.Equal(t, tc.want, v.VersionID)
+		})
+	}
+}
+
+func TestProvider_Fetch_CacheIsPerDecryptionMode(t *testing.T) {
 	// 같은 이름이라도 복호화 여부가 다르면 다른 값이므로 캐시를 공유하면 안 된다.
 	var seen []any
 	handler := rtFunc(func(r *http.Request) (*http.Response, error) {
@@ -134,22 +176,23 @@ func TestProvider_GetParameter_CacheIsPerDecryptionMode(t *testing.T) {
 
 	p := newProviderWithHTTP(t, handler, 5*time.Minute)
 
-	dec, _, err := p.GetParameter(context.Background(), "/my/param", true)
+	dec, err := p.Fetch(context.Background(), extsrc.Ref{Name: "/my/param", WithDecryption: true})
 	require.NoError(t, err)
-	enc, _, err := p.GetParameter(context.Background(), "/my/param", false)
+	enc, err := p.Fetch(context.Background(), extsrc.Ref{Name: "/my/param"})
 	require.NoError(t, err)
 
-	require.Equal(t, []byte("plaintext"), dec)
-	require.Equal(t, []byte("ciphertext"), enc)
+	require.Equal(t, []byte("plaintext"), dec.Data)
+	require.Equal(t, []byte("ciphertext"), enc.Data)
 	require.Equal(t, []any{true, false}, seen)
 }
 
-func TestProvider_GetParameter_NotFound(t *testing.T) {
+func TestProvider_Fetch_NotFound(t *testing.T) {
 	handler := rtFunc(func(r *http.Request) (*http.Response, error) {
 		if r.Header.Get("X-Amz-Target") == ssmTargetGetParameter {
 			// AWS 오류 매핑: x-amzn-errortype 헤더로 에러 타입 전달
 			h := make(http.Header)
 			h.Set("x-amzn-errortype", "ParameterNotFound")
+			h.Set("x-amzn-RequestId", "req-not-found")
 			return jsonResp(400, map[string]any{
 				"message": "Parameter not found",
 			}, h), nil
@@ -159,12 +202,18 @@ func TestProvider_GetParameter_NotFound(t *testing.T) {
 
 	p := newProviderWithHTTP(t, handler, time.Minute)
 
-	_, _, err := p.GetParameter(context.Background(), "/not/exist", false)
+	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: "/not/exist"})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), `aws ssm: parameter "/not/exist" not found`)
+
+	// status 에는 바뀌지 않는 요약만 가고, SDK 에러(RequestID 포함)는 로그용으로 체인에 남는다.
+	require.NotContains(t, err.Error(), "req-not-found")
+	require.ErrorAs(t, err, new(*ssmtypes.ParameterNotFound))
+	require.Contains(t, apierr.Detail(err), "req-not-found")
+	require.False(t, apierr.IsTemporary(err))
 }
 
-func TestProvider_GetParameter_InvalidKMSKey(t *testing.T) {
+func TestProvider_Fetch_InvalidKMSKey(t *testing.T) {
 	handler := rtFunc(func(r *http.Request) (*http.Response, error) {
 		if r.Header.Get("X-Amz-Target") == ssmTargetGetParameter {
 			h := make(http.Header)
@@ -178,12 +227,12 @@ func TestProvider_GetParameter_InvalidKMSKey(t *testing.T) {
 
 	p := newProviderWithHTTP(t, handler, time.Minute)
 
-	_, _, err := p.GetParameter(context.Background(), "/secure", true)
+	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: "/secure", WithDecryption: true})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "invalid kms key")
 }
 
-func TestProvider_GetParameter_NoValue(t *testing.T) {
+func TestProvider_Fetch_NoValue(t *testing.T) {
 	handler := rtFunc(func(r *http.Request) (*http.Response, error) {
 		if r.Header.Get("X-Amz-Target") == ssmTargetGetParameter {
 			// Value가 없을 때
@@ -202,108 +251,15 @@ func TestProvider_GetParameter_NoValue(t *testing.T) {
 
 	p := newProviderWithHTTP(t, handler, time.Minute)
 
-	_, _, err := p.GetParameter(context.Background(), "/weird", false)
+	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: "/weird"})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), `has no value`)
 }
 
-func TestProvider_GetParameter_NameRequired(t *testing.T) {
-	p := newProviderWithHTTP(t, rtFunc(func(r *http.Request) (*http.Response, error) {
-		return nil, errors.New("should not be called")
-	}), time.Minute)
+// 밀려난 항목 수는 이 provider 의 라벨로 지표에 나간다. 캐시 설정(TTL, 크기 한도)과 eviction 동작은 awssource 가
+// 검증한다.
+func TestProvider_EvictionsAreCountedUnderTheProviderName(t *testing.T) {
 
-	_, _, err := p.GetParameter(context.Background(), "   ", false)
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "parameter name required")
-}
-
-func TestProvider_ExtractJSONKey(t *testing.T) {
-	p := &Provider{} // ExtractJSONKey는 p.client 사용하지 않음
-
-	raw := []byte(`{
-	  "hello":"world",
-	  "foo":{"bar":"baz","n": 42, "arr":[1,2,3]}
-	}`)
-
-	// 문자열
-	out, err := p.ExtractJSONKey(raw, "hello")
-	require.NoError(t, err)
-	require.Equal(t, []byte("world"), out)
-
-	// 객체 → JSON 직렬
-	out, err = p.ExtractJSONKey(raw, "foo")
-	require.NoError(t, err)
-	require.JSONEq(t, `{"bar":"baz","n":42,"arr":[1,2,3]}`, string(out))
-
-	// 깊은 경로
-	out, err = p.ExtractJSONKey(raw, "foo.bar")
-	require.NoError(t, err)
-	require.Equal(t, []byte("baz"), out)
-
-	// 숫자(비문자열) → JSON 직렬
-	out, err = p.ExtractJSONKey(raw, "foo.n")
-	require.NoError(t, err)
-	require.Equal(t, "42", string(out))
-
-	// 없는 경로
-	_, err = p.ExtractJSONKey(raw, "foo.missing")
-	require.Error(t, err)
-	require.Contains(t, err.Error(), `json key "missing" not found`)
-
-	// 빈 키
-	_, err = p.ExtractJSONKey(raw, "  ")
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "jsonKey required")
-
-	// 잘못된 JSON
-	_, err = p.ExtractJSONKey([]byte("{oops"), "hello")
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "parse json")
-}
-
-func TestProvider_Cache_Expires(t *testing.T) {
-	call := 0
-	handler := rtFunc(func(r *http.Request) (*http.Response, error) {
-		if r.Header.Get("X-Amz-Target") == "AmazonSSM.GetParameter" {
-			call++
-			return jsonResp(200, map[string]any{
-				"Parameter": map[string]any{
-					"Name":    "/ttl",
-					"Type":    "String",
-					"Value":   "v",
-					"Version": call, // 매 호출 버전 증가시키면 캐시 효과 확인 가능
-					"ARN":     "arn:aws:ssm:us-east-1:123:parameter/ttl",
-				},
-			}, nil), nil
-		}
-		return jsonResp(404, nil, nil), nil
-	})
-	p := newProviderWithHTTP(t, handler, 200*time.Millisecond)
-
-	// 1st
-	_, meta1, err := p.GetParameter(context.Background(), "/ttl", false)
-	require.NoError(t, err)
-	require.EqualValues(t, 1, meta1.Version)
-	require.Equal(t, 1, call)
-
-	// 캐시 유지 구간
-	_, meta2, err := p.GetParameter(context.Background(), "/ttl", false)
-	require.NoError(t, err)
-	require.EqualValues(t, 1, meta2.Version)
-	require.Equal(t, 1, call)
-
-	// 만료 대기
-	time.Sleep(250 * time.Millisecond)
-
-	// 캐시 만료 후 재호출 → call 증가 및 버전 변화
-	_, meta3, err := p.GetParameter(context.Background(), "/ttl", false)
-	require.NoError(t, err)
-	require.EqualValues(t, 2, meta3.Version)
-	require.Equal(t, 2, call)
-}
-
-// MaxEntries 를 넘으면 밀려나고, 그 수가 지표로 나가야 한다.
-func TestProvider_CacheSizeIsConfigurableAndEvictionsAreCounted(t *testing.T) {
 	handler := rtFunc(func(r *http.Request) (*http.Response, error) {
 		m := readJSONBody(t, r)
 
@@ -311,28 +267,32 @@ func TestProvider_CacheSizeIsConfigurableAndEvictionsAreCounted(t *testing.T) {
 			"Parameter": map[string]any{"Name": m["Name"], "Type": "String", "Value": "v", "Version": 1},
 		}, nil), nil
 	})
+	p := newProviderWithCache(t, handler, ttlcache.Config{TTL: time.Minute, MaxEntries: 1})
 
-	cli := &http.Client{Transport: handler}
-	p, err := New(context.Background(), "us-east-1", CacheOptions{TTL: time.Minute, MaxEntries: 2},
-		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider("AKID", "SECRET", "")),
-		config.WithHTTPClient(cli),
-	)
-	require.NoError(t, err)
+	value := func(c prometheus.Counter) float64 {
 
-	counter := ovmetrics.AWSCacheEvictionsTotal.WithLabelValues("AwsParameterStore")
-	value := func() float64 {
 		var m dto.Metric
-		require.NoError(t, counter.Write(&m))
+		require.NoError(t, c.Write(&m))
 
 		return m.GetCounter().GetValue()
 	}
-	before := value()
+	external := ovmetrics.ExternalCacheEvictionsTotal.WithLabelValues(extsrc.ProviderAwsParameterStore)
+	before := value(external)
 
-	for _, name := range []string{"/a", "/b", "/c", "/d"} {
-		_, _, err := p.GetParameter(context.Background(), name, false)
+	for _, name := range []string{"/a", "/b"} {
+		_, err := p.Fetch(context.Background(), extsrc.Ref{Name: name})
 		require.NoError(t, err)
 	}
+	require.Equal(t, before+1, value(external))
+}
 
-	require.Equal(t, 2, p.cache.Len())
-	require.Equal(t, before+2, value())
+// IRSA 도 Pod Identity 도 없고 노드의 IMDS 에도 닿지 않으면 요청을 보내지 못한 영구 실패다. SDK 가 감싼 IMDS 의
+// 접속 거부를 네트워크 오류(일시적)로 보면 설정을 고칠 때까지 Ready=Unknown 이 이어진다.
+func TestProvider_NoCredentialsIsNotSent(t *testing.T) {
+	p := New(awstest.LoadDefaultConfig(t, config.WithRegion("us-east-1")), ttlcache.Config{TTL: time.Minute})
+
+	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: "/p"})
+	require.ErrorContains(t, err, awserr.ErrNotSent)
+	require.False(t, apierr.IsTemporary(err))
+	require.Contains(t, apierr.Detail(err), "EC2 IMDS", "the cause stays available for logs")
 }

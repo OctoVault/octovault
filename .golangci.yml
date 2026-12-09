@@ -15,6 +15,7 @@ linters:
     - lll
     - misspell
     - nakedret
+    - nolintlint
     - prealloc
     - revive
     - staticcheck
@@ -29,13 +30,14 @@ linters:
   exclusions:
     generated: lax
     rules:
+      # kubebuilder markers must stay on one line to be parsed, so lll cannot apply to them.
       - linters:
           - lll
-        path: api/*
+        source: "^\\s*// \\+kubebuilder:"
+      # Tests read best with their literals inline; goconst is for production code.
       - linters:
-          - dupl
-          - lll
-        path: internal/*
+          - goconst
+        path: (_test\.go$|^test/|^internal/github/reftest/)
     paths:
       - third_party$
       - builtin$

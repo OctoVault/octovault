@@ -1,0 +1,311 @@
+name: Release
+
+# 이미지와 차트를 한 워크플로에서 낸다. 따로 두면 같은 릴리스 이벤트로 동시에 돌아, 이미지 빌드가 실패해도 차트는
+# 올라가 없는 이미지를 가리키는 차트가 배포될 수 있다. 순서: validate(아무것도 올리지 않는 검사) → 이미지 → 차트.
+# 차트 작업은 이미지 작업이 성공한 뒤에만 돈다(needs).
+#
+# prereleased: prerelease 로 publish 될 때, released: 정식 릴리스로 publish 되거나
+# prerelease 가 정식 릴리스로 승격될 때. published 는 승격 때 발생하지 않으므로 쓰지 않는다.
+on:
+  release:
+    types:
+      - prereleased
+      - released
+
+env:
+  IMAGE_REPO: ghcr.io/octovault/octovault-operator
+  PLATFORMS: linux/amd64,linux/arm64
+
+permissions:
+  contents: read
+
+# 같은 태그의 실행은 차례로 돈다. prerelease 를 정식 릴리스로 승격하면 같은 태그로 prereleased 와 released 가 모두 와
+# 실행이 둘 생긴다. 함께 돌면 둘 다 "Find an image already built for this tag" 에서 이미지를 찾지 못해 각자 빌드하고
+# (provenance 때문에 digest 가 다르다), 같은 태그가 먼저 한 digest 를, 나중에 다른 digest 를 가리킨다. 차례로 돌면 뒤
+# 실행은 앞 실행이 태그를 붙인 이미지를 찾아 재사용한다. 앞 실행은 취소하지 않는다(cancel-in-progress: false).
+# 그룹 이름은 다른 워크플로의 그룹과 겹치지 않도록 워크플로 이름으로 시작한다.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+
+jobs:
+  # 릴리스를 막을 수 있는 검사는 무엇을 올리기 전에 한다. 차트 검사가 이미지 job 뒤에 있으면 버전이 틀린 릴리스도
+  # 이미지와 태그(latest 포함)를 먼저 내고, 차트만 실패한다. 이 job 은 쓰기 권한이 없고 아무것도 올리지 않는다.
+  validate:
+    name: Validate Release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      chart_version: ${{ steps.validate_chart.outputs.chart_version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Helm
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.17.0 # test.yml 의 chart 테스트와 같은 버전
+
+      - name: Validate chart
+        id: validate_chart
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          chart_version="$(helm show chart charts/octovault | awk '/^version:/ {print $2}')"
+          app_version="$(helm show chart charts/octovault | awk '/^appVersion:/ {gsub(/"/, "", $2); print $2}')"
+          ref_name="${RELEASE_TAG#v}"
+          chart_version_norm="${chart_version#v}"
+          app_version_norm="${app_version#v}"
+
+          echo "Release tag: ${RELEASE_TAG} (normalized: ${ref_name})"
+          echo "Chart version: ${chart_version} (normalized: ${chart_version_norm})"
+          echo "App version: ${app_version} (normalized: ${app_version_norm})"
+
+          if [ "${chart_version_norm}" != "${ref_name}" ]; then
+            echo "Chart version ${chart_version} does not match release tag ${RELEASE_TAG}"
+            exit 1
+          fi
+
+          # 차트의 기본 이미지 태그는 appVersion 이다. 같은 릴리스에서 만든 이미지를 가리켜야 차트 값
+          # (예: controller.tenancy.*)이 그 값을 읽는 컨트롤러와 함께 나간다. 이전 이미지를 가리키면
+          # 컨트롤러가 모르는 환경 변수를 무시해 켠 기능이 조용히 꺼진 채로 동작한다.
+          if [ "${app_version_norm}" != "${ref_name}" ]; then
+            echo "Chart appVersion ${app_version} does not match release tag ${RELEASE_TAG}"
+            exit 1
+          fi
+
+          # 실제로 배포되는 이미지가 이 릴리스의 이미지인지 렌더링 결과로 확인한다. values.yaml 에 image.tag 를
+          # 적어 두면 appVersion 을 올려도 이전 이미지를 가리키므로, appVersion 만 비교해서는 막지 못한다.
+          image="$(helm template octovault charts/octovault | awk '$1 == "image:" {gsub(/"/, "", $2); print $2; exit}')"
+          expected_image="ghcr.io/octovault/octovault-operator:${RELEASE_TAG}"
+          if [ "${image}" != "${expected_image}" ]; then
+            echo "Chart deploys ${image}, expected ${expected_image} (leave image.tag empty in values.yaml)"
+            exit 1
+          fi
+
+          helm lint charts/octovault
+
+          echo "chart_version=${chart_version}" >> "$GITHUB_OUTPUT"
+
+
+  build_and_push_image:
+    name: Build & Push Image
+    needs: validate
+    runs-on: ubuntu-latest
+    # 차트 작업과 같은 환경. 릴리스 승인과 보호 규칙이 둘 다에 걸린다.
+    environment: production
+    # id-token: write 는 keyless 서명(cosign)이 GitHub OIDC 토큰으로 Sigstore 인증서를 받는 데 쓴다. 이 job 에만 준다.
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # govulncheck 는 Makefile 이 정한 버전(GOVULNCHECK_VERSION)을 go run 으로 받는다.
+      - name: Setup Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+
+      # latest 는 이 릴리스가 저장소의 latest 릴리스일 때만 붙인다. GitHub 의 latest 는
+      # prerelease 와 draft 를 제외하고 릴리스의 "Set as latest release" 선택을 따르므로,
+      # 옛 버전 라인의 패치 릴리스가 latest 를 뒤로 돌리지 않는다.
+      - name: Decide latest tag
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          set -euo pipefail
+          is_latest=false
+          if [ "${PRERELEASE}" != "true" ]; then
+            # 404 는 정식 릴리스가 하나도 없다는 뜻이다. 그 밖의 실패는 latest 를 잘못 정하지 않도록 실패시킨다.
+            if ! latest_tag="$(gh api "repos/${REPO}/releases/latest" --jq .tag_name 2>&1)"; then
+              if printf '%s' "${latest_tag}" | grep -q 'HTTP 404'; then
+                latest_tag=""
+              else
+                echo "::error::cannot read the latest release: ${latest_tag}"
+                exit 1
+              fi
+            fi
+            echo "Repository latest release: ${latest_tag:-<none>}"
+            if [ -n "${latest_tag}" ] && [ "${latest_tag}" = "${TAG}" ]; then
+              is_latest=true
+            fi
+          fi
+          echo "Release ${TAG}: latest=${is_latest}"
+          echo "is_latest=${is_latest}" >> "$GITHUB_OUTPUT"
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
+        with:
+          images: ${{ env.IMAGE_REPO }}
+          flavor: |
+            latest=false
+          tags: |
+            type=ref,event=tag
+            type=raw,value=latest,enable=${{ steps.latest.outputs.is_latest == 'true' }}
+
+      # QEMU 는 필요 없다. Dockerfile 이 빌드 호스트의 플랫폼에서 교차 컴파일하고, 마지막 단계에는 RUN 이 없다.
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: GHCR login
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ github.token }}
+
+      # 한 번 빌드한 이미지를 승격한다. prerelease 로 만든 이미지가 정식 릴리스가 될 때 다시 빌드하면 검증한
+      # 바이트와 다른 이미지가 나갈 수 있다(베이스 이미지나 의존성이 그사이 바뀜). 이 태그의 이미지가 이미 있으면
+      # 그 digest 에 latest 만 더한다. 단, 이 릴리스의 커밋(GITHUB_SHA)에서 만든 이미지일 때만이다. 릴리스와 태그를
+      # 지우고 같은 이름으로 다른 커밋에 다시 만들면 레지스트리의 태그는 예전 커밋의 이미지를 가리킨다. 모든 플랫폼
+      # 이미지의 org.opencontainers.image.revision(docker/metadata-action 이 붙인다)이 GITHUB_SHA 와 같아야 하고,
+      # 다르거나 없으면 재사용하지도 다시 빌드하지도 않고 실패한다(같은 태그를 다른 바이트로 덮어쓰지 않는다).
+      - name: Find an image already built for this tag
+        id: existing
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          if out="$(docker buildx imagetools inspect "${IMAGE_REPO}:${TAG}" --format '{{.Manifest.Digest}}' 2>&1)"; then
+            # 한 플랫폼 이미지면 .Image 가 이미지 설정 하나, 여러 플랫폼이면 플랫폼 → 이미지 설정이다.
+            revisions="$(docker buildx imagetools inspect "${IMAGE_REPO}@${out}" --format '{{json .Image}}' \
+              | jq -r 'if has("config") then [.] else [.[]] end
+                       | map(.config.Labels["org.opencontainers.image.revision"] // "") | unique | join(" ")')"
+            if [ "${revisions}" != "${GITHUB_SHA}" ]; then
+              echo "::error::${IMAGE_REPO}:${TAG} (${out}) was built from '${revisions}', not ${GITHUB_SHA}. The tag was moved after its image was pushed; release a new tag instead."
+              exit 1
+            fi
+            echo "Reusing ${IMAGE_REPO}:${TAG} (${out}), built from ${GITHUB_SHA}"
+            echo "digest=${out}" >> "$GITHUB_OUTPUT"
+          elif printf '%s' "${out}" | grep -qi 'not found'; then
+            echo "No image for ${TAG} yet; building it."
+          else
+            echo "::error::cannot inspect ${IMAGE_REPO}:${TAG}: ${out}"
+            exit 1
+          fi
+
+      # 새 이미지는 태그 없이 digest 로만 올린다. 아래에서 바로 이 digest 의 바이너리를 꺼내 검사하고 서명한 뒤에야 태그를
+      # 붙이므로, 검사한 바이트가 곧 서명하고 내보내는 바이트이고, 검사를 통과하지 못한 이미지는 어떤 태그로도 받을 수 없다
+      # (레지스트리에는 태그 없는 매니페스트로만 남는다). SBOM 과 provenance(mode=max: 빌드 인자, 소스 커밋, 빌더까지)를
+      # 이미지 인덱스에 attestation 으로 함께 올린다.
+      - name: Build & Push by digest (multi-arch)
+        id: build
+        if: steps.existing.outputs.digest == ''
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: ${{ env.PLATFORMS }}
+          build-args: |
+            TARGETOS=linux
+            VERSION=${{ github.event.release.tag_name }}
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=${{ env.IMAGE_REPO }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=registry,ref=${{ env.IMAGE_REPO }}:buildcache
+          cache-to: type=registry,ref=${{ env.IMAGE_REPO }}:buildcache,mode=max
+          sbom: true
+          provenance: mode=max
+
+      # 방금 올린 이미지든 재사용하는 이미지든 그 digest 에서 플랫폼마다 manager 를 꺼내 govulncheck -mode=binary 로 검사한다.
+      # 재사용하는 이미지도 latest 를 붙이기 전에 다시 검사한다. prerelease 를 낸 뒤 공개된 취약점이 있을 수 있다.
+      - name: Scan the image's binaries
+        env:
+          DIGEST: ${{ steps.existing.outputs.digest || steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          for platform in ${PLATFORMS//,/ }; do
+            id="$(docker create --platform "${platform}" "${IMAGE_REPO}@${DIGEST}")"
+            docker cp "${id}:/manager" "${RUNNER_TEMP}/manager"
+            docker rm "${id}" > /dev/null
+            make vulncheck-binary BINARY="${RUNNER_TEMP}/manager"
+          done
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      # 검사한 digest 에 keyless 로 서명한다(GitHub OIDC → Sigstore, 서명은 Rekor 투명성 로그에 남는다). 태그에 서명하면
+      # 서명과 push 사이에 태그가 다른 이미지를 가리킬 수 있다. 재사용하는 이미지는 이 워크플로가 서명했는지 먼저 확인하고,
+      # 서명이 없을 때만 서명한다. 서명을 넣기 전의 워크플로로 만든 이미지(예: 그때의 prerelease)를 승격하면 서명 없는
+      # digest 에 latest 가 붙기 때문이다. 서명은 더하기만 하므로 검사를 마친 같은 digest 에 나중에 서명해도 안전하다.
+      # SBOM 과 provenance 는 빌드할 때만 붙으므로, 그런 이미지에는 없다(필요하면 새 태그로 다시 빌드한다).
+      - name: Sign the image
+        env:
+          DIGEST: ${{ steps.existing.outputs.digest || steps.build.outputs.digest }}
+          REUSED: ${{ steps.existing.outputs.digest != '' }}
+        run: |
+          set -euo pipefail
+          identity="^https://github\.com/${GITHUB_REPOSITORY}/\.github/workflows/release\.yml@refs/tags/"
+          if [ "${REUSED}" = "true" ] && cosign verify "${IMAGE_REPO}@${DIGEST}" \
+              --certificate-identity-regexp "${identity}" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null; then
+            echo "${IMAGE_REPO}@${DIGEST} is already signed by this workflow."
+            exit 0
+          fi
+          cosign sign --yes "${IMAGE_REPO}@${DIGEST}"
+
+      # 태그는 검사와 서명을 마친 digest 에만 붙인다. imagetools create 는 소스가 하나이고 annotation 이 없으면 원래 인덱스를
+      # 그대로 올리므로(buildx util/imagetools/create.go: "on single source, return original bytes") 태그가 가리키는 digest 가
+      # 서명한 digest 와 같다. 재사용하는 이미지에는 이 릴리스의 태그가 이미 있어, latest 를 붙일 때만 돈다.
+      - name: Tag the image
+        if: steps.existing.outputs.digest == '' || steps.latest.outputs.is_latest == 'true'
+        env:
+          DIGEST: ${{ steps.existing.outputs.digest || steps.build.outputs.digest }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          args=()
+          while IFS= read -r tag; do
+            if [ -n "${tag}" ]; then
+              args+=(--tag "${tag}")
+            fi
+          done <<< "${TAGS}"
+          docker buildx imagetools create "${args[@]}" "${IMAGE_REPO}@${DIGEST}"
+
+  chart:
+    name: Push Helm Chart
+    needs: [validate, build_and_push_image]
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Helm
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.17.0 # test.yml 의 chart 테스트와 같은 버전
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ github.token }}
+
+      - name: Push Helm Chart to GitHub Container Registry
+        env:
+          CHART_VERSION: ${{ needs.validate.outputs.chart_version }}
+        run: |
+          set -euo pipefail
+          helm package charts/octovault
+          helm push "octovault-${CHART_VERSION}.tgz" oci://ghcr.io/octovault

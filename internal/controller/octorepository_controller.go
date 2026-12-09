@@ -20,26 +20,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"regexp"
-	"strings"
 	"time"
 
 	ghclient "github.com/octovault/octovault/internal/github"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
-	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -50,27 +44,26 @@ const (
 	LabelRepoTrue = "true"
 )
 
-// +kubebuilder:rbac:groups=octovault.it,resources=octorepositories,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=get,resourceNames=octorepositories.octovault.it
-// +kubebuilder:rbac:groups=octovault.it,resources=octorepositories/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=octovault.it,resources=octorepositories/finalizers,verbs=update
+// +kubebuilder:rbac:groups=octovault.it,resources=octorepositories,verbs=get;list;watch
+// +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=get,resourceNames=octorepositories.octovault.it;octovaults.octovault.it
+// +kubebuilder:rbac:groups=octovault.it,resources=octorepositories/status,verbs=patch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
-// +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
+// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 // OctoRepositoryReconciler reconciles a OctoRepository object
 type OctoRepositoryReconciler struct {
 	client.Client
-	Scheme   *runtime.Scheme
-	Recorder record.EventRecorder
+	Recorder events.EventRecorder
 	Workers  int
 
 	Checker OrgAccessChecker
 
-	// statusBackoff conflict 가 아닌 status 기록 실패가 이어질 때 재시도 간격을 늘린다.
-	statusBackoff statusBackoff
-
 	// SecretCache 라벨로 범위를 좁힌 Secret 캐시. 자격증명 Secret 을 여기서 먼저 찾는다. nil 이면 API 서버만 쓴다.
 	SecretCache client.Reader
+
+	// RecheckInterval 자격증명 재검증 주기(GIT_CRED_TTL). Checker 의 캐시 TTL 과 같은 값을 준다. 0 이면
+	// DefaultCredentialRecheckInterval.
+	RecheckInterval time.Duration
 }
 
 // DefaultCredentialRecheckInterval 자격증명 재검증 주기.
@@ -79,31 +72,20 @@ type OctoRepositoryReconciler struct {
 // 1분이던 이전 기본값은 OctoRepository 하나당 시간당 60~120 요청을 소모했다.
 const DefaultCredentialRecheckInterval = 10 * time.Minute
 
-var (
-	orgURLPattern = regexp.MustCompile(`^github\.com/([A-Za-z0-9_.-]+)$`)
+// recheckInterval 자격증명 재검증 주기.
+func (r *OctoRepositoryReconciler) recheckInterval() time.Duration {
+	if r.RecheckInterval > 0 {
 
-	// pollInterval GIT_CRED_TTL 로 조정한다. Checker 의 캐시 TTL 과 같은 값을 쓴다.
-	pollInterval = ParseDurationOr(os.Getenv("GIT_CRED_TTL"), DefaultCredentialRecheckInterval)
-)
+		return r.RecheckInterval
+	}
 
-// Reconcile is part of the main kubernetes reconciliation loop which aims to
-// move the current state of the cluster closer to the desired state.
-// the OctoRepository object against the actual cluster state, and then
-// perform operations to make the cluster state reflect the state specified by
-// the user.
-//
-// For more details, check Reconcile and its Result here:
-// - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.21.0/pkg/reconcile
-func (r *OctoRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-
-	ctx, writes := trackStatusWrites(ctx, &r.statusBackoff, req.String())
-
-	return writes.apply(r.reconcile(ctx, req))
+	return DefaultCredentialRecheckInterval
 }
 
-func (r *OctoRepositoryReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-
-	logger := logf.FromContext(ctx)
+// Reconcile OctoRepository 의 자격증명을 검증한다: organization 형식, credentialsRef 의 Secret 과 토큰, 그 토큰으로
+// organization 에 접근할 수 있는지(GitHub 프로브). 결과는 Ready 와 phase 로 남기고 RecheckInterval 마다 다시 본다.
+// status 는 끝날 때 바뀐 것만 한 번 쓴다(writeStatus).
+func (r *OctoRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.Result, retErr error) {
 
 	var orepo octovaultv1alpha1.OctoRepository
 	if err := r.Get(ctx, req.NamespacedName, &orepo); err != nil {
@@ -111,154 +93,121 @@ func (r *OctoRepositoryReconciler) reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
-	if res, done := r.validateOrganizationAndMaybeFail(ctx, &orepo); done {
+	// status 는 reconcile 동안 메모리에서만 고치고, 끝날 때 바뀐 것이 있으면 한 번 쓴다(writeStatus).
+	before := orepo.DeepCopy()
+	defer func() {
+		if err := r.writeStatus(ctx, before, &orepo); err != nil {
 
-		logger.Info("invalid organization", "organization", orepo.Spec.Organization)
-		return res, nil
+			res, retErr = ctrl.Result{}, errors.Join(retErr, err)
+		}
+	}()
+
+	// 아직 결과가 없다. 첫 검증이 일시적으로 실패하면(phase 를 바꾸지 않는다) 이 값이 남는다.
+	if orepo.Status.Phase == "" {
+
+		orepo.Status.Phase = octovaultv1alpha1.OctoRepoPhasePending
 	}
 
-	// 아래 헬퍼들은 "상태에 기록하고 다음 주기에 다시 본다"(res) 와
-	// "재시도가 의미 있는 일시적 오류"(err) 를 구분해 반환한다.
-	// 두 값을 함께 반환하면 controller-runtime 이 res 를 버리고 5ms 백오프로
-	// 재시도하기 때문에, 반드시 하나만 채워야 한다.
-	sec, res, err := r.loadCredentialsSecret(ctx, &orepo)
-	if err != nil {
+	res, err := r.sync(ctx, &orepo)
 
-		logger.Error(err, "failed to load credentials secret "+orepo.Spec.CredentialsRef.Name)
+	return settle(ctx, res, err, r.recheckInterval(), orepoStatus.pass(&orepo, &orepo.Status, before.Status))
+}
+
+// sync 자격증명을 검증하고 orepo.Status 를 고친다(기록은 Reconcile 이 한다). 실패는 에러로 알린다(settle).
+func (r *OctoRepositoryReconciler) sync(ctx context.Context,
+	orepo *octovaultv1alpha1.OctoRepository) (ctrl.Result, error) {
+
+	if err := validateOrganization(orepo); err != nil {
+
 		return ctrl.Result{}, err
 	}
 
-	if res.RequeueAfter > 0 {
+	pwd, err := repositoryToken(ctx, credentialReader(r.SecretCache, r.Client), orepo)
+	if err != nil {
 
-		return res, nil
+		return ctrl.Result{}, err
 	}
 
-	if sec == nil {
+	access, err := r.checkAccess(ctx, orepo, pwd)
+	if err != nil {
 
-		logger.Error(errors.New("secret is nil"), "credentials secret is nil")
-		return ctrl.Result{RequeueAfter: pollInterval}, nil
+		return ctrl.Result{}, err
 	}
 
-	pwd, res := r.extractAndDecodePassword(ctx, &orepo, sec)
-	if res.RequeueAfter > 0 {
+	r.setSynced(orepo, syncedAccess{secretName: orepo.Spec.CredentialsRef.Name, result: access})
 
-		return res, nil
-	}
-
-	access, res, done := r.checkAccessAndMaybeFail(ctx, &orepo, pwd)
-	if done {
-
-		return res, nil
-	}
-
-	return r.setSynced(ctx, &orepo, syncedAccess{secretName: sec.Name, result: access})
+	return ctrl.Result{RequeueAfter: r.recheckInterval()}, nil
 }
 
 // ---- Helpers (same file) ----------------------------------------------------
 
-func (r *OctoRepositoryReconciler) validateOrganizationAndMaybeFail(ctx context.Context, o *octovaultv1alpha1.OctoRepository) (ctrl.Result, bool) {
+// validateOrganization organization 이 github.com/<owner> 형식이 아니면 실패. 다른 실패와 마찬가지로
+// SyncedSecretName(마지막으로 검증에 성공한 Secret)은 지우지 않는다(statusRules.failed).
+func validateOrganization(o *octovaultv1alpha1.OctoRepository) error {
+	if _, err := ghclient.ParseOwner(o.Spec.Organization); err != nil {
 
-	prev := o.Status
-	orgField := strings.TrimSpace(o.Spec.Organization)
-	if orgField == "" || !orgURLPattern.MatchString(orgField) {
-		msg := fmt.Sprintf("organization must be in the format github.com/<org>, got %s", orgField)
-		desired := prev
-		desired.Phase = octovaultv1alpha1.OctoRepoPhaseFailed
-		desired.Message = msg
-		desired.SyncedSecretName = ""
-		desired.Conditions = upsertReadyCondition(prev.Conditions, metav1.ConditionFalse, "InvalidOrganization", msg)
-
-		if !statusEqual(prev, desired) {
-			o.Status = desired
-
-			if r.writeStatus(ctx, o) {
-
-				r.Recorder.Eventf(o, corev1.EventTypeWarning, "InvalidOrganization", "%s", msg)
-			}
-		}
-
-		return ctrl.Result{RequeueAfter: pollInterval}, true
+		return permanentFailure(octovaultv1alpha1.ReasonInvalidOrganization, err.Error())
 	}
 
-	return ctrl.Result{}, false
+	return nil
 }
 
-func (r *OctoRepositoryReconciler) loadCredentialsSecret(ctx context.Context, o *octovaultv1alpha1.OctoRepository) (*corev1.Secret, ctrl.Result, error) {
+// ownerOf 표시용 owner. validateOrganization 을 통과한 뒤에만 부른다.
+func ownerOf(o *octovaultv1alpha1.OctoRepository) string {
 
-	var sec corev1.Secret
-	secKey := types.NamespacedName{
-		Name:      o.Spec.CredentialsRef.Name,
-		Namespace: o.Spec.CredentialsRef.Namespace,
-	}
+	owner, _ := ghclient.ParseOwner(o.Spec.Organization)
 
-	if err := getCredentialSecret(ctx, r.SecretCache, r.Client, secKey, &sec); err != nil {
-		if apierrors.IsNotFound(err) {
-
-			msg := fmt.Sprintf("secret %s not found", secKey.Name)
-			r.setFailed(ctx, o, "SecretNotFound", msg)
-
-			return nil, ctrl.Result{RequeueAfter: pollInterval}, nil
-		}
-
-		return nil, ctrl.Result{}, err
-	}
-
-	return &sec, ctrl.Result{}, nil
+	return owner
 }
 
-// extractAndDecodePassword 실패는 모두 "상태에 기록하고 다음 주기를 기다린다" 로 처리되므로
-// error 를 반환하지 않는다. RequeueAfter 가 설정되면 호출자는 그대로 물러나야 한다.
-func (r *OctoRepositoryReconciler) extractAndDecodePassword(ctx context.Context, o *octovaultv1alpha1.OctoRepository, sec *corev1.Secret) (string, ctrl.Result) {
-
-	// 실패는 즉시 재시도해도 결과가 같다.
-	pwd, err := tokenFromSecret(sec)
-	if err != nil {
-
-		msg := "secret missing password" + legacyAnnotationHint(sec)
-		if !errors.Is(err, errMissingPassword) {
-
-			// err 가 이미 "invalid base64 in 'password' key: <원인>" 이므로 같은 말을 덧붙이지 않는다.
-			msg = fmt.Sprintf("secret %s: %v", sec.Name, err)
-		}
-
-		r.setFailed(ctx, o, tokenFailureReason(err), msg)
-		return "", ctrl.Result{RequeueAfter: pollInterval}
-	}
-
-	return pwd, ctrl.Result{}
-}
-
-func (r *OctoRepositoryReconciler) checkAccessAndMaybeFail(ctx context.Context, o *octovaultv1alpha1.OctoRepository, pwd string) (ghclient.AccessResult, ctrl.Result, bool) {
-
-	logger := logf.FromContext(ctx)
-
-	if r.Checker == nil {
-
-		r.setFailed(ctx, o, "CheckerNotConfigured", "controller was started without an org access checker")
-		return ghclient.AccessResult{}, ctrl.Result{RequeueAfter: pollInterval}, true
-	}
+func (r *OctoRepositoryReconciler) checkAccess(ctx context.Context, o *octovaultv1alpha1.OctoRepository,
+	pwd string) (ghclient.AccessResult, error) {
 
 	access, err := r.Checker.CheckAccess(ctx, o.Spec.Organization, pwd)
 	if err == nil {
 
-		return access, ctrl.Result{}, false
+		return access, nil
+	}
+
+	// 같은 토큰의 차례를 기다리다 프로브를 보내지 않았다. 상태를 바꾸지 않고 곧 다시 본다.
+	if errors.Is(err, ghclient.ErrTokenBusy) {
+
+		return access, tokenBusy(err)
 	}
 
 	// rate limit 은 권한 문제가 아니다. 같은 이유로 계속 찔러봐야 한도만 더 소모하므로
 	// GitHub 이 알려준 리셋 시각까지 기다린다.
 	if retryAfter, limited := ghclient.RetryAfterFor(err); limited {
 
-		logger.Info("github rate limit hit while verifying credentials; backing off",
-			"organization", o.Spec.Organization, "retryAfter", retryAfter)
-
-		r.setFailed(ctx, o, "RateLimited", err.Error())
-
-		return access, ctrl.Result{RequeueAfter: retryAfter}, true
+		return access, rateLimited(err.Error(), err, retryAfter)
 	}
 
-	r.setFailed(ctx, o, "AccessDenied", err.Error())
+	if _, ok := errors.AsType[*ghclient.AccessDeniedError](err); ok {
 
-	return access, ctrl.Result{RequeueAfter: pollInterval}, true
+		return access, permanentFailure(octovaultv1alpha1.ReasonAccessDenied, err.Error())
+	}
+
+	// 토큰과 무관한 이유로 GitHub 의 판정을 받지 못했다. 접근 거부로 보고하지 않는다. 네트워크 오류, 타임아웃, 5xx 는
+	// 일시적 실패(Ready=Unknown)이고, 인증서를 검증할 수 없거나 호스트가 없는 것은 설정을 고쳐야 풀리는 실패
+	// (Ready=False)다(ce.Temporary). 어느 쪽이든 Checker 가 결과를 캐시하는 기간(ce.RetryAfter)이 끝나면 다시
+	// 검증한다. 그 전에 다시 보면 캐시된 같은 실패를 읽을 뿐이므로 백오프로 재시도하지 않는다(TerminalError).
+	//
+	// status 에는 시도마다 같은 요약만 쓴다. 원본 에러에는 접속한 IP 와 포트가 들어 있어, 그대로 쓰면
+	// 재시도할 때마다 status 를 다시 쓰고 Warning 이벤트를 새로 남긴다. 원본 에러는 err 로 남겨 settle 의
+	// 로그에 찍힌다.
+	if ce, ok := errors.AsType[*ghclient.AccessCheckError](err); ok {
+
+		return access, reconcile.TerminalError(&syncFailure{
+			reason:     octovaultv1alpha1.ReasonAccessCheckFailed,
+			msg:        ce.Summary(),
+			retryAfter: min(r.recheckInterval(), ce.RetryAfter),
+			err:        err,
+			temporary:  ce.Temporary,
+		})
+	}
+
+	// 분류되지 않은 실패(검증 요청을 만들지 못함). 다시 물어도 결과가 같다.
+	return access, permanentFailure(octovaultv1alpha1.ReasonAccessCheckFailed, err.Error())
 }
 
 // syncedAccess 검증에 성공했을 때 상태에 반영할 내용.
@@ -267,147 +216,91 @@ type syncedAccess struct {
 	result     ghclient.AccessResult
 }
 
-func (r *OctoRepositoryReconciler) setSynced(ctx context.Context, o *octovaultv1alpha1.OctoRepository, access syncedAccess) (ctrl.Result, error) {
+// setSynced 검증 성공을 상태에 반영한다.
+func (r *OctoRepositoryReconciler) setSynced(o *octovaultv1alpha1.OctoRepository, access syncedAccess) {
 
-	prev := o.Status
-	org := strings.TrimPrefix(strings.TrimSpace(o.Spec.Organization), "github.com/")
-	desired := prev
-	desired.Phase = octovaultv1alpha1.OctoRepoPhaseSynced
+	org := ownerOf(o)
+	o.Status.ObservedGeneration = o.Generation
+	o.Status.Phase = octovaultv1alpha1.OctoRepoPhaseSynced
 
 	// 검증에 성공한 Secret 이름은 여기서 함께 기록한다. 따로 쓰면 reconcile 마다
 	// 상태를 두 번 갱신하고 그 사이 충돌 가능성도 생긴다.
-	desired.SyncedSecretName = access.secretName
+	o.Status.SyncedSecretName = access.secretName
 
 	// 프로브는 토큰이 유효하고 owner 가 보인다는 것까지만 확인한다. 개별 저장소 접근은
 	// 각 OctoVault 의 fetch 에서 드러나므로, 메시지가 그 이상을 약속하지 않게 한다.
-	reason := "Accessible"
-	desired.Message = fmt.Sprintf("organization %q is accessible (token is valid; repository access is checked by each OctoVault)", org)
+	reason := octovaultv1alpha1.ReasonAccessible
+	o.Status.Message = fmt.Sprintf("organization %q is accessible (token is valid; repository access is checked by "+
+		"each OctoVault)", org)
 	if access.result.LimitedToPublic {
 
-		reason = "AccessibleLimitedToPublic"
-		desired.Message = fmt.Sprintf("organization %q is accessible, but the token lacks the \"repo\" scope: only public repositories can be read", org)
+		reason = octovaultv1alpha1.ReasonAccessibleLimitedToPublic
+		o.Status.Message = fmt.Sprintf("organization %q is accessible, but the token lacks the \"repo\" scope: only "+
+			"public repositories can be read", org)
 	}
 
-	desired.Conditions = upsertReadyCondition(prev.Conditions, metav1.ConditionTrue, reason, desired.Message)
-
-	if !statusEqual(prev, desired) {
-
-		o.Status = desired
-		if !r.writeStatus(ctx, o) {
-
-			// 기록하지 못한 상태를 이벤트로 알리면 상태와 이벤트가 어긋난다. 재시도는 statusWrites 가 정한다.
-			return ctrl.Result{RequeueAfter: pollInterval}, nil
-		}
-
-		r.Recorder.Eventf(o, corev1.EventTypeNormal, "Accessible", "organization %s is accessible; secret=%s", org, access.secretName)
-		r.Recorder.Eventf(o, corev1.EventTypeNormal, "Synced", "organization %s is accessible; secret=%s", org, access.secretName)
-
-		if access.result.LimitedToPublic {
-
-			r.Recorder.Eventf(o, corev1.EventTypeWarning, reason, "%s", desired.Message)
-		}
-	}
-
-	return ctrl.Result{RequeueAfter: pollInterval}, nil
+	o.Status.Conditions = upsertReadyCondition(o.Status.Conditions, o.Generation, metav1.ConditionTrue, reason,
+		o.Status.Message)
 }
 
-// setFailed 실패 상태를 기록한다. 기록에 실패하면 이벤트를 남기지 않고, 재시도는 statusWrites 가 정한다.
-func (r *OctoRepositoryReconciler) setFailed(ctx context.Context, o *octovaultv1alpha1.OctoRepository, reason, msg string) {
+// writeStatus reconcile 이 계산한 상태가 before 와 다르면 한 번 기록하고(statusRules.write), 검증 결과가
+// 바뀌었으면 이벤트를 남긴다.
+func (r *OctoRepositoryReconciler) writeStatus(ctx context.Context, before, o *octovaultv1alpha1.OctoRepository) error {
 
-	prev := o.Status
-	desired := prev
-	desired.Phase = octovaultv1alpha1.OctoRepoPhaseFailed
-	desired.Message = msg
-	desired.SyncedSecretName = prev.SyncedSecretName
-	desired.Conditions = upsertReadyCondition(prev.Conditions, metav1.ConditionFalse, reason, msg)
+	return orepoStatus.write(ctx, r.Client, before, o, before.Status, o.Status, func(ready *metav1.Condition) {
 
-	if !statusEqual(prev, desired) {
-
-		o.Status = desired
-		if r.writeStatus(ctx, o) {
-
-			r.Recorder.Eventf(o, corev1.EventTypeWarning, reason, "%s", msg)
+		// 결과마다 이벤트 하나. 실패(Ready=False/Unknown)와 public 저장소만 읽을 수 있는 토큰은 Warning 이다.
+		switch {
+		case ready.Status != metav1.ConditionTrue, ready.Reason == octovaultv1alpha1.ReasonAccessibleLimitedToPublic:
+			r.Recorder.Eventf(o, nil, corev1.EventTypeWarning, ready.Reason, ActionCheckAccess, "%s", ready.Message)
+		default:
+			r.Recorder.Eventf(o, nil, corev1.EventTypeNormal, octovaultv1alpha1.ReasonAccessible, ActionCheckAccess,
+				"organization %s is accessible; secret=%s", ownerOf(o), o.Status.SyncedSecretName)
 		}
-	}
+	})
 }
 
-// writeStatus 상태를 기록하고 성공 여부를 반환한다. 실패하면 로그를 남기고 statusWrites 에 알린다.
-// 호출자는 실패했을 때 이벤트를 남기지 않아야 한다. 상태와 이벤트가 서로 다른 말을 하게 된다.
-func (r *OctoRepositoryReconciler) writeStatus(ctx context.Context, o *octovaultv1alpha1.OctoRepository) bool {
-	if err := r.Status().Update(ctx, o); err != nil {
+// setupWithManager 이 컨트롤러를 mgr 에 붙인다. 인덱스와 필수 의존성은 Setup 이 먼저 챙긴다.
+func (r *OctoRepositoryReconciler) setupWithManager(mgr ctrl.Manager) error {
 
-		logf.FromContext(ctx).Error(err, "failed to update OctoRepository status", "name", o.Name)
-		noteStatusWriteError(ctx, err)
-		return false
-	}
+	r.Recorder = limitEventNotes(r.Recorder)
 
-	return true
-}
+	// 자격증명 Secret -> OctoRepository (IndexCredentialsRef). 반응할 변경은 credentialsSecretEvents 를 본다.
+	mapSecretToOrepo := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context,
+		obj client.Object) []reconcile.Request {
 
-// SetupWithManager sets up the controller with the Manager.
-func (r *OctoRepositoryReconciler) SetupWithManager(mgr ctrl.Manager) error {
+		secret := client.ObjectKeyFromObject(obj)
+		names, err := octoRepositoriesUsing(ctx, r.Client, secret)
+		if err != nil {
 
-	mapSecretToOrepo := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
-		s, ok := obj.(*corev1.Secret)
-		if !ok {
-
+			// 캐시 목록은 거의 실패하지 않지만, 실패하면 이 변경은 다음 재검증 주기에야 반영된다.
+			logf.FromContext(ctx).Error(err, "failed to list OctoRepositories for a credentials Secret event; "+
+				"they will see it at their next recheck", "secret", secret)
 			return nil
 		}
 
-		// 인덱서 키: spec.credentialsRef.index == "<ns>/<name>"
-		idx := s.Namespace + "/" + s.Name
+		reqs := make([]reconcile.Request, 0, len(names))
+		for _, name := range names {
 
-		var list octovaultv1alpha1.OctoRepositoryList
-		if err := r.List(ctx, &list,
-			client.MatchingFields{"spec.credentialsRef.index": idx}); err != nil {
-
-			return nil
-		}
-
-		reqs := make([]reconcile.Request, 0, len(list.Items))
-		for i := range list.Items {
-
-			reqs = append(reqs,
-				reconcile.Request{
-					NamespacedName: types.NamespacedName{
-						Name: list.Items[i].Name,
-					},
-				},
-			)
+			reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
 		}
 
 		return reqs
 	})
 
 	return ctrl.NewControllerManagedBy(mgr).
-		WithOptions(controller.Options{
-			MaxConcurrentReconciles: r.maxWorkers(),
-		}).
-		For(&octovaultv1alpha1.OctoRepository{}, builder.WithPredicates(
-			predicate.GenerationChangedPredicate{})).
-		Watches(&corev1.Secret{}, mapSecretToOrepo,
-			builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
-
-				return obj.GetLabels()[LabelRepo] == LabelRepoTrue
-			}))).
+		WithOptions(r.controllerOptions()).
+		For(&octovaultv1alpha1.OctoRepository{}, builder.WithPredicates(specOrRequestChanged())).
+		Watches(&corev1.Secret{}, mapSecretToOrepo, builder.WithPredicates(credentialsSecretEvents())).
 		Named("octorepository").
 		Complete(r)
 }
 
-func (r *OctoRepositoryReconciler) maxWorkers() int {
-	if r.Workers > 0 {
+// controllerOptions 에러로 끝난 reconcile 은 5s 부터 두 배씩, 재검증 주기를 넘지 않게 다시 시도한다(newRateLimiter).
+func (r *OctoRepositoryReconciler) controllerOptions() controller.Options {
 
-		return r.Workers
+	return controller.Options{
+		MaxConcurrentReconciles: workers(r.Workers),
+		RateLimiter:             newRateLimiter(func(reconcile.Request) time.Duration { return r.recheckInterval() }),
 	}
-
-	return 1
-}
-
-func statusEqual(a, b octovaultv1alpha1.OctoRepositoryStatus) bool {
-	if a.Phase != b.Phase || a.Message != b.Message || a.SyncedSecretName != b.SyncedSecretName {
-
-		return false
-	}
-
-	return readyConditionEqual(a.Conditions, b.Conditions)
 }

@@ -23,10 +23,17 @@ import (
 // EDIT THIS FILE!  THIS IS SCAFFOLDING FOR YOU TO OWN!
 // NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
 
+// OctoVaultPhase OctoVault 동기화의 요약. 자세한 상태는 Ready condition 에 있다.
+// +kubebuilder:validation:Enum=Pending;Synced;Failed
+type OctoVaultPhase string
+
 const (
-	OVPhasePending string = "Pending"
-	OVPhaseSynced  string = "Synced"
-	OVPhaseFailed  string = "Failed"
+	// OVPhasePending 아직 동기화 결과가 없다.
+	OVPhasePending OctoVaultPhase = "Pending"
+	// OVPhaseSynced 마지막 결과가 성공이다. 이후의 일시적 실패(Ready=Unknown)에도 유지된다.
+	OVPhaseSynced OctoVaultPhase = "Synced"
+	// OVPhaseFailed 고쳐야 하는 실패(Ready=False).
+	OVPhaseFailed OctoVaultPhase = "Failed"
 )
 
 type OutputType string
@@ -67,13 +74,15 @@ type OctoVaultSpec struct {
 	// +kubebuilder:validation:Required
 	OctoRepositoryRef LocalObjectRef `json:"octoRepositoryRef"`
 
-	// 저장소 이름: "org/repo" 사용
-	// +kubebuilder:validation:Pattern=^([A-Za-z0-9_.-]+)(\/[A-Za-z0-9_.-]+)?$
+	// 저장소 이름: "repo" 또는 "owner/repo". owner 는 "." 로 시작할 수 없고 39자 이하이며, 저장소 이름은 "." 나 ".." 일 수 없다
+	// (internal/github 의 OwnerNamePattern, RepositoryNamePattern 과 같은 규칙).
+	// +kubebuilder:validation:Pattern=`^([A-Za-z0-9_-][A-Za-z0-9_.-]{0,38}\/)?([A-Za-z0-9_-][A-Za-z0-9_.-]*|\.[A-Za-z0-9_-][A-Za-z0-9_.-]*|\.\.[A-Za-z0-9_.-]+)$`
 	Repository string `json:"repository"`
 
-	// values.yaml 위치 ("path/to/values.yaml")
+	// values.yaml 위치 ("path/to/values.yaml"). 빈 세그먼트("a//b")와 "." 나 ".." 세그먼트는 쓸 수 없다.
+	// GitHub 은 요청 경로의 ".." 를 정규화하므로, 허용하면 다른 저장소의 파일을 가리킬 수 있다.
 	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:Pattern=^.*\.ya?ml$
+	// +kubebuilder:validation:Pattern=`^\/?(([^\/.][^\/]*|\.[^\/.][^\/]*|\.\.[^\/]+)\/)*[^\/]*\.ya?ml$`
 	// +kubebuilder:validation:Required
 	Path string `json:"path"`
 
@@ -81,9 +90,15 @@ type OctoVaultSpec struct {
 	// +kubebuilder:validation:Pattern=^[A-Za-z0-9._\/\-]+$
 	GitRef string `json:"gitRef,omitempty"`
 
-	// 적용 대상 리소스 이름/네임스페이스
+	// 적용 대상 리소스 이름/네임스페이스. ConfigMap/Secret 이름이므로 DNS-1123 subdomain 이어야 한다(253자 이하,
+	// 소문자, 숫자, '-', '.'). 다른 이름은 API 서버가 대상을 만들 때 거부해, 받아 두어도 동기화되지 않는다.
 	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	TargetName string `json:"targetName"`
+
+	// TargetNamespace Deprecated: 대상은 언제나 OctoVault 의 네임스페이스에 만든다. 호환을 위해 비었거나 그
+	// 네임스페이스와 같은 값만 받고, 다른 값이면 InvalidTargetNamespace 로 실패한다. 지우는 것을 권한다.
 	// +optional
 	TargetNamespace string `json:"targetNamespace,omitempty"`
 
@@ -95,28 +110,29 @@ type OctoVaultSpec struct {
 	// +optional
 	// +kubebuilder:default="5m"
 	// +kubebuilder:validation:Pattern=^([0-9]+(s|m|h))+$
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="pollInterval is out of range"
 	PollInterval string `json:"pollInterval,omitempty"`
 }
 
 // OctoVaultStatus defines the observed state of OctoVault.
 type OctoVaultStatus struct {
+	// ObservedGeneration 이 status 를 계산한 OctoVault 의 metadata.generation.
+	// metadata.generation 과 다르면 status 가 아직 최신 spec 을 반영하지 않은 것이다.
 	// +optional
-	Phase string `json:"phase,omitempty"`
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
 	// +optional
-	Message string `json:"message,omitempty"`
+	Phase OctoVaultPhase `json:"phase,omitempty"`
 
-	// +optional
-	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	ReconcileStatus `json:",inline"`
 
+	// LastSyncedTime 지금의 동기화 결과(리비전, 대상, 외부 참조, Ready)를 처음 기록한 시각. 같은 결과를
+	// 다시 확인한 poll 에서는 바뀌지 않는다. 실패해도 지우지 않는다(마지막으로 성공한 결과의 시각).
 	// +optional
 	LastSyncedTime *metav1.Time `json:"lastSyncedTime,omitempty"`
 
 	// +optional
 	ObservedRevision string `json:"observedRevision,omitempty"`
-
-	// +optional
-	AppliedDataHash string `json:"appliedDataHash,omitempty"`
 
 	// +optional
 	ResolvedType string `json:"resolvedType,omitempty"` // ConfigMap | Secret
@@ -136,13 +152,15 @@ type OctoVaultStatus struct {
 	// +optional
 	ExternalRefs []ExternalRefStatus `json:"externalRefs,omitempty"`
 
-	// 출력용 요약 문자열 (printer column)
+	// ExternalRefsSummary 외부 참조를 한 줄로 요약한 것(key=name@버전[stage]; ...). kubectl get -o wide 의
+	// External 열에 보인다. 자세한 값은 externalRefs 에 있다.
 	// +optional
 	ExternalRefsSummary string `json:"externalRefsSummary,omitempty"`
 }
 
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Namespaced,shortName=ov;ovl
+// +kubebuilder:metadata:annotations="octovault.it/schema-revision=5"
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="OctoRepositoryRef",type=string,JSONPath=`.spec.octoRepositoryRef.name`
 // +kubebuilder:printcolumn:name="Repo",type=string,JSONPath=`.spec.repository`
@@ -151,6 +169,9 @@ type OctoVaultStatus struct {
 // +kubebuilder:printcolumn:name="Target",type=string,JSONPath=`.spec.targetName`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Rev",type=string,JSONPath=`.status.observedRevision`
+// +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
+// +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].reason`
+// +kubebuilder:printcolumn:name="External",type=string,JSONPath=`.status.externalRefsSummary`,priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // OctoVault is the Schema for the octovaults API
 type OctoVault struct {
@@ -175,9 +196,4 @@ type OctoVaultList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []OctoVault `json:"items"`
-}
-
-func init() {
-
-	SchemeBuilder.Register(&OctoVault{}, &OctoVaultList{})
 }

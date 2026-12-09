@@ -3,7 +3,8 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    controller-gen.kubebuilder.io/version: v0.18.0
+    controller-gen.kubebuilder.io/version: v0.23.0
+    octovault.it/schema-revision: "5"
   name: octovaults.octovault.it
 spec:
   group: octovault.it
@@ -38,6 +39,16 @@ spec:
       type: string
     - jsonPath: .status.observedRevision
       name: Rev
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].reason
+      name: Reason
+      type: string
+    - jsonPath: .status.externalRefsSummary
+      name: External
+      priority: 1
       type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
@@ -74,15 +85,21 @@ spec:
                 description: GitHub 자격 증명 소스 (OctoRepository)
                 properties:
                   name:
+                    description: Name 가리키는 객체(OctoRepository)의 이름. DNS-1123 subdomain
+                      이다(253자 이하, 소문자, 숫자, '-', '.').
+                    maxLength: 253
                     minLength: 1
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                     type: string
                 required:
                 - name
                 type: object
               path:
-                description: values.yaml 위치 ("path/to/values.yaml")
+                description: |-
+                  values.yaml 위치 ("path/to/values.yaml"). 빈 세그먼트("a//b")와 "." 나 ".." 세그먼트는 쓸 수 없다.
+                  GitHub 은 요청 경로의 ".." 를 정규화하므로, 허용하면 다른 저장소의 파일을 가리킬 수 있다.
                 minLength: 1
-                pattern: ^.*\.ya?ml$
+                pattern: ^\/?(([^\/.][^\/]*|\.[^\/.][^\/]*|\.\.[^\/]+)\/)*[^\/]*\.ya?ml$
                 type: string
               pollInterval:
                 default: 5m
@@ -94,15 +111,27 @@ spec:
                   PAT 한도(5000/h)를 빠르게 소모한다. 0 보다 크고 30s 보다 짧으면 30s 로 올려 쓴다.
                 pattern: ^([0-9]+(s|m|h))+$
                 type: string
+                x-kubernetes-validations:
+                - message: pollInterval is out of range
+                  rule: duration(self) >= duration('0s')
               repository:
-                description: '저장소 이름: "org/repo" 사용'
-                pattern: ^([A-Za-z0-9_.-]+)(\/[A-Za-z0-9_.-]+)?$
+                description: |-
+                  저장소 이름: "repo" 또는 "owner/repo". owner 는 "." 로 시작할 수 없고 39자 이하이며, 저장소 이름은 "." 나 ".." 일 수 없다
+                  (internal/github 의 OwnerNamePattern, RepositoryNamePattern 과 같은 규칙).
+                pattern: ^([A-Za-z0-9_-][A-Za-z0-9_.-]{0,38}\/)?([A-Za-z0-9_-][A-Za-z0-9_.-]*|\.[A-Za-z0-9_-][A-Za-z0-9_.-]*|\.\.[A-Za-z0-9_.-]+)$
                 type: string
               targetName:
-                description: 적용 대상 리소스 이름/네임스페이스
+                description: |-
+                  적용 대상 리소스 이름/네임스페이스. ConfigMap/Secret 이름이므로 DNS-1123 subdomain 이어야 한다(253자 이하,
+                  소문자, 숫자, '-', '.'). 다른 이름은 API 서버가 대상을 만들 때 거부해, 받아 두어도 동기화되지 않는다.
+                maxLength: 253
                 minLength: 1
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                 type: string
               targetNamespace:
+                description: |-
+                  TargetNamespace Deprecated: 대상은 언제나 OctoVault 의 네임스페이스에 만든다. 호환을 위해 비었거나 그
+                  네임스페이스와 같은 값만 받고, 다른 값이면 InvalidTargetNamespace 로 실패한다. 지우는 것을 권한다.
                 type: string
             required:
             - octoRepositoryRef
@@ -113,8 +142,6 @@ spec:
           status:
             description: status defines the observed state of OctoVault
             properties:
-              appliedDataHash:
-                type: string
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current
@@ -171,6 +198,9 @@ spec:
                   - type
                   type: object
                 type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
               externalRefs:
                 description: 외부 참조들의 현재 버전/스테이지 정보
                 items:
@@ -197,13 +227,28 @@ spec:
                   type: object
                 type: array
               externalRefsSummary:
-                description: 출력용 요약 문자열 (printer column)
+                description: |-
+                  ExternalRefsSummary 외부 참조를 한 줄로 요약한 것(key=name@버전[stage]; ...). kubectl get -o wide 의
+                  External 열에 보인다. 자세한 값은 externalRefs 에 있다.
+                type: string
+              lastHandledReconcileAt:
+                description: LastHandledReconcileAt 마지막으로 처리한 reconcile.octovault.it/requestedAt
+                  annotation 의 값.
                 type: string
               lastSyncedTime:
+                description: |-
+                  LastSyncedTime 지금의 동기화 결과(리비전, 대상, 외부 참조, Ready)를 처음 기록한 시각. 같은 결과를
+                  다시 확인한 poll 에서는 바뀌지 않는다. 실패해도 지우지 않는다(마지막으로 성공한 결과의 시각).
                 format: date-time
                 type: string
               message:
                 type: string
+              observedGeneration:
+                description: |-
+                  ObservedGeneration 이 status 를 계산한 OctoVault 의 metadata.generation.
+                  metadata.generation 과 다르면 status 가 아직 최신 spec 을 반영하지 않은 것이다.
+                format: int64
+                type: integer
               observedRef:
                 description: |-
                   ObservedRef 마지막 동기화에 쓴 git ref (spec.gitRef, 비었으면 GIT_REF).
@@ -212,6 +257,12 @@ spec:
               observedRevision:
                 type: string
               phase:
+                description: OctoVaultPhase OctoVault 동기화의 요약. 자세한 상태는 Ready condition
+                  에 있다.
+                enum:
+                - Pending
+                - Synced
+                - Failed
                 type: string
               resolvedType:
                 type: string

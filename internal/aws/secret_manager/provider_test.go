@@ -1,6 +1,10 @@
 package awssm
 
 import (
+	"github.com/stretchr/testify/require"
+
+	"github.com/octovault/octovault/internal/ttlcache"
+
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -13,9 +17,17 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	sm "github.com/aws/aws-sdk-go-v2/service/secretsmanager"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
 
-	"github.com/octovault/octovault/internal/aws/ttlcache"
+	dto "github.com/prometheus/client_model/go"
+
+	"github.com/octovault/octovault/internal/apierr"
+	"github.com/octovault/octovault/internal/aws/awserr"
+	"github.com/octovault/octovault/internal/aws/awssource"
+	"github.com/octovault/octovault/internal/aws/awstest"
+	"github.com/octovault/octovault/internal/extsrc"
+	ovmetrics "github.com/octovault/octovault/internal/metrics"
 )
 
 // ---- 테스트용 HTTP 클라이언트 ----
@@ -98,8 +110,8 @@ func httpResponse(status int, headers map[string]string, body any) *http.Respons
 	return resp
 }
 
-// 테스트용 Provider 생성 (실제 AWS 통신 없음)
-func newTestProvider(t *testing.T, fh *fakeHTTPClient, ttl time.Duration) *Provider {
+// 테스트용 Provider 생성 (실제 AWS 통신 없음). 운영과 같은 New 로 만든다.
+func newTestProvider(t *testing.T, fh *fakeHTTPClient, cache ttlcache.Config) *awssource.Source {
 	t.Helper()
 
 	cfg := aws.Config{
@@ -112,16 +124,12 @@ func newTestProvider(t *testing.T, fh *fakeHTTPClient, ttl time.Duration) *Provi
 		BaseEndpoint: aws.String("https://example.com"),
 	}
 
-	p := &Provider{
-		client: sm.NewFromConfig(cfg),
-		cache:  ttlcache.New[cacheEntry](ttl),
-	}
-	return p
+	return New(cfg, cache)
 }
 
 // ---- 테스트들 ----
 
-func TestGetSecret_String_CacheAndMeta(t *testing.T) {
+func TestFetch_String_CacheAndMeta(t *testing.T) {
 	fh := &fakeHTTPClient{
 		handlers: map[string]func(string) *http.Response{
 			"my/secret": func(_ string) *http.Response {
@@ -135,34 +143,34 @@ func TestGetSecret_String_CacheAndMeta(t *testing.T) {
 			},
 		},
 	}
-	p := newTestProvider(t, fh, time.Minute)
+	p := newTestProvider(t, fh, ttlcache.Config{TTL: time.Minute})
 
 	// 첫 호출: 네트워크(가짜) 사용
-	val, meta, err := p.GetSecret(context.Background(), "my/secret")
+	v, err := p.Fetch(context.Background(), extsrc.Ref{Name: "my/secret"})
 	if err != nil {
-		t.Fatalf("GetSecret failed: %v", err)
+		t.Fatalf("Fetch failed: %v", err)
 	}
-	if got, want := string(val), `{"hello":"world","foo":{"bar":"hierarchy"}}`; got != want {
+	if got, want := string(v.Data), `{"hello":"world","foo":{"bar":"hierarchy"}}`; got != want {
 		t.Fatalf("value mismatch: got %s want %s", got, want)
 	}
-	if meta.VersionID != "v-123" {
-		t.Fatalf("VersionID got %s", meta.VersionID)
+	if v.VersionID != "v-123" {
+		t.Fatalf("VersionID got %s", v.VersionID)
 	}
-	if len(meta.VersionStages) != 1 || meta.VersionStages[0] != "AWSCURRENT" {
-		t.Fatalf("VersionStages got %v", meta.VersionStages)
+	if len(v.VersionStages) != 1 || v.VersionStages[0] != "AWSCURRENT" {
+		t.Fatalf("VersionStages got %v", v.VersionStages)
 	}
 
 	// 두 번째 호출: 캐시 적중 → HTTP 호출은 1회여야 함
-	_, _, err = p.GetSecret(context.Background(), "my/secret")
+	_, err = p.Fetch(context.Background(), extsrc.Ref{Name: "my/secret"})
 	if err != nil {
-		t.Fatalf("GetSecret(2) failed: %v", err)
+		t.Fatalf("Fetch(2) failed: %v", err)
 	}
 	if calls := atomic.LoadInt32(&fh.calls); calls != 1 {
 		t.Fatalf("expected 1 http call, got %d", calls)
 	}
 }
 
-func TestGetSecret_Binary(t *testing.T) {
+func TestFetch_Binary(t *testing.T) {
 	// SecretBinary는 JSON 내 base64로 전달되며 SDK가 []byte로 디코딩해준다.
 	raw := []byte{0x00, 0x01, 0xFE, 0xFF, 'X', 'Y'}
 	fh := &fakeHTTPClient{
@@ -177,41 +185,48 @@ func TestGetSecret_Binary(t *testing.T) {
 			},
 		},
 	}
-	p := newTestProvider(t, fh, time.Minute)
+	p := newTestProvider(t, fh, ttlcache.Config{TTL: time.Minute})
 
-	val, meta, err := p.GetSecret(context.Background(), "bin/secret")
+	v, err := p.Fetch(context.Background(), extsrc.Ref{Name: "bin/secret"})
 	if err != nil {
-		t.Fatalf("GetSecret failed: %v", err)
+		t.Fatalf("Fetch failed: %v", err)
 	}
-	if !bytes.Equal(val, raw) {
-		t.Fatalf("binary mismatch: got %v want %v", val, raw)
+	if !bytes.Equal(v.Data, raw) {
+		t.Fatalf("binary mismatch: got %v want %v", v.Data, raw)
 	}
-	if meta.VersionID != "v-bin" {
-		t.Fatalf("meta.VersionID got %s", meta.VersionID)
+	if v.VersionID != "v-bin" {
+		t.Fatalf("v.VersionID got %s", v.VersionID)
 	}
 }
 
-func TestGetSecret_NotFound(t *testing.T) {
+func TestFetch_NotFound(t *testing.T) {
 	fh := &fakeHTTPClient{
 		defaultHandler: func(secretID string) *http.Response {
 			return httpResponse(400, map[string]string{
 				// AWS는 4xx에 x-amzn-ErrorType 헤더로 에러 타입을 전달
 				"x-amzn-errortype": "ResourceNotFoundException",
+				"x-amzn-RequestId": "req-not-found",
 			}, map[string]any{
 				"__type":  "ResourceNotFoundException",
 				"message": "not found",
 			})
 		},
 	}
-	p := newTestProvider(t, fh, time.Minute)
+	p := newTestProvider(t, fh, ttlcache.Config{TTL: time.Minute})
 
-	_, _, err := p.GetSecret(context.Background(), "no/such/secret")
+	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: "no/such/secret"})
 	if err == nil || !contains(err.Error(), "not found") {
 		t.Fatalf("expected not found error, got %v", err)
 	}
+
+	// status 에는 바뀌지 않는 요약만 가고, SDK 에러(RequestID 포함)는 로그용으로 체인에 남는다.
+	require.NotContains(t, err.Error(), "req-not-found")
+	require.ErrorAs(t, err, new(*types.ResourceNotFoundException))
+	require.Contains(t, apierr.Detail(err), "req-not-found")
+	require.False(t, apierr.IsTemporary(err))
 }
 
-func TestGetSecret_GenericServerError(t *testing.T) {
+func TestFetch_GenericServerError(t *testing.T) {
 	fh := &fakeHTTPClient{
 		handlers: map[string]func(string) *http.Response{
 			"oops": func(_ string) *http.Response {
@@ -221,135 +236,73 @@ func TestGetSecret_GenericServerError(t *testing.T) {
 			},
 		},
 	}
-	p := newTestProvider(t, fh, time.Minute)
+	p := newTestProvider(t, fh, ttlcache.Config{TTL: time.Minute})
 
-	_, _, err := p.GetSecret(context.Background(), "oops")
+	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: "oops"})
 	if err == nil || !contains(err.Error(), "get secret value") {
 		t.Fatalf("expected wrapped generic error, got %v", err)
 	}
 }
 
-func TestExtractJSONKey(t *testing.T) {
-	p := &Provider{}
-
-	src := []byte(`{
-		"hello": "world",
-		"foo": { "bar": "hierarchy", "n": 42 },
-		"arr": [1,2,3]
-	}`)
-
-	// 문자열
-	out, err := p.ExtractJSONKey(src, "foo.bar")
-	if err != nil {
-		t.Fatalf("ExtractJSONKey error: %v", err)
-	}
-	if got, want := string(out), "hierarchy"; got != want {
-		t.Fatalf("string extract mismatch: got %s want %s", got, want)
-	}
-
-	// 객체 → JSON 직렬화
-	out, err = p.ExtractJSONKey(src, "foo")
-	if err != nil {
-		t.Fatalf("ExtractJSONKey error: %v", err)
-	}
-	if got := string(out); !jsonEq(got, `{"bar":"hierarchy","n":42}`) {
-		t.Fatalf("object extract mismatch: got %s", got)
-	}
-
-	// 배열 → JSON 직렬화
-	out, err = p.ExtractJSONKey(src, "arr")
-	if err != nil {
-		t.Fatalf("ExtractJSONKey error: %v", err)
-	}
-	if got := string(out); !jsonEq(got, `[1,2,3]`) {
-		t.Fatalf("array extract mismatch: got %s", got)
-	}
-
-	// 오류 경로
-	if _, err = p.ExtractJSONKey(src, "foo.nope"); err == nil {
-		t.Fatalf("expected error for missing path")
-	}
-}
-
-func TestCacheExpiry(t *testing.T) {
-	// TTL이 짧을 때 만료 후 재호출되는지 확인
+// 200 이지만 본문이 JSON 이 아닌 응답(프록시의 HTML 등). 실제 SDK 가 만든 에러가 "200 OK" 가 아니라 본문 문제로
+// 요약되는지 본다.
+func TestFetch_UnreadableBody(t *testing.T) {
 	fh := &fakeHTTPClient{
 		handlers: map[string]func(string) *http.Response{
-			"ttl/secret": func(_ string) *http.Response {
-				return httpResponse(200, nil, map[string]any{
-					"Name":         "ttl/secret",
-					"SecretString": `"v"`,
-					"VersionId":    "v-ttl",
-				})
+			"html": func(_ string) *http.Response {
+				return httpResponse(200, nil, []byte("<html>proxy login</html>"))
 			},
 		},
 	}
-	p := newTestProvider(t, fh, 30*time.Millisecond)
+	p := newTestProvider(t, fh, ttlcache.Config{TTL: time.Minute})
 
-	// 1회 호출 → 네트워크
-	if _, _, err := p.GetSecret(context.Background(), "ttl/secret"); err != nil {
-		t.Fatalf("GetSecret failed: %v", err)
+	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: "html"})
+	if err == nil || !contains(err.Error(), "unexpected response body (200 OK)") {
+		t.Fatalf("expected an unexpected-body summary, got %v", err)
 	}
-	// 캐시 적중
-	if _, _, err := p.GetSecret(context.Background(), "ttl/secret"); err != nil {
-		t.Fatalf("GetSecret(2) failed: %v", err)
-	}
-	if calls := atomic.LoadInt32(&fh.calls); calls != 1 {
-		t.Fatalf("expected 1 http call before expiry, got %d", calls)
-	}
+}
 
-	// TTL 지나면 다시 호출
-	time.Sleep(40 * time.Millisecond)
-	if _, _, err := p.GetSecret(context.Background(), "ttl/secret"); err != nil {
-		t.Fatalf("GetSecret after expiry failed: %v", err)
+// 밀려난 항목 수는 이 provider 의 라벨로 지표에 나간다. 캐시 설정(TTL, 크기 한도)과 eviction 동작은 awssource 가
+// 검증한다.
+func TestEvictionsAreCountedUnderTheProviderName(t *testing.T) {
+
+	fh := &fakeHTTPClient{
+		defaultHandler: func(secretID string) *http.Response {
+			return httpResponse(200, nil, map[string]any{"Name": secretID, "SecretString": "v", "VersionId": "v-1"})
+		},
 	}
-	if calls := atomic.LoadInt32(&fh.calls); calls != 2 {
-		t.Fatalf("expected 2 http calls after expiry, got %d", calls)
+	p := newTestProvider(t, fh, ttlcache.Config{TTL: time.Minute, MaxEntries: 1})
+
+	value := func(c interface{ Write(*dto.Metric) error }) float64 {
+
+		var m dto.Metric
+		require.NoError(t, c.Write(&m))
+
+		return m.GetCounter().GetValue()
 	}
+	external := ovmetrics.ExternalCacheEvictionsTotal.WithLabelValues(extsrc.ProviderAwsSecretsManager)
+	before := value(external)
+
+	for _, name := range []string{"a", "b"} {
+		_, err := p.Fetch(context.Background(), extsrc.Ref{Name: name})
+		require.NoError(t, err)
+	}
+	require.Equal(t, before+1, value(external))
 }
 
 // ---- helpers ----
 
 func contains(s, sub string) bool { return bytes.Contains([]byte(s), []byte(sub)) }
 
-// JSON 동등성 비교(공백/필드순서 무시)
-func jsonEq(a, b string) bool {
-	var ja, jb any
-	if json.Unmarshal([]byte(a), &ja) != nil {
-		return false
-	}
-	if json.Unmarshal([]byte(b), &jb) != nil {
-		return false
-	}
-	return deepEqualJSON(ja, jb)
-}
+// IRSA 도 Pod Identity 도 없고 노드의 IMDS 에도 닿지 않으면 요청을 보내지 못한 영구 실패다. SDK 가 감싼 IMDS 의
+// 접속 거부를 네트워크 오류(일시적)로 보면 설정을 고칠 때까지 Ready=Unknown 이 이어진다.
+func TestFetch_NoCredentialsIsNotSent(t *testing.T) {
 
-func deepEqualJSON(a, b any) bool {
-	switch ta := a.(type) {
-	case map[string]any:
-		tb, ok := b.(map[string]any)
-		if !ok || len(ta) != len(tb) {
-			return false
-		}
-		for k, va := range ta {
-			vb, ok := tb[k]
-			if !ok || !deepEqualJSON(va, vb) {
-				return false
-			}
-		}
-		return true
-	case []any:
-		tb, ok := b.([]any)
-		if !ok || len(ta) != len(tb) {
-			return false
-		}
-		for i := range ta {
-			if !deepEqualJSON(ta[i], tb[i]) {
-				return false
-			}
-		}
-		return true
-	default:
-		return fmt.Sprintf("%v", a) == fmt.Sprintf("%v", b)
-	}
+	p := New(awstest.LoadDefaultConfig(t, config.WithRegion("us-east-1")), ttlcache.Config{TTL: time.Minute})
+
+	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: "s"})
+	require.ErrorContains(t, err, awserr.ErrNotSent)
+	require.False(t, apierr.IsTemporary(err))
+	require.True(t, apierr.IsNotSent(err), "not counted as a request to AWS")
+	require.Contains(t, apierr.Detail(err), "EC2 IMDS", "the cause stays available for logs")
 }

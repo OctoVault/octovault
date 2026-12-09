@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -13,16 +13,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// __analysis/2_METADATA.md > Red Task List > 2. mergeLabels / mergeAnnotations 순수 함수
-
 func TestMergeLabels(t *testing.T) {
-	// __analysis/2_METADATA.md > Red Task List > 2. mergeLabels / mergeAnnotations 순수 함수
 
 	t.Run("user map에 있는 키가 merged map에 포함됨", func(t *testing.T) {
 		system := map[string]string{"app.kubernetes.io/managed-by": "octovault"}
 		user := map[string]string{"team": "backend", "env": "prod"}
 
-		got := mergeLabels(system, user)
+		got := mergeMetadata(system, user)
 
 		assert.Equal(t, "backend", got["team"])
 		assert.Equal(t, "prod", got["env"])
@@ -32,7 +29,7 @@ func TestMergeLabels(t *testing.T) {
 		system := map[string]string{"app.kubernetes.io/managed-by": "octovault"}
 		user := map[string]string{"app.kubernetes.io/managed-by": "attacker"}
 
-		got := mergeLabels(system, user)
+		got := mergeMetadata(system, user)
 
 		assert.Equal(t, "octovault", got["app.kubernetes.io/managed-by"])
 	})
@@ -41,7 +38,7 @@ func TestMergeLabels(t *testing.T) {
 		system := map[string]string{"app.kubernetes.io/managed-by": "octovault"}
 
 		require.NotPanics(t, func() {
-			got := mergeLabels(system, nil)
+			got := mergeMetadata(system, nil)
 			assert.Equal(t, "octovault", got["app.kubernetes.io/managed-by"])
 		})
 	})
@@ -50,14 +47,14 @@ func TestMergeLabels(t *testing.T) {
 		user := map[string]string{"team": "backend"}
 
 		require.NotPanics(t, func() {
-			got := mergeLabels(nil, user)
+			got := mergeMetadata(nil, user)
 			assert.Equal(t, "backend", got["team"])
 		})
 	})
 
 	t.Run("system map과 user map 모두 nil이어도 panic 없이 빈 map 반환됨", func(t *testing.T) {
 		require.NotPanics(t, func() {
-			got := mergeLabels(nil, nil)
+			got := mergeMetadata(nil, nil)
 			assert.NotNil(t, got)
 		})
 	})
@@ -65,13 +62,12 @@ func TestMergeLabels(t *testing.T) {
 }
 
 func TestMergeAnnotations(t *testing.T) {
-	// __analysis/2_METADATA.md > Red Task List > 2. mergeLabels / mergeAnnotations 순수 함수
 
 	t.Run("user annotation이 merged map에 포함됨", func(t *testing.T) {
 		system := map[string]string{"octovault.it/owner": "default/my-ov"}
 		user := map[string]string{"foo": "bar", "team": "backend"}
 
-		got := mergeAnnotations(system, user)
+		got := mergeMetadata(system, user)
 
 		assert.Equal(t, "bar", got["foo"])
 		assert.Equal(t, "backend", got["team"])
@@ -81,7 +77,7 @@ func TestMergeAnnotations(t *testing.T) {
 		system := map[string]string{"octovault.it/owner": "default/my-ov"}
 		user := map[string]string{"octovault.it/owner": "injected"}
 
-		got := mergeAnnotations(system, user)
+		got := mergeMetadata(system, user)
 
 		assert.Equal(t, "default/my-ov", got["octovault.it/owner"])
 	})
@@ -90,7 +86,7 @@ func TestMergeAnnotations(t *testing.T) {
 		system := map[string]string{"reconcile.octovault.it/data-hash": "sha256abc"}
 
 		require.NotPanics(t, func() {
-			got := mergeAnnotations(system, nil)
+			got := mergeMetadata(system, nil)
 			assert.Equal(t, "sha256abc", got["reconcile.octovault.it/data-hash"])
 		})
 	})
@@ -99,7 +95,7 @@ func TestMergeAnnotations(t *testing.T) {
 		user := map[string]string{"foo": "bar"}
 
 		require.NotPanics(t, func() {
-			got := mergeAnnotations(nil, user)
+			got := mergeMetadata(nil, user)
 			assert.Equal(t, "bar", got["foo"])
 		})
 	})
@@ -108,7 +104,7 @@ func TestMergeAnnotations(t *testing.T) {
 		system := map[string]string{}
 		user := map[string]string{"empty-val": ""}
 
-		got := mergeAnnotations(system, user)
+		got := mergeMetadata(system, user)
 
 		val, ok := got["empty-val"]
 		assert.True(t, ok)
@@ -127,7 +123,7 @@ func TestMergeMap_DropsReservedUserKeys(t *testing.T) {
 		"notoctovault.it/key":              "ok",
 	}
 
-	got := mergeMap(map[string]string{"reconcile.octovault.it/data-hash": "real"}, user)
+	got := mergeMetadata(map[string]string{"reconcile.octovault.it/data-hash": "real"}, user)
 
 	assert.Equal(t, map[string]string{
 		"reconcile.octovault.it/data-hash": "real",
@@ -155,8 +151,9 @@ spec:
       value: bar
 `)
 
-	rec, _, ov := newUpdateMetaReconciler(t, path, &staticFetcher{files: map[string][]byte{path: values}, rev: "rev1"})
-	recorder := rec.Recorder.(*record.FakeRecorder)
+	fx := newFixture(t, withValues(path, values))
+	rec, ov := fx.rec, fx.ov
+	recorder := rec.Recorder.(*events.FakeRecorder)
 	req := reconcile.Request{NamespacedName: client.ObjectKey{Name: ov.Name, Namespace: ov.Namespace}}
 
 	warnings := func() int {

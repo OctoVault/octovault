@@ -1,0 +1,490 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "octovault chart values",
+  "description": "Types and ranges of the chart values. No key is required: a key missing from an older release (helm upgrade --reuse-values) renders the chart default. Unknown keys are allowed, so values left over from older chart versions do not fail an upgrade.",
+  "type": "object",
+  "properties": {
+    "image": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": "string"
+        },
+        "tag": {
+          "description": "Empty means v<appVersion>. A number (e.g. a numeric build tag from --set image.tag=20241207) is rendered as written.",
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "pullPolicy": {
+          "type": "string",
+          "enum": [
+            "Always",
+            "IfNotPresent",
+            "Never"
+          ]
+        }
+      }
+    },
+    "imagePullSecrets": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "nameOverride": {
+      "type": "string"
+    },
+    "fullnameOverride": {
+      "type": "string"
+    },
+    "replicaCount": {
+      "description": "0 scales the controller down. More than 1 needs leaderElection.enabled.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "terminationGracePeriodSeconds": {
+      "description": "Must exceed the controller's 25s graceful shutdown timeout.",
+      "type": "integer",
+      "minimum": 26
+    },
+    "leaderElection": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "serviceAccount": {
+      "type": "object",
+      "properties": {
+        "create": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "annotations": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      }
+    },
+    "rbac": {
+      "type": "object",
+      "properties": {
+        "create": {
+          "type": "boolean"
+        }
+      }
+    },
+    "resources": {
+      "type": "object"
+    },
+    "nodeSelector": {
+      "type": "object"
+    },
+    "tolerations": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "affinity": {
+      "type": "object"
+    },
+    "podSecurityContext": {
+      "description": "Missing or null falls back to the restricted defaults; enabled: false renders no securityContext (see octovault.securityContext).",
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "securityContext": {
+      "description": "Missing or null falls back to the restricted defaults; enabled: false renders no securityContext (see octovault.securityContext).",
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "controller": {
+      "type": "object",
+      "properties": {
+        "metrics": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "secure": {
+              "type": "boolean"
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            }
+          }
+        },
+        "probes": {
+          "type": "object",
+          "properties": {
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "healthz": {
+              "description": "Deprecated: use port. Accepted only as \":<port>\".",
+              "type": "string",
+              "pattern": "^:[0-9]+$"
+            }
+          }
+        },
+        "logging": {
+          "type": "object",
+          "properties": {
+            "level": {
+              "anyOf": [
+                {"type": "string", "enum": ["debug", "info", "error"]},
+                {"type": "string", "pattern": "^[1-9][0-9]*$"},
+                {"type": "integer", "minimum": 1}
+              ]
+            },
+            "format": {
+              "type": "string",
+              "enum": ["json", "console"]
+            }
+          }
+        },
+        "enableHTTP2": {
+          "type": "boolean"
+        },
+        "extraArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "env": {
+          "description": "Only the keys listed here. Tenant boundaries go in controller.tenancy, NCP in controller.ncp, any other variable in controller.extraEnv.",
+          "type": "object",
+          "properties": {
+            "MAX_WORKERS": {
+              "description": "Workers per controller. \"\" uses the controller default, 1. A --max-workers flag in controller.extraArgs takes precedence.",
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[\\t\\n\\v\\f\\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*(\\+?0*[1-9][0-9]*)?[\\t\\n\\v\\f\\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*$"
+                }
+              ]
+            },
+            "GIT_CRED_TTL": {
+              "description": "A Go duration such as 90s or 10m, greater than zero. \"\" uses the controller default.",
+              "type": "string",
+              "pattern": "^\\s*((([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))*([0-9]*[1-9][0-9]*(\\.[0-9]*)?|[0-9]*\\.[0-9]*[1-9][0-9]*)(ns|us|µs|μs|ms|s|m|h)(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))*)?\\s*$"
+            },
+            "GIT_API_URL": {
+              "description": "An https URL with a host and no credentials, query or fragment, such as https://ghe.example.com/api/v3. \"\" uses https://api.github.com.",
+              "type": "string",
+              "pattern": "^[\\t\\n\\v\\f\\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*([Hh][Tt][Tt][Pp][Ss]://((([-A-Za-z0-9._~!\"$&'()*+,;<=>\\]]|%(25|[89A-Fa-f][0-9A-Fa-f])|[^\\x00-\\x7f])*([-A-Za-z0-9._~!\"$&'()*+,;<=>\\]]|%(25|[89A-Fa-f][0-9A-Fa-f])|[^\\x00-\\x7f\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000])|\\[(([0-9A-Fa-f]{1,4}:){6}([0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|::([0-9A-Fa-f]{1,4}:){5}([0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|([0-9A-Fa-f]{1,4})?::([0-9A-Fa-f]{1,4}:){4}([0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(([0-9A-Fa-f]{1,4}:)?[0-9A-Fa-f]{1,4})?::([0-9A-Fa-f]{1,4}:){3}([0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(([0-9A-Fa-f]{1,4}:){0,2}[0-9A-Fa-f]{1,4})?::([0-9A-Fa-f]{1,4}:){2}([0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(([0-9A-Fa-f]{1,4}:){0,3}[0-9A-Fa-f]{1,4})?::[0-9A-Fa-f]{1,4}:([0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(([0-9A-Fa-f]{1,4}:){0,4}[0-9A-Fa-f]{1,4})?::([0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(([0-9A-Fa-f]{1,4}:){0,5}[0-9A-Fa-f]{1,4})?::[0-9A-Fa-f]{1,4}|(([0-9A-Fa-f]{1,4}:){0,6}[0-9A-Fa-f]{1,4})?::)(%25([-A-Za-z0-9._~!\"$&'()*+,:;<=>\\]]|%(2[0-2]|2[4-9A-Ea-e]|3[0-9A-Ea-e]|4[1-9A-Fa-f]|5[0-9ABDFabdf]|6[1-9A-Fa-f]|7[0-9Aa]|7[Ee])|[^\\x00-\\x7f])+)?\\])(:[0-9]*(/(([^\\x00-\\x1f\\x7f?#%]|%[0-9A-Fa-f]{2})*([^\\x00-\\x20\\x7f?#%\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]|%[0-9A-Fa-f]{2}))?)?|/(([^\\x00-\\x1f\\x7f?#%]|%[0-9A-Fa-f]{2})*([^\\x00-\\x20\\x7f?#%\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]|%[0-9A-Fa-f]{2}))?)?|([-A-Za-z0-9._~!\"$&'()*+,;<=>\\]]|%(25|[89A-Fa-f][0-9A-Fa-f])|[^\\x00-\\x7f])+(:[0-9]*(/(([^\\x00-\\x1f\\x7f?#%]|%[0-9A-Fa-f]{2})*([^\\x00-\\x20\\x7f?#%\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]|%[0-9A-Fa-f]{2}))?)?|/(([^\\x00-\\x1f\\x7f?#%]|%[0-9A-Fa-f]{2})*([^\\x00-\\x20\\x7f?#%\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]|%[0-9A-Fa-f]{2}))?)))?[\\t\\n\\v\\f\\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*$"
+            },
+            "GIT_REF": {
+              "description": "A git ref of letters, digits, '.', '_', '/' and '-' (the rule of OctoVault spec.gitRef). \"\" uses each repository's default branch.",
+              "type": [
+                "string",
+                "number"
+              ],
+              "pattern": "^[\\t\\n\\v\\f\\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*([A-Za-z0-9._/-]+)?[\\t\\n\\v\\f\\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*$"
+            },
+            "GIT_REVISION_FROM_COMMIT": {
+              "description": "true or false; a string \"true\"/\"false\" (any case, e.g. from --set-string) is accepted too.",
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\s*([Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee])?\\s*$"
+                }
+              ]
+            },
+            "AWS_REGION": {
+              "type": [
+                "string",
+                "number"
+              ]
+            },
+            "AWS_SM_TTL": {
+              "description": "A Go duration such as 90s or 10m, greater than zero. \"\" uses the controller default.",
+              "type": "string",
+              "pattern": "^\\s*((([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))*([0-9]*[1-9][0-9]*(\\.[0-9]*)?|[0-9]*\\.[0-9]*[1-9][0-9]*)(ns|us|µs|μs|ms|s|m|h)(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))*)?\\s*$"
+            },
+            "AWS_PS_TTL": {
+              "description": "A Go duration such as 90s or 10m, greater than zero. \"\" uses the controller default.",
+              "type": "string",
+              "pattern": "^\\s*((([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))*([0-9]*[1-9][0-9]*(\\.[0-9]*)?|[0-9]*\\.[0-9]*[1-9][0-9]*)(ns|us|µs|μs|ms|s|m|h)(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))*)?\\s*$"
+            },
+            "AWS_CACHE_MAX_ENTRIES": {
+              "description": "Entries per AWS lookup cache, at most 100000. \"\" uses the controller default.",
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 100000
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[\\t\\n\\v\\f\\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*(\\+?0*([1-9][0-9]{0,4}|100000))?[\\t\\n\\v\\f\\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*$"
+                }
+              ]
+            },
+            "GIT_SCHEMA_FILE": {
+              "description": "Removed: the controller no longer reads it. Accepted and not rendered, so helm upgrade --reuse-values from an older release still renders."
+            }
+          },
+          "$comment": "No additionalProperties: false. The template rejects unknown keys and names where each one goes (controller.tenancy, controller.ncp or controller.extraEnv); the schema would reject them first with a message that does not."
+        },
+        "ncp": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "description": "true or false; a string \"true\"/\"false\" (any case, e.g. from --set-string) is accepted too.",
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\s*([Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee])?\\s*$"
+                }
+              ]
+            },
+            "ttl": {
+              "description": "A Go duration such as 90s or 10m, greater than zero. \"\" uses the controller default.",
+              "type": "string",
+              "pattern": "^\\s*((([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))*([0-9]*[1-9][0-9]*(\\.[0-9]*)?|[0-9]*\\.[0-9]*[1-9][0-9]*)(ns|us|µs|μs|ms|s|m|h)(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))*)?\\s*$"
+            },
+            "cacheMaxEntries": {
+              "description": "Entries in the NCP value cache, at most 100000. \"\" uses the controller default.",
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 100000
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[\\t\\n\\v\\f\\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*(\\+?0*([1-9][0-9]{0,4}|100000))?[\\t\\n\\v\\f\\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*$"
+                }
+              ]
+            },
+            "credentials": {
+              "type": "object",
+              "properties": {
+                "existingSecret": {
+                  "type": "string"
+                },
+                "accessKeyKey": {
+                  "type": "string"
+                },
+                "secretKeyKey": {
+                  "type": "string"
+                },
+                "mountPath": {
+                  "type": "string"
+                }
+              }
+            },
+            "podIdentity": {
+              "description": "true or false; a string \"true\"/\"false\" (any case, e.g. from --set-string) is accepted too.",
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\s*([Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee])?\\s*$"
+                }
+              ]
+            },
+            "useServerRole": {
+              "description": "true or false; a string \"true\"/\"false\" (any case, e.g. from --set-string) is accepted too.",
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\s*([Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee])?\\s*$"
+                }
+              ]
+            }
+          }
+        },
+        "tenancy": {
+          "type": "object",
+          "properties": {
+            "requireAllowedNamespaces": {
+              "description": "true or false; a string \"true\"/\"false\" (any case, e.g. from --set-string) is accepted too.",
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\s*([Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee])?\\s*$"
+                }
+              ]
+            },
+            "requireExternalSecretAllowlist": {
+              "description": "true or false; a string \"true\"/\"false\" (any case, e.g. from --set-string) is accepted too.",
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\s*([Tt][Rr][Uu][Ee]|[Ff][Aa][Ll][Ss][Ee])?\\s*$"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "extraEnv": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "value": {
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null"
+                ],
+                "description": "null (value: left empty) renders an empty value."
+              },
+              "valueFrom": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "extraVolumeMounts": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "extraVolumes": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "prometheus": {
+      "type": "object",
+      "properties": {
+        "serviceMonitor": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "labels": {
+              "type": "object"
+            },
+            "interval": {
+              "type": "string"
+            },
+            "scrapeTimeout": {
+              "type": "string"
+            },
+            "scheme": {
+              "description": "\"\" leaves the field out (prometheus-operator default).",
+              "type": "string",
+              "enum": [
+                "http",
+                "https",
+                ""
+              ]
+            },
+            "tlsConfig": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "properties": {
+        "existingSecret": {
+          "type": "string"
+        },
+        "certPath": {
+          "type": "string"
+        },
+        "readerSubjects": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "kubeStateMetrics": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "namespace": {
+              "description": "kube-state-metrics' namespace; empty: the release namespace.",
+              "type": "string",
+              "pattern": "^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)?$"
+            },
+            "subjects": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    }
+  }
+}

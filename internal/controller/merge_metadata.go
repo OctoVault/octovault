@@ -5,13 +5,12 @@ import (
 	"sort"
 	"strings"
 
-	corev1 "k8s.io/api/core/v1"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
-
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 )
 
-func mergeMap(system, user map[string]string) map[string]string {
+// mergeMetadata 사용자 라벨(또는 어노테이션)과 컨트롤러의 시스템 값을 합친다. 같은 키는 시스템 값이 이기고,
+// 사용자 값 가운데 octovault.it 도메인 키(isReservedKey)는 버린다. 라벨과 어노테이션에 같은 규칙을 쓴다.
+func mergeMetadata(system, user map[string]string) map[string]string {
 
 	result := make(map[string]string)
 
@@ -47,20 +46,6 @@ func isReservedKey(k string) bool {
 	return prefix == "octovault.it" || strings.HasSuffix(prefix, ".octovault.it")
 }
 
-// mergeLabels merges user-defined labels with system labels.
-// System labels always take precedence over user-defined labels.
-// User keys in the reserved octovault.it domain are dropped.
-func mergeLabels(system, user map[string]string) map[string]string {
-	return mergeMap(system, user)
-}
-
-// mergeAnnotations merges user-defined annotations with system annotations.
-// System annotations always take precedence over user-defined annotations.
-// User keys in the reserved octovault.it domain are dropped.
-func mergeAnnotations(system, user map[string]string) map[string]string {
-	return mergeMap(system, user)
-}
-
 // reservedKeysIn values.yaml 의 라벨/어노테이션 중 무시되는 octovault.it 키를 정렬해 돌려준다.
 func reservedKeysIn(labels, annotations map[string]string) []string {
 
@@ -83,21 +68,16 @@ func reservedKeysIn(labels, annotations map[string]string) []string {
 // 같은 OctoVault 의 같은 키 목록은 한 번만 알리고, 키가 사라지면 기록을 지운다.
 func (r *OctoVaultReconciler) warnReservedKeys(ctx context.Context, ov *octovaultv1alpha1.OctoVault, doc valuesDoc) {
 
-	uid := string(ov.UID)
-	keys := reservedKeysIn(doc.Metadata.Labels, doc.Metadata.Annotations)
-	if len(keys) == 0 {
+	joined := strings.Join(reservedKeysIn(doc.Metadata.Labels, doc.Metadata.Annotations), ",")
 
-		r.reservedWarned.Delete(uid)
-		return
-	}
+	r.warnOnce(ctx, ov, func(s *objectState) *string { return &s.warnedReservedKeys }, joined, func() warning {
 
-	joined := strings.Join(keys, ",")
-	if prev, seen := r.reservedWarned.Swap(uid, joined); seen && prev == joined {
-
-		return
-	}
-
-	logf.FromContext(ctx).Info("values.yaml sets keys reserved for the controller; they are ignored", "keys", joined)
-	r.Recorder.Eventf(ov, corev1.EventTypeWarning, "ReservedKeysIgnored",
-		"values.yaml metadata keys in the octovault.it domain are reserved for the controller and were ignored: %s", joined)
+		return warning{
+			log:    "values.yaml sets keys reserved for the controller; they are ignored",
+			kv:     []any{"keys", joined},
+			reason: octovaultv1alpha1.EventReasonReservedKeysIgnored,
+			note: "values.yaml metadata keys in the octovault.it domain are reserved for the controller and were " +
+				"ignored: " + joined,
+		}
+	})
 }

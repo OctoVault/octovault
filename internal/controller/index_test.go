@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
@@ -44,24 +43,13 @@ func TestIndex_FindOreposBySecretName(t *testing.T) {
 	cl := fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithObjects(orepo1, orepo2).
-		// ★ 인덱스 등록: spec.credentialsRef.index  (값: "<ns>/<name>")
-		WithIndex(&octovaultv1alpha1.OctoRepository{}, "spec.credentialsRef.index",
-			func(obj client.Object) []string {
-				o := obj.(*octovaultv1alpha1.OctoRepository)
-				ns := strings.TrimSpace(o.Spec.CredentialsRef.Namespace)
-				name := strings.TrimSpace(o.Spec.CredentialsRef.Name)
-				if ns == "" || name == "" {
-					return nil
-				}
-				return []string{ns + "/" + name}
-			},
-		).
+		WithIndex(&octovaultv1alpha1.OctoRepository{}, IndexCredentialsRef, credentialsRefKey).
 		Build()
 
 	// "ns/sec-b" 를 참조하는 OctoRepository만 조회
 	var list octovaultv1alpha1.OctoRepositoryList
 	err := cl.List(ctx, &list,
-		client.MatchingFields{"spec.credentialsRef.index": "ns/sec-b"},
+		client.MatchingFields{IndexCredentialsRef: "ns/sec-b"},
 	)
 	require.NoError(t, err)
 	require.Len(t, list.Items, 1)
@@ -70,7 +58,7 @@ func TestIndex_FindOreposBySecretName(t *testing.T) {
 	// 존재하지 않는 Secret 키 조회 → 0
 	list = octovaultv1alpha1.OctoRepositoryList{}
 	err = cl.List(ctx, &list,
-		client.MatchingFields{"spec.credentialsRef.index": "nsX/sec-x"},
+		client.MatchingFields{IndexCredentialsRef: "nsX/sec-x"},
 	)
 	require.NoError(t, err)
 	require.Len(t, list.Items, 0)
@@ -79,4 +67,41 @@ func TestIndex_FindOreposBySecretName(t *testing.T) {
 	var got octovaultv1alpha1.OctoRepository
 	require.NoError(t, cl.Get(ctx, client.ObjectKey{Name: "a"}, &got))
 	require.Equal(t, "github.com/org1", got.Spec.Organization)
+}
+
+// recordingReader 받은 Get 의 키를 기록한다.
+type recordingReader struct {
+	client.Reader
+	keys []client.ObjectKey
+}
+
+func (r *recordingReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object,
+	opts ...client.GetOption) error {
+
+	r.keys = append(r.keys, key)
+
+	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
+// 자격증명 Secret 의 인덱스 키(Secret 이 바뀌면 깨울 OctoRepository 를 찾는 키)와 토큰을 읽는 키는 같은 값이다.
+// 이전에는 인덱스만 공백을 떼서, 공백이 든 참조("team-a ")는 Secret 이벤트로 깨어나도 Get 이 다른 키를 찾아
+// CredentialsNotFound 로 남았다.
+func TestCredentialsKey_IndexAndReaderAgree(t *testing.T) {
+
+	for _, ref := range []octovaultv1alpha1.NamespacedObjectRef{
+		{Namespace: "team-a", Name: "pat"},
+		{Namespace: "team-a ", Name: " pat"},
+	} {
+
+		orepo := &octovaultv1alpha1.OctoRepository{
+			ObjectMeta: metav1.ObjectMeta{Name: "orepo"},
+			Spec:       octovaultv1alpha1.OctoRepositorySpec{CredentialsRef: ref},
+		}
+		rec := &recordingReader{Reader: newFakeClient(t)}
+		_, err := repositoryToken(context.Background(), rec, orepo)
+		require.Error(t, err)
+		require.Len(t, rec.keys, 1)
+
+		require.Equal(t, []string{rec.keys[0].String()}, credentialsRefKey(orepo), "%+v", ref)
+	}
 }

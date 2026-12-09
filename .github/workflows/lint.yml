@@ -4,43 +4,25 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   lint:
     name: Run on Ubuntu
     runs-on: ubuntu-latest
     steps:
       - name: Clone the code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
+      # go.mod 의 toolchain 줄을 쓴다. 로컬, CI, 이미지가 같은 Go 로 빌드하고 검사한다.
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
-          go-version: 1.24
+          go-version-file: go.mod
 
-      - name: Cache Go build
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
-          restore-keys: |
-            ${{ runner.os }}-go-
-
-      - name: Install tools (controller-gen, kustomize)
-        run: |
-          go install sigs.k8s.io/controller-tools/cmd/controller-gen@v0.18.0
-          go install sigs.k8s.io/kustomize/kustomize/v5@v5.4.3
-          echo "$HOME/go/bin" >> $GITHUB_PATH
-
-      - name: Setup envtest
-        run: |
-          go install sigs.k8s.io/controller-runtime/tools/setup-envtest@latest
-          echo "$HOME/go/bin" >> $GITHUB_PATH
-          K8S_VERSION="1.33.0"
-          echo "KUBEBUILDER_ASSETS=$(setup-envtest use ${K8S_VERSION} -p path)" >> $GITHUB_ENV
-
+      # golangci-lint 버전과 검사에 쓰는 toolchain 은 Makefile 이 정한다(GOLANGCI_LINT_VERSION, LINT_GOTOOLCHAIN).
       - name: Run linter
-        uses: golangci/golangci-lint-action@v8
-        with:
-          version: v2.1.6
+        run: make lint

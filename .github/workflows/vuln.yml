@@ -1,0 +1,32 @@
+name: Vulnerability scan
+
+# 새 취약점은 코드가 바뀌지 않아도 공개되므로 PR 마다와 함께 매주 검사한다.
+# govulncheck 는 실제로 호출하는 코드에 닿는 취약점만 실패로 본다(표준 라이브러리 포함).
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  schedule:
+    - cron: "0 1 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  govulncheck:
+    name: govulncheck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+
+      - name: Run govulncheck
+        run: make vulncheck

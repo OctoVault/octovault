@@ -1,6 +1,8 @@
 image:
   repository: ghcr.io/octovault/octovault-operator
-  tag: v0.0.3-rc2
+  # Empty: v<appVersion>, the image the release workflow builds from the same tag as this chart.
+  # Set it only to run a different build; the chart's settings may then not match what that controller reads.
+  tag: ""
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 
@@ -8,6 +10,8 @@ nameOverride: "octovault"
 fullnameOverride: "octovault"
 
 replicaCount: 1
+# 종료 신호 뒤 컨트롤러가 진행 중인 reconcile 을 기다리는 시간(25s)보다 길어야 한다.
+terminationGracePeriodSeconds: 30
 leaderElection:
   enabled: true
 
@@ -31,6 +35,31 @@ nodeSelector: {}
 tolerations: []
 affinity: {}
 
+# Pod and container securityContext. The defaults meet the "restricted" Pod Security Standard and match
+# config/manager/manager.yaml. The image already runs as the distroless nonroot user (65532), and the controller
+# writes nothing to its filesystem (the self-signed metrics certificate is kept in memory), so the root filesystem
+# can be read-only.
+# - Override a field by setting it, remove one by setting it to null
+#   (e.g. --set securityContext.readOnlyRootFilesystem=null).
+# - enabled: false renders no securityContext at all, for platforms that assign their own (e.g. OpenShift SCC).
+# - A missing or null block (helm upgrade --reuse-values from a release that predates these settings, or an umbrella
+#   chart passing null) falls back to these defaults, so an upgrade never drops the hardening.
+# A custom image (image.repository/tag) must run as a numeric non-root UID and write only to mounted volumes.
+# Otherwise relax the matching fields, e.g. --set podSecurityContext.runAsNonRoot=null for an image that runs as
+# root, or --set securityContext.readOnlyRootFilesystem=null for one that writes to its filesystem.
+podSecurityContext:
+  enabled: true
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  enabled: true
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
 # Controller flags
 controller:
   metrics:
@@ -38,11 +67,19 @@ controller:
     secure: true           # true -> :8443(HTTPS), false -> :8080(HTTP)
     port: 8443
   probes:
-    healthz: ":8081"
+    port: 8081             # /healthz, /readyz
+  # zap 로그. level: debug | info | error | 양의 정수(자세할수록 큼). format: json | console.
+  logging:
+    level: info
+    format: json
   enableHTTP2: false
   extraArgs: []            # 추가 플래그
+  # 아래 키만 받는다. 다른 키는 렌더링이 실패한다: 테넌트 경계(REQUIRE_*)는 tenancy, NCP(NCP_*, NCLOUD_*)는 ncp,
+  # 그 밖의 변수는 extraEnv 로 넣는다.
   env:
-    # 컨트롤러 동시성 (컨트롤러가 동시에 처리할 작업 수)
+    # 컨트롤러 동시성 (컨트롤러가 동시에 처리할 작업 수). 양의 정수, "" 이면 컨트롤러 기본값 1.
+    # extraArgs 에 --max-workers 를 주면 그 값이 이 값보다 앞선다.
+    # TTL 은 0 보다 큰 Go duration(90s, 10m 등)이고 "" 이면 컨트롤러 기본값이다. 단위 없는 숫자(60)는 받지 않는다.
     MAX_WORKERS: 1
     # PAT 접근 권한 검증 결과를 신뢰하는 기간이자, OctoRepository 재검증 주기.
     # 이 주기당 GitHub 프로브 요청은 최대 1회 발생한다. 낮추면 rate limit 소모가 늘어난다.
@@ -51,19 +88,62 @@ controller:
     GIT_REF: "main" # empty if you want to use default branch
     # true 로 두면 observedRevision 을 커밋 SHA 로 기록하되 폴링마다 GitHub 요청이
     # 1개 추가된다. false 면 contents 응답에 포함된 blob SHA 를 그대로 쓴다.
+    # 커밋 조회가 실패해도 values 는 동기화된다(blob SHA 로 대신하지 않음). 적용할 내용이
+    # 그대로면 이전 revision 을 유지하고, 바뀌었으면 revision 을 "unresolved" 로 기록했다가
+    # 다음 조회가 성공하면 커밋 SHA 로 바꾼다. 그동안 Ready reason 은 RevisionUnresolved.
     GIT_REVISION_FROM_COMMIT: "false"
-    # values.yaml 과 함께 조회할 스키마 파일명. 비우면 요청하지 않는다.
-    # 스키마 검증기가 주입되기 전까지는 비워 둘 것. 현재 빌드에는 검증기가 없어 값을 넣어도
-    # 무시된다(시작 로그에 안내). 검증기를 붙인 뒤 지정하면 폴링마다 요청이 1개 추가된다.
-    # extraEnv 에 GIT_SCHEMA_FILE 을 함께 넣으면 env 가 중복되므로 둘 중 하나만 쓸 것.
-    GIT_SCHEMA_FILE: ""
     # Aws Secret Manager Configuration
     AWS_REGION: ""    # if empty, will use default region from aws sdk by itself (recommended)
     AWS_SM_TTL: "3m"
     AWS_PS_TTL: "3m"
-    AWS_CACHE_MAX_ENTRIES: "1024" # per provider; raise if octovault_aws_cache_evictions_total keeps growing
+    AWS_CACHE_MAX_ENTRIES: "1024" # per provider; raise if octovault_external_cache_evictions_total keeps growing
 
-  extraEnv: []             # [{name: FOO, value: BAR}, ...]
+  # NCP (Naver Cloud Platform) Secret Manager. Off unless enabled; when off nothing is sent to NCP.
+  # Only the Korea endpoint (https://ocapi-kr.ncloud.com/secretmanager) is supported and it is not configurable.
+  # When enabled with an invalid configuration (e.g. no credentials) the controller does not start.
+  # See README "NCP Secret Manager".
+  ncp:
+    enabled: false
+    ttl: "1m"
+    cacheMaxEntries: 1024
+    # Pick exactly one credential source (static keys, Pod Identity, or Server Role). Flags must be true or false.
+    # While enabled, NCP_SM_ENABLED, NCLOUD_* or NCP_USE_SERVER_ROLE in extraEnv (they would turn NCP off or change
+    # the credential source) and the volume name ncp-keys fail rendering. Other NCP_* keys in extraEnv override the
+    # values here.
+    credentials:
+      # Static keys from an existing Secret, mounted as a volume (not subPath) so a key rotation is picked up
+      # without a restart.
+      existingSecret: ""     # e.g. octovault-ncp-keys
+      accessKeyKey: accessKey
+      secretKeyKey: secretKey
+      mountPath: /var/run/secrets/ncp
+    # NKS Pod Identity (Kubernetes 1.36+, NKS Pod Identity Webhook add-on). Adds the
+    # nks.ncloud.com/pod-identity label to the pod; link the ServiceAccount to a Service Role in NCP.
+    # Namespace + ServiceAccount name must be 38 characters or fewer. Not yet verified end to end.
+    podIdentity: false
+    # VPC server Server Role through the instance metadata API. Opt-in because the metadata address and path are
+    # the same as AWS EC2 IMDS.
+    useServerRole: false
+
+  # Tenant boundaries. Both are off by default, which keeps the behavior of earlier releases.
+  # See README "Permissions & security" before turning them on: existing OctoRepositories without the matching
+  # lists stop syncing until the lists are added.
+  tenancy:
+    # true: an OctoRepository with an empty allowedNamespaces may not be used from any namespace
+    # (list "*" to allow all on purpose). Renders REQUIRE_ALLOWED_NAMESPACES=true.
+    requireAllowedNamespaces: false
+    # true: an external secret (AWS SM/PS, NCP) is fetched only if the OctoRepository's spec.externalSecrets has an
+    # entry for its provider whose pattern matches the name and whose namespaces include the OctoVault's namespace
+    # (pattern "**" with namespaces ["*"] allows all on purpose).
+    # Renders REQUIRE_EXTERNAL_SECRET_ALLOWLIST=true.
+    requireExternalSecretAllowlist: false
+
+  # 추가 env. [{name: FOO, value: BAR}, {name: BAZ, valueFrom: {secretKeyRef: {...}}}, ...]
+  # 차트가 만드는 env(위 env, ncp) 뒤에 쓴 순서대로 붙는다. 같은 이름이 있으면 그 자리에서 대신한다
+  # (이름당 한 번만 렌더링, 마지막 값이 이긴다). 예: GIT_REF 를 Secret/ConfigMap 에서 읽게 할 수 있다.
+  # $(VAR) 참조는 참조하는 변수 뒤에 오도록 차트가 순서를 맞춘다(순환 참조는 렌더링 실패).
+  # 항목의 키는 name 과 value 또는 valueFrom 하나만 쓸 수 있다.
+  extraEnv: []
   extraVolumeMounts: []
   extraVolumes: []
 
@@ -88,3 +168,16 @@ metrics:
   #   name: prometheus-k8s
   #   namespace: monitoring
   readerSubjects: []
+  # Object state (Ready status and reason, phase) as octovault_resource_info, exported by kube-state-metrics from the
+  # API server rather than by the controller. enabled renders the kube-state-metrics CustomResourceState config as a
+  # ConfigMap and, with rbac.create, a ClusterRole that may list and watch OctoVaults and OctoRepositories.
+  # See README "Status metrics".
+  kubeStateMetrics:
+    enabled: false
+    namespace: ""        # kube-state-metrics' namespace, where it can mount the ConfigMap; empty: the release namespace
+    # kube-state-metrics' ServiceAccount to bind the ClusterRole to, e.g.
+    # - kind: ServiceAccount
+    #   name: kube-prometheus-stack-kube-state-metrics
+    #   namespace: monitoring
+    # Leave empty when kube-state-metrics gets the permission another way (its chart's rbac.extraRules).
+    subjects: []

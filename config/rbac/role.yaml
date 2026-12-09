@@ -15,49 +15,44 @@ rules:
   - get
   - list
   - patch
-  - update
   - watch
 - apiGroups:
-  - ""
+  - apiextensions.k8s.io
+  resourceNames:
+  - octorepositories.octovault.it
+  - octovaults.octovault.it
+  resources:
+  - customresourcedefinitions
+  verbs:
+  - get
+- apiGroups:
+  - events.k8s.io
   resources:
   - events
   verbs:
   - create
   - patch
 - apiGroups:
-  - apiextensions.k8s.io
-  resourceNames:
-  - octorepositories.octovault.it
-  resources:
-  - customresourcedefinitions
-  verbs:
-  - get
-- apiGroups:
   - octovault.it
   resources:
   - octorepositories
-  - octovaults
   verbs:
-  - create
-  - delete
   - get
   - list
-  - patch
-  - update
   - watch
-- apiGroups:
-  - octovault.it
-  resources:
-  - octorepositories/finalizers
-  - octovaults/finalizers
-  verbs:
-  - update
 - apiGroups:
   - octovault.it
   resources:
   - octorepositories/status
   - octovaults/status
   verbs:
-  - get
   - patch
-  - update
+- apiGroups:
+  - octovault.it
+  resources:
+  - octovaults
+  verbs:
+  - get
+  - list
+  - patch
+  - watch
