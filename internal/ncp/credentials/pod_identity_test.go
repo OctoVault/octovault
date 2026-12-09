@@ -136,6 +136,27 @@ func TestPodIdentity_ClassifiesExchangeFailuresByCause(t *testing.T) {
 		require.True(t, apierr.IsTemporary(err))
 	})
 
+	// 응답 헤더를 받은 뒤 바디를 기다리다 시간이 다 된 것도 timeout 이다. 시간 제한은 바디를 다 읽을 때까지다.
+	t.Run("timeout while reading the body", func(t *testing.T) {
+
+		release := make(chan struct{})
+		endpoint := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "1000")
+			_, _ = w.Write([]byte(`{"accessKey":"AK"`))
+			w.(http.Flusher).Flush()
+			<-release
+		})
+		t.Cleanup(func() { close(release) })
+
+		c := podIdentityFor(t, token, endpoint)
+		c.provider.(*podIdentityProvider).timeout = 50 * time.Millisecond
+
+		_, err := c.Key(context.Background())
+		require.Error(t, err)
+		require.Equal(t, "ncp credentials (PodIdentity): credential endpoint: "+apierr.MsgTimeout, err.Error())
+		require.True(t, apierr.IsTemporary(err))
+	})
+
 	t.Run("success", func(t *testing.T) {
 
 		var auth string

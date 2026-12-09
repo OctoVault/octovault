@@ -1,6 +1,7 @@
 package credentials
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -184,10 +185,16 @@ func (p *podIdentityProvider) Retrieve() (sdkcred.Value, error) {
 		timeout = podIdentityTimeout
 	}
 
+	// 시간 제한은 http.Client.Timeout 이 아니라 요청의 context 로 건다(recordingTransport). Client.Timeout 은
+	// 사용자 정의 transport 에는 context 가 아닌 Request.Cancel 을 닫는 별도 타이머로 걸려, 시간이 다 됐을 때
+	// transport 가 보는 context 가 아직 끝나지 않았을 수 있다. 그러면 timeout 이 원인 없는 "request canceled" 로
+	// 기록돼 network error 로 분류된다(net/http setRequestCancel).
 	sdk := &sdkcred.PodIdentityProvider{
 		TokenFile:   p.tokenFile,
 		APIEndpoint: p.endpoint,
-		HTTPClient:  &http.Client{Timeout: timeout, Transport: &recordingTransport{next: next, ex: ex}},
+		HTTPClient: &http.Client{Transport: &recordingTransport{
+			next: next, ex: ex, deadline: time.Now().Add(timeout),
+		}},
 	}
 
 	v, err := sdk.Retrieve()
@@ -247,34 +254,41 @@ func (e *exchange) classify(err error) error {
 }
 
 // recordingTransport 교환 요청의 결과를 exchange 에 기록한다. 응답 바디를 읽다 난 실패도 기록한다.
+//
+// 교환의 시간 제한(deadline)은 요청마다 context 로 건다. 리다이렉트를 따라가도 같은 시각이다. 시간이 다 되어 끝난
+// 요청은 context 가 끝난 뒤에만 실패하므로, 그 원인(context.DeadlineExceeded)을 언제나 함께 기록할 수 있다.
 type recordingTransport struct {
-	next http.RoundTripper
-	ex   *exchange
+	next     http.RoundTripper
+	ex       *exchange
+	deadline time.Time
 }
 
 func (t *recordingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 	*t.ex = exchange{sent: true}
 
+	ctx, cancel := context.WithDeadline(req.Context(), t.deadline)
+	req = req.WithContext(ctx)
+
 	resp, err := t.next.RoundTrip(req)
 	if err != nil {
 
-		t.ex.sendErr = sendFailure(req, err)
+		t.ex.sendErr = withContextCause(ctx, err)
+		cancel()
 
 		return nil, err
 	}
 
 	t.ex.status = resp.StatusCode
-	resp.Body = &recordingBody{ReadCloser: resp.Body, ex: t.ex}
+	resp.Body = &recordingBody{ReadCloser: resp.Body, ex: t.ex, ctx: ctx, cancel: cancel}
 
 	return resp, nil
 }
 
-// sendFailure 응답을 받지 못한 원인. http.Client.Timeout 이 지나면 클라이언트는 요청의 context 를 끝내고, transport 는
-// 원인 없는 "net/http: request canceled" 를 돌려준다. 그 원인은 요청의 context 에 있다(context.DeadlineExceeded).
-// apierr.Transport 가 timeout 으로 분류할 수 있게 그것을 함께 기록한다.
-func sendFailure(req *http.Request, err error) error {
-	if ctxErr := req.Context().Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
+// withContextCause 요청이 실패한 원인. context 가 끝나 실패한 요청에 transport 가 원인 없는 문구("request
+// canceled")만 돌려주어도, apierr.Transport 가 timeout 으로 분류할 수 있게 context 의 원인을 함께 남긴다.
+func withContextCause(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
 
 		return errors.Join(err, ctxErr)
 	}
@@ -282,9 +296,12 @@ func sendFailure(req *http.Request, err error) error {
 	return err
 }
 
+// recordingBody 응답 바디. 읽다 난 실패를 기록하고, 닫히면 요청의 context 를 정리한다.
 type recordingBody struct {
 	io.ReadCloser
-	ex *exchange
+	ex     *exchange
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 func (b *recordingBody) Read(p []byte) (int, error) {
@@ -292,10 +309,18 @@ func (b *recordingBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	if err != nil && !errors.Is(err, io.EOF) {
 
-		b.ex.readErr = err
+		b.ex.readErr = withContextCause(b.ctx, err)
 	}
 
 	return n, err
+}
+
+func (b *recordingBody) Close() error {
+
+	err := b.ReadCloser.Close()
+	b.cancel()
+
+	return err
 }
 
 // 컴파일 시 확인.
