@@ -160,9 +160,11 @@ type Credentials struct {
 	refreshAt   time.Time
 	invalidated bool
 
-	// replacement value 는 거절된 키를 버리고 받은 키다. 이 키도 거절되면 키를 바꿔서 풀리는 실패가 아니다.
-	// 평소의 갱신으로 받은 키면 false 다.
-	replacement bool
+	// unprovenReplacement value 는 거절된 키를 버리고 받은 키이고, 아직 NCP 가 이 키로 서명한 요청을 받아들인 적이
+	// 없다. 이 상태에서 거절되면 키를 바꿔서 풀리는 실패가 아니다(출처가 같은 키를 다시 줬거나 새 키도 틀렸다).
+	// 한 번이라도 받아들여지면(Accepted) false 가 된다. 그 뒤의 거절은 키가 그사이 폐기되거나 바뀐 것이라 다시
+	// 바꿔 볼 만하다. 평소의 갱신으로 받은 키도 false 다.
+	unprovenReplacement bool
 
 	// failures, lastErr 연속 실패 수와 마지막 실패. 쓸 수 있는 키가 없을 때 refreshAt 전에는 다시 묻지 않고
 	// lastErr 를 돌려준다. 메타데이터/Pod Identity 엔드포인트가 실패하는 동안 reconcile 마다 호출이 나가지 않게 한다.
@@ -299,7 +301,7 @@ func (c *Credentials) refresh() (any, error) {
 
 	c.value = v
 	c.refreshAt = refreshTime(v.Expiration, now)
-	c.replacement = c.invalidated
+	c.unprovenReplacement = c.invalidated
 	c.invalidated = false
 	c.failures, c.lastErr = 0, nil
 
@@ -348,8 +350,9 @@ func validateExpiring(v sdkcred.Value, now time.Time) error {
 // 알린다. 호출자는 그것으로 이 401 이 키를 바꾸는 사이의 일시적 실패인지 정한다.
 //
 // 임시 키는 지금 받아 둔 키가 key 와 같을 때만 버린다. 그 사이 다른 요청이 이미 새 키를 받아 왔다면 그 키는
-// 건드리지 않는다. 버린 키 대신 받은 키가 다시 거절되면 false 다. 출처가 같은 키를 다시 주거나 새 키도 틀린
-// 것이라, 키를 바꿔서는 풀리지 않는다(시계가 5분 넘게 어긋난 경우도 그렇다).
+// 건드리지 않는다. 버린 키 대신 받은 키가 한 번도 받아들여지지 않은 채(Accepted) 다시 거절되면 false 다. 출처가
+// 같은 키를 다시 주거나 새 키도 틀린 것이라, 키를 바꿔서는 풀리지 않는다(시계가 5분 넘게 어긋난 경우도 그렇다).
+// 받아들여진 적이 있는 키의 거절은 그사이 키가 폐기되거나 Role 이 바뀐 것이라 true 다.
 // 답은 key 마다 하나다. 같은 키로 동시에 나간 요청들이 새 키를 받기 전에 모두 거절돼도, 몇 번째 거절이든 그 키가
 // 거절된 키 대신 받은 키인지로만 정한다. 다음 Key 는 어느 쪽이든 새로 받는다.
 // 정적 파일 키는 파일을 다시 읽어, 내용이 바뀌었을 때만 true 다(kubelet 이 마운트한 Secret 을 갱신했다).
@@ -369,11 +372,29 @@ func (c *Credentials) Invalidate(key signer.Key) bool {
 	}
 
 	// 이미 버린 키의 거절이 또 와도 같은 답이다. 새 키는 아직 받지 않았고, 다음 Key 가 받는다.
-	// 거절된 키 대신 받은 키가 거절됐으면(같은 키가 다시 왔거나 새 키도 틀렸다) 키를 바꿔서 풀리는 실패가 아니다.
-	// 그래도 버린다. 다음 Key 에서 다시 받아 본다.
+	// 거절된 키 대신 받은 키가 한 번도 받아들여지지 않고 거절됐으면(같은 키가 다시 왔거나 새 키도 틀렸다) 키를
+	// 바꿔서 풀리는 실패가 아니다. 그래도 버린다. 다음 Key 에서 다시 받아 본다.
 	c.invalidated = true
 
-	return !c.replacement
+	return !c.unprovenReplacement
+}
+
+// Accepted NCP 가 key 로 서명한 요청을 받아들였을 때(인증을 통과해 성공 응답을 줬을 때) 부른다. 지금 받아 둔
+// 키가 key 와 같으면 그 키는 맞는 키로 확인된 것이다. 그 뒤에 이 키가 거절되면 Invalidate 는 true 다.
+// 정적 키는 Invalidate 가 파일 내용으로 정하므로 할 일이 없다.
+func (c *Credentials) Accepted(key signer.Key) {
+	if !c.source.expiring() {
+
+		return
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.value.AccessKey == key.AccessKey && c.value.SecretKey == key.SecretKey {
+
+		c.unprovenReplacement = false
+	}
 }
 
 // rereadStatic 정적 키 파일을 다시 읽어 key 와 다른 키가 있는지. 환경변수 키는 프로세스가 도는 동안 바뀌지 않는다.

@@ -689,6 +689,59 @@ func TestExpiringKeys_InvalidateAfterARegularRefresh(t *testing.T) {
 	require.True(t, c.Invalidate(k3))
 }
 
+// 거절된 키 대신 받은 키가 거절될 때 다시 바꿔 볼 만한지는 그 키가 받아들여진 적이 있는지로 정한다. 한 번도
+// 받아들여지지 않았으면 같은 키가 다시 왔거나 새 키도 틀린 것이라 false 다. 받아들여진 뒤의 거절은 그사이 키가
+// 폐기되거나 Role 이 바뀐 것이라 true 다. 갱신 시각(refreshAt)까지 기다릴 이유가 없다.
+func TestExpiringKeys_ReplacementIsProvenByAnAcceptedRequest(t *testing.T) {
+
+	cases := []struct {
+		name string
+		// accept A2 가 거절되기 전에 Accepted 로 알릴 키(A1: 거절된 키, A2: 그 대신 받은 키). 비면 알리지 않는다.
+		accept string
+		// elapsed A2 를 받고 거절되기까지 흐른 시간. 갱신 시각 전이다.
+		elapsed time.Duration
+		want    bool
+	}{
+		{name: "rejected before any success", want: false},
+		{name: "rejected before any success, much later", elapsed: 40 * time.Minute, want: false},
+		{name: "accepted, then rejected", accept: "A2", elapsed: 30 * time.Minute, want: true},
+		{name: "accepted right away, then rejected", accept: "A2", want: true},
+		{name: "only a late success of the rejected key", accept: "A1", elapsed: 30 * time.Minute, want: false},
+	}
+	for _, tc := range cases {
+		clk := &clock{t: time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)}
+		exp := clk.now().Add(time.Hour)
+		fp := &fakeProvider{values: []sdkcred.Value{
+			{AccessKey: "A1", SecretKey: "S1", Expiration: exp},
+			{AccessKey: "A2", SecretKey: "S2", Expiration: exp},
+			{AccessKey: "A3", SecretKey: "S3", Expiration: exp},
+		}}
+		c := newExpiring(fp, clk)
+
+		k1, err := c.Key(context.Background())
+		require.NoError(t, err, tc.name)
+		require.True(t, c.Invalidate(k1), tc.name)
+		k2, err := c.Key(context.Background())
+		require.NoError(t, err, tc.name)
+		require.Equal(t, "A2", k2.AccessKey, tc.name)
+
+		switch tc.accept {
+		case k1.AccessKey:
+			c.Accepted(k1)
+		case k2.AccessKey:
+			c.Accepted(k2)
+		}
+		clk.add(tc.elapsed)
+		require.Equal(t, tc.want, c.Invalidate(k2), tc.name)
+		require.Equal(t, tc.want, c.Invalidate(k2), tc.name+": the same answer for every request that used it")
+
+		k3, err := c.Key(context.Background())
+		require.NoError(t, err, tc.name)
+		require.Equal(t, "A3", k3.AccessKey, tc.name+": the rejected key is dropped either way")
+		require.Equal(t, 3, fp.callCount(), tc.name)
+	}
+}
+
 // 같은 키의 거절이 새 키를 받기 전에 여러 번 와도(동시에 나간 요청들) 답은 같다. 그 키가 거절된 키 대신 받은
 // 키인지로만 정한다. 다음 Key 는 어느 쪽이든 새로 받는다.
 func TestExpiringKeys_InvalidateIsIdempotentPerKey(t *testing.T) {

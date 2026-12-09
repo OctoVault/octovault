@@ -96,8 +96,13 @@ type KeySource interface {
 	Key(ctx context.Context) (signer.Key, error)
 
 	// Invalidate NCP 가 key 로 서명한 요청을 인증 실패로 거절했다. 다음 Key 에서 새로 받게 하고, 다음 Key 가
-	// key 와 다른 키일지 알린다(교체된 임시 키, 바뀐 키 파일). 그 키 대신 받은 키도 거절됐으면 false 다.
+	// key 와 다른 키일지 알린다(교체된 임시 키, 바뀐 키 파일). 그 키 대신 받은 키가 한 번도 받아들여지지 않고
+	// 거절됐으면 false 다.
 	Invalidate(key signer.Key) bool
+
+	// Accepted NCP 가 key 로 서명한 요청을 받아들였다(200). 거절된 키 대신 받은 키가 맞는 키로 확인돼, 그 뒤의
+	// 거절은 다시 키를 바꿔 볼 만한 실패가 된다.
+	Accepted(key signer.Key)
 }
 
 type Option func(*Provider)
@@ -685,8 +690,8 @@ func (p *Provider) getJSON(ctx context.Context, key signer.Key, id string, segme
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, httpbody.MaxErrorBytes))
 		apiErr := newAPIError(id, resp.StatusCode, body)
 		// 키를 버려서 다음 요청이 다른 키를 쓰면(교체된 임시 키, 바뀐 키 파일) 키가 바뀌는 사이의 401 이라 일시적이다.
-		// 여기서 다시 요청하지 않는다. 컨트롤러가 일시적 실패의 backoff 로 곧 다시 부른다. 그 키도 거절되면
-		// Invalidate 가 false 라 영구 실패다(잘못된 키, 어긋난 시계).
+		// 여기서 다시 요청하지 않는다. 컨트롤러가 일시적 실패의 backoff 로 곧 다시 부른다. 그 키도 한 번도
+		// 받아들여지지 않고 거절되면 Invalidate 가 false 라 영구 실패다(잘못된 키, 어긋난 시계).
 		if apiErr.AuthenticationFailed() {
 
 			apiErr.keyReplaced = p.keys.Invalidate(key)
@@ -697,6 +702,10 @@ func (p *Provider) getJSON(ctx context.Context, key signer.Key, id string, segme
 
 		return &apierr.Error{Msg: apiErr.Summary(), Temporary: temporary, Err: apiErr}
 	}
+
+	// 200 은 게이트웨이가 서명을 확인했다는 확실한 증거다. 다른 상태 코드는 인증 전에 게이트웨이가 줄 수도 있어
+	// (예: 300 없는 API) 증거로 쓰지 않는다. 본문을 읽지 못해도 인증은 이미 통과했다.
+	p.keys.Accepted(key)
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes+1))
 	if err != nil {

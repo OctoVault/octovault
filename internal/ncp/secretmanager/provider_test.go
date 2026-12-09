@@ -36,11 +36,12 @@ const (
 	testSecretValue = `{"test-key":"test-value"}`
 )
 
-// staticKeys Invalidate 로 받은 키를 기록한다.
+// staticKeys Invalidate, Accepted 로 받은 키를 기록한다.
 type staticKeys struct {
 	key         signer.Key
 	err         error
 	invalidated *[]signer.Key
+	accepted    *[]signer.Key
 }
 
 func (s staticKeys) Key(context.Context) (signer.Key, error) { return s.key, s.err }
@@ -53,6 +54,13 @@ func (s staticKeys) Invalidate(k signer.Key) bool {
 	}
 
 	return false
+}
+
+func (s staticKeys) Accepted(k signer.Key) {
+	if s.accepted != nil {
+
+		*s.accepted = append(*s.accepted, k)
+	}
 }
 
 // rotatingKeys 거절된 키를 버리면 다음 키를 준다(교체된 임시 키, 바뀐 키 파일). 마지막 키는 바꿀 키가 없다.
@@ -82,6 +90,8 @@ func (r *rotatingKeys) Invalidate(k signer.Key) bool {
 
 	return false
 }
+
+func (r *rotatingKeys) Accepted(signer.Key) {}
 
 // testUpdateDate 상세 응답의 updateDate 기본값(2025-07-22T04:37:01.411Z, 문서 예시와 같은 값).
 const testUpdateDate int64 = 1753159021411
@@ -560,6 +570,53 @@ func TestFetch_InvalidatesKeyOnlyOnAuthenticationFailure(t *testing.T) {
 		} else {
 
 			require.Empty(t, got, tc.name)
+		}
+		srv.Close()
+	}
+}
+
+// 200 응답만 키가 받아들여졌다는 증거로 알린다(KeySource.Accepted). 다른 상태 코드는 게이트웨이가 인증 전에 줄
+// 수도 있다. 성공한 Fetch 는 상세와 값, 두 요청이다.
+func TestFetch_ReportsAcceptedKeyOnlyOn200(t *testing.T) {
+
+	cases := []struct {
+		name   string
+		handle func(w http.ResponseWriter, r *http.Request)
+		want   int
+	}{
+		{name: "success", want: 2},
+		{name: "gateway auth failed", handle: func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, 401, map[string]any{"error": map[string]any{"errorCode": "200"}})
+		}},
+		{name: "gateway permission denied", handle: func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, 401, map[string]any{"error": map[string]any{"errorCode": "210"}})
+		}},
+		{name: "not found", handle: func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, 404, map[string]any{"error": map[string]any{"errorCode": "300"}})
+		}},
+		{name: "server error", handle: func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, 500, map[string]any{})
+		}},
+	}
+	for _, tc := range cases {
+		f := &fakeNCP{chain: map[string]any{"active": "v"}, handle: tc.handle}
+		srv := httptest.NewTLSServer(f)
+
+		var got []signer.Key
+		key := signer.Key{AccessKey: testAK, SecretKey: testSK}
+		p, err := New(srv.URL+"/secretmanager", staticKeys{key: key, accepted: &got}, WithHTTPClient(srv.Client()))
+		require.NoError(t, err)
+
+		_, err = p.Fetch(context.Background(), extsrc.Ref{Name: testSecretID})
+		if tc.want == 0 {
+
+			require.Error(t, err, tc.name)
+			require.Empty(t, got, tc.name)
+		} else {
+
+			require.NoError(t, err, tc.name)
+			require.Len(t, got, tc.want, tc.name)
+			require.Equal(t, key, got[0], tc.name)
 		}
 		srv.Close()
 	}
