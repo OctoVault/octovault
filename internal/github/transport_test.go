@@ -20,6 +20,7 @@ import (
 	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/octovault/octovault/internal/httpbody"
 	ovmetrics "github.com/octovault/octovault/internal/metrics"
 
 	"github.com/octovault/octovault/internal/apierr"
@@ -113,14 +114,14 @@ func TestAuthTransport_DoesNotSendTokenToOtherOrigins(t *testing.T) {
 
 		resp, err := at.RoundTrip(req)
 		require.NoError(t, err)
-		drainAndClose(resp)
+		httpbody.DrainAndClose(resp.Body)
 	}
 
 	req, err := newRequest(context.Background(), "https://API.github.com:443/x", "contents", "secret-token")
 	require.NoError(t, err)
 	resp, err := at.RoundTrip(req)
 	require.NoError(t, err)
-	drainAndClose(resp)
+	httpbody.DrainAndClose(resp.Body)
 
 	require.Len(t, stub.requests, 4)
 	for _, r := range stub.requests[:3] {
@@ -149,7 +150,7 @@ func TestDo_PassesNonRateLimit403BodyThrough(t *testing.T) {
 
 	resp, err := hc.do(req)
 	require.NoError(t, err)
-	defer drainAndClose(resp)
+	defer httpbody.DrainAndClose(resp.Body)
 
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
@@ -334,12 +335,12 @@ func TestAccessChecker_ReusesConnectionAfterLargeSuccessBody(t *testing.T) {
 	require.Equal(t, int32(1), conns.Load())
 }
 
-// drainAndClose 는 성공 응답 크기의 바디를 끝까지 읽고 닫는다. Go 1.27 의 Transport 는 닫을 때 스스로 남은 바디를
+// httpbody.DrainAndClose 는 성공 응답 크기의 바디를 끝까지 읽고 닫는다. Go 1.27 의 Transport 는 닫을 때 스스로 남은 바디를
 // 읽지만 go.mod 가 허용하는 Go 1.26 은 그러지 않는다.
 func TestDrainAndClose_ReadsSuccessSizedBodyToEOF(t *testing.T) {
 
 	body := &countingBody{Reader: strings.NewReader(strings.Repeat("x", 6500))}
-	drainAndClose(&http.Response{Body: body})
+	httpbody.DrainAndClose(body)
 	require.True(t, body.closed)
 	require.Equal(t, 6500, body.read)
 }
@@ -421,7 +422,7 @@ func TestDo_CountsOneRequestPerCall_NotPerRedirectHop(t *testing.T) {
 
 	resp, err := hc.do(req)
 	require.NoError(t, err)
-	drainAndClose(resp)
+	httpbody.DrainAndClose(resp.Body)
 
 	require.Len(t, stub.requests, 2)
 	require.Equal(t, 1.0, ok())
@@ -497,4 +498,17 @@ func TestFetcher_RejectsOversizedResponse(t *testing.T) {
 	}), "tok")
 	require.ErrorIs(t, err, errResponseTooLarge)
 	require.False(t, apierr.IsTemporary(err), "the same response gives the same result")
+}
+
+// Fetcher 와 AccessChecker 는 같은 apiClient.url 로 주소를 만든다. GHES 의 경로 접두사는 남기고 끝의 / 는 한 번만 붙는다.
+func TestAPIClient_URL(t *testing.T) {
+
+	for base, want := range map[string]string{
+		"https://api.github.com":        "https://api.github.com/orgs/acme/repos",
+		"https://ghe.corp/api/v3":       "https://ghe.corp/api/v3/orgs/acme/repos",
+		"https://ghe.corp:8443/api/v3/": "https://ghe.corp:8443/api/v3/orgs/acme/repos",
+	} {
+		api := apiClientOptions{BaseURL: mustURL(t, base)}.build()
+		require.Equal(t, want, api.url("/orgs/acme/repos"), base)
+	}
 }

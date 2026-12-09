@@ -13,6 +13,7 @@ import (
 	"golang.org/x/sync/semaphore"
 
 	"github.com/octovault/octovault/internal/apierr"
+	"github.com/octovault/octovault/internal/httpbody"
 	ovmetrics "github.com/octovault/octovault/internal/metrics"
 )
 
@@ -25,6 +26,9 @@ import (
 type apiClient struct {
 	hc   *http.Client
 	gate *TokenGate
+
+	// base API 주소. 끝의 / 는 뗀다(url).
+	base string
 
 	// timeout 요청 하나에 허용하는 시간. 자리를 잡은 뒤부터 바디를 닫을 때까지다(do).
 	timeout time.Duration
@@ -41,7 +45,7 @@ type apiClient struct {
 //
 // 요청 수 메트릭은 최종 응답의 상태 코드로 요청마다 한 번 센다. 보내지 않고 거절한 요청은 따로 센다.
 //
-// 돌려준 응답의 바디는 호출자가 반드시 닫아야 한다(drainAndClose). 이 토큰의 자리는 바디를 닫을 때 돌려준다.
+// 돌려준 응답의 바디는 호출자가 반드시 닫아야 한다(httpbody.DrainAndClose). 이 토큰의 자리는 바디를 닫을 때 돌려준다.
 func (c apiClient) do(req *http.Request) (*http.Response, error) {
 
 	meta, _ := metaOf(req)
@@ -85,12 +89,12 @@ func (c apiClient) do(req *http.Request) (*http.Response, error) {
 	var peek []byte
 	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
 
-		peek = peekBody(resp, maxErrorBodyBytes)
+		peek = peekBody(resp, httpbody.MaxErrorBytes)
 	}
 
 	if rle := c.gate.observe(meta, resp, peek); rle != nil {
 
-		drainAndClose(resp)
+		httpbody.DrainAndClose(resp.Body)
 		return nil, rle
 	}
 
@@ -394,6 +398,10 @@ func (st *tokenState) refusal(now time.Time) (string, error) {
 //
 // 연속 횟수는 지금 대기 구간이 열린 뒤에 허용한 요청이 통과했을 때만 지운다. 그 전에 나간 요청의 성공은
 // "기다린 뒤에는 통과했다"는 뜻이 아니다. 그 응답으로 지우면 버스트가 이어지는 동안에도 대기가 1분에 머문다.
+//
+// 지금은 토큰마다 한 번에 요청 하나만 나가므로(maxInFlightPerToken = 1) 위 두 경우(이미 열린 구간에 도착한 응답,
+// 구간이 열리기 전에 허용한 요청의 성공)는 일어나지 않는다. 그래도 둔다: 이 함수는 동시 요청 수에 기대지 않고 맞아야
+// 하고, 그 값을 올리면 바로 필요해진다. gate_test 가 두 경우를 직접 만들어 확인한다.
 func (g *TokenGate) observe(meta requestMeta, resp *http.Response, peek []byte) *RateLimitError {
 
 	now := g.now()

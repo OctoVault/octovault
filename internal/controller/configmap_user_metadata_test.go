@@ -8,8 +8,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
-// __analysis/2_METADATA.md > Red Task List > 3. ConfigMap 생성 - 사용자 labels/annotations 반영
-
 var sampleConfigMapWithMetaYAML = []byte(`
 metadata:
   type: ConfigMap
@@ -43,7 +41,6 @@ spec:
 `)
 
 func TestOctoVault_ConfigMap_UserLabels_AreIncluded(t *testing.T) {
-	// __analysis/2_METADATA.md > Red Task List > 3. ConfigMap 생성 - 사용자 labels/annotations 반영
 	// values.yaml에 metadata.labels가 있을 때 생성된 ConfigMap의 ObjectMeta.Labels에 포함됨
 
 	fx := newFixture(t, withValues("values/cm-meta.yaml", sampleConfigMapWithMetaYAML))
@@ -58,7 +55,6 @@ func TestOctoVault_ConfigMap_UserLabels_AreIncluded(t *testing.T) {
 }
 
 func TestOctoVault_ConfigMap_UserAnnotations_AreIncluded(t *testing.T) {
-	// __analysis/2_METADATA.md > Red Task List > 3. ConfigMap 생성 - 사용자 labels/annotations 반영
 	// values.yaml에 metadata.annotations가 있을 때 생성된 ConfigMap의 ObjectMeta.Annotations에 포함됨
 
 	fx := newFixture(t, withValues("values/cm-meta.yaml", sampleConfigMapWithMetaYAML))
@@ -73,7 +69,6 @@ func TestOctoVault_ConfigMap_UserAnnotations_AreIncluded(t *testing.T) {
 }
 
 func TestOctoVault_ConfigMap_SystemLabels_AlwaysPresent(t *testing.T) {
-	// __analysis/2_METADATA.md > Red Task List > 3. ConfigMap 생성 - 사용자 labels/annotations 반영
 	// 시스템 labels(app.kubernetes.io/managed-by, octovault.it/*)는 사용자 값과 무관하게 항상 존재함
 
 	fx := newFixture(t, withValues("values/cm-meta.yaml", sampleConfigMapWithMetaYAML))
@@ -90,7 +85,6 @@ func TestOctoVault_ConfigMap_SystemLabels_AlwaysPresent(t *testing.T) {
 }
 
 func TestOctoVault_ConfigMap_SystemLabels_NotOverriddenByUser(t *testing.T) {
-	// __analysis/2_METADATA.md > Red Task List > 3. ConfigMap 생성 - 사용자 labels/annotations 반영
 	// 사용자가 시스템 키와 동일한 키를 지정해도 시스템 값이 유지됨
 
 	fx := newFixture(t, withValues("values/cm-meta.yaml", sampleConfigMapWithSystemKeyOverrideYAML))

@@ -10,6 +10,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/octovault/octovault/internal/strutil"
 )
 
 // MaxStatusMessageLen metav1.Condition.Message 의 CRD 상한(maxLength, 문자 수). 넘으면 API 서버가 status 쓰기를
@@ -84,14 +86,8 @@ func statusMessage(msg string) string {
 
 // truncate msg 가 limit 문자(CRD 의 maxLength 가 세는 단위)를 넘으면 앞부분과 truncatedSuffix 를 합쳐 limit 문자로 만든다.
 func truncate(msg string, limit int) string {
-	if utf8.RuneCountInString(msg) <= limit {
 
-		return msg
-	}
-
-	r := []rune(msg)
-
-	return string(r[:limit-utf8.RuneCountInString(truncatedSuffix)]) + truncatedSuffix
+	return strutil.Truncate(msg, limit, truncatedSuffix)
 }
 
 // upsertReadyCondition Ready condition 을 넣거나 갱신한 새 슬라이스를 반환한다. msg 는 statusMessage 로 자른다.

@@ -13,10 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// __analysis/2_METADATA.md > Red Task List > 2. mergeMetadata 순수 함수
-
 func TestMergeLabels(t *testing.T) {
-	// __analysis/2_METADATA.md > Red Task List > 2. mergeMetadata 순수 함수
 
 	t.Run("user map에 있는 키가 merged map에 포함됨", func(t *testing.T) {
 		system := map[string]string{"app.kubernetes.io/managed-by": "octovault"}
@@ -65,7 +62,6 @@ func TestMergeLabels(t *testing.T) {
 }
 
 func TestMergeAnnotations(t *testing.T) {
-	// __analysis/2_METADATA.md > Red Task List > 2. mergeMetadata 순수 함수
 
 	t.Run("user annotation이 merged map에 포함됨", func(t *testing.T) {
 		system := map[string]string{"octovault.it/owner": "default/my-ov"}

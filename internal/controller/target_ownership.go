@@ -209,26 +209,12 @@ func releaseTarget(obj metav1.Object, ov *octovaultv1alpha1.OctoVault) bool {
 	changed := dropLegacyOwnerRef(obj, ov.UID)
 
 	labels := obj.GetLabels()
-	for _, k := range releasedOwnerLabels {
-		if _, ok := labels[k]; ok {
-
-			delete(labels, k)
-			changed = true
-		}
-	}
-
+	changed = deleteKeys(labels, releasedOwnerLabels...) || changed
 	obj.SetLabels(labels)
 
 	// ownedBy 를 통과했으므로 owner-uid 는 이 OctoVault 의 것이거나 없다.
 	ann := obj.GetAnnotations()
-	for _, k := range releasedOwnerAnnotations {
-		if _, ok := ann[k]; ok {
-
-			delete(ann, k)
-			changed = true
-		}
-	}
-
+	changed = deleteKeys(ann, releasedOwnerAnnotations...) || changed
 	obj.SetAnnotations(ann)
 
 	retained := map[string]string{AnnoOVRetainedBy: ov.Namespace + "/" + ov.Name, AnnoOVRetainedFromUID: string(ov.UID)}

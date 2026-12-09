@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/octovault/octovault/internal/extsrc"
+	"github.com/octovault/octovault/internal/httpbody"
 	ovmetrics "github.com/octovault/octovault/internal/metrics"
 	"github.com/octovault/octovault/internal/ncp/signer"
 	"github.com/octovault/octovault/internal/redirect"
@@ -52,9 +53,6 @@ const (
 
 	// DefaultTimeout HTTP 요청 하나에 허용하는 시간.
 	DefaultTimeout = 10 * time.Second
-
-	// maxErrorBodyBytes 오류 응답에서 읽는 최대 크기. error.errorCode 와 error.message 만 본다.
-	maxErrorBodyBytes = 4 << 10
 )
 
 // 시크릿은 이름이나 ID 로 가리킨다. 이름은 3~15자라서 길이로 구분한다(maxNameLen 이하면 이름).
@@ -219,10 +217,7 @@ func New(endpoint string, keys KeySource, opts ...Option) (*Provider, error) {
 	// 느리거나 실패하는 원인은 대개 그쪽이다. 값 읽기(get)와 목록 읽기(list)는 operation 으로 나눈다. 한 시리즈에
 	// 섞으면 여러 페이지를 읽는 목록과 값 읽기 가운데 어느 쪽이 느리거나 실패하는지 알 수 없다.
 	p.cache = ttlcache.NewFromConfig(cacheCfg,
-		ttlcache.WithEvictHook[secretEntry](ovmetrics.CacheEvictHook(extsrc.ProviderNcpSecretManager)),
-		ttlcache.WithLoadHook[secretEntry](ovmetrics.ExternalLoadHook(extsrc.ProviderNcpSecretManager,
-			ovmetrics.OperationGet)),
-		ttlcache.WithClone(secretEntry.clone))
+		ovmetrics.SourceCacheOptions(extsrc.ProviderNcpSecretManager, secretEntry.clone)...)
 	// 이름 맵은 TTL 의 절반이 지나면 쓰는 동안 뒤에서 다시 읽는다. 만료될 때마다 목록 전체(최대 MaxListPages 번의
 	// 요청)를 읽는 동안 이름 조회가 모두 기다리지 않게 하고, 다시 읽기가 한 번 실패해도 아직 맞는 맵을 TTL 까지 쓴다.
 	// 만료는 그대로 TTL 이라 새로 만든 시크릿은 여전히 TTL 안에 보인다. 이름과 ID 뿐이라 낡은 맵을 잠시 더 써도 된다.
@@ -374,9 +369,9 @@ func IsSecretIDRef(ref string) bool {
 // 경로 없음(300)은 엔드포인트 문제라 들지 않는다.
 func isStaleTarget(err error) bool {
 
-	var apiErr *APIError
+	apiErr, ok := errors.AsType[*APIError](err)
 
-	return errors.As(err, &apiErr) && (apiErr.Code == serviceNotFound || apiErr.Code == serviceOperationNotSupported)
+	return ok && (apiErr.Code == serviceNotFound || apiErr.Code == serviceOperationNotSupported)
 }
 
 // secretID s 가 이름이면 목록에서 ID 를 찾고, ID 면 그대로 쓴다(status 는 비어 있다). 둘 다 경로에 넣기 전에
@@ -447,9 +442,9 @@ func (p *Provider) loadNames(ctx context.Context) (map[string]listedSecret, time
 // isKeyReplaced NCP 가 키를 거절했고 다음 요청은 다른 키를 쓴다(getJSON 참고).
 func isKeyReplaced(err error) bool {
 
-	var apiErr *APIError
+	apiErr, ok := errors.AsType[*APIError](err)
 
-	return errors.As(err, &apiErr) && apiErr.keyReplaced
+	return ok && apiErr.keyReplaced
 }
 
 // codeSuccess 성공 응답(목록, 상세, 값)의 code 값.
@@ -682,12 +677,12 @@ func (p *Provider) getJSON(ctx context.Context, key signer.Key, id string, segme
 		// *url.Error 는 URL 과 접속한 주소를 담아 시도마다 문구가 다르다. 요약만 status 로 가게 한다.
 		return fmt.Errorf("ncp sm: GET %s: %w", path, apierr.Transport(err))
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer httpbody.DrainAndClose(resp.Body)
 
 	// 오류 응답은 크기와 관계없이 APIError 로 분류한다. 분류에 필요한 error 필드만 보면 되므로 앞부분만 읽는다.
 	if resp.StatusCode != http.StatusOK {
 
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, httpbody.MaxErrorBytes))
 		apiErr := newAPIError(id, resp.StatusCode, body)
 		// 키를 버려서 다음 요청이 다른 키를 쓰면(교체된 임시 키, 바뀐 키 파일) 키가 바뀌는 사이의 401 이라 일시적이다.
 		// 여기서 다시 요청하지 않는다. 컨트롤러가 일시적 실패의 backoff 로 곧 다시 부른다. 그 키도 거절되면

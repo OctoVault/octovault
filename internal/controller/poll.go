@@ -11,8 +11,9 @@ import (
 
 // DefaultPollInterval spec.pollInterval 이 비었을 때의 기본 폴링 주기.
 //
-// 이전 기본값 1m 은 OctoVault 하나당 시간당 180 요청을 소모해 PAT 한도(5000/h)를
-// 28개면 고갈시켰다. ETag 조건부 요청과 함께 쓰면 실제 소모는 이보다 훨씬 낮다.
+// poll 한 번은 values 파일 조건부 요청 하나다. 바뀌지 않았으면 304 라 한도에서 빠지고, 바뀌었으면 OctoVault 하나가
+// 시간당 최대 12 요청을 쓴다(GIT_REVISION_FROM_COMMIT 이면 바뀔 때마다 커밋 조회가 더해져 최대 24). 한 PAT 의
+// 한도(5000/h)를 여러 OctoVault 가 나눠 쓰므로, 자주 바뀌는 파일이 많으면 주기가 한도를 정한다(README 의 Rate limits).
 const DefaultPollInterval = 5 * time.Minute
 
 // MinPollInterval spec.pollInterval 의 하한. 이보다 짧은 값은 이 값으로 올린다.

@@ -233,9 +233,10 @@ func kubeFailure(reason, msg string, err error) error {
 // 로그(apierr.Detail)와 errors.Is/As 에 남긴다.
 func kubeCause(err error) error {
 
+	// APIStatus 는 error 를 포함하지 않는 인터페이스라 errors.AsType 으로 꺼낼 수 없다.
 	var status apierrors.APIStatus
-	var netErr net.Error
-	if !errors.As(err, &status) && (errors.As(err, &netErr) || errors.Is(err, context.DeadlineExceeded)) {
+	_, network := errors.AsType[net.Error](err)
+	if !errors.As(err, &status) && (network || errors.Is(err, context.DeadlineExceeded)) {
 
 		return apierr.Temporary("kubernetes API request failed: "+apierr.Transport(err).Error(), err)
 	}

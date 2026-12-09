@@ -6,6 +6,8 @@ import (
 	"path"
 	"strings"
 
+	"github.com/aws/aws-sdk-go-v2/aws/arn"
+
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 	"github.com/octovault/octovault/internal/extsrc"
 	ncpsm "github.com/octovault/octovault/internal/ncp/secretmanager"
@@ -170,15 +172,12 @@ func policyTarget(provider, name string) (string, string) {
 	}
 
 	param, account := name, ""
-	if isARN(param) {
+	// arn:<partition>:ssm:<region>:<account>:parameter/<name>
+	if a, err := arn.Parse(param); err == nil && strings.HasPrefix(a.Resource, "parameter/") {
 
-		// arn:<partition>:ssm:<region>:<account>:parameter/<name>
-		fields := strings.SplitN(param, ":", 6)
-		if len(fields) == 6 && strings.HasPrefix(fields[5], "parameter/") {
-
-			param = strings.TrimPrefix(fields[5], "parameter")
-			account = strings.Join([]string{"arn", fields[1], "secretsmanager", fields[3], fields[4], "secret"}, ":")
-		}
+		param = strings.TrimPrefix(a.Resource, "parameter")
+		account = arn.ARN{Partition: a.Partition, Service: "secretsmanager", Region: a.Region, AccountID: a.AccountID,
+			Resource: "secret"}.String()
 	}
 
 	if len(param) <= len(smReferencePrefix) || !strings.EqualFold(param[:len(smReferencePrefix)], smReferencePrefix) {
@@ -236,7 +235,7 @@ func allowedBy(provider, pattern, name string) bool {
 // arnMatches ARN 패턴이 ARN 에 맞는지.
 //
 //   - "**" 로 끝나면 이름 패턴과 같다. 그 앞부분(글자 그대로)으로 시작하는 ARN 이 맞는다.
-//   - 그 밖에는 ":" 로 나눈 앞의 다섯 필드(arn, partition, service, region, account)를 각각 path.Match glob 으로,
+//   - 그 밖에는 ARN 의 필드(partition, service, region, account; aws/arn.Parse)를 각각 path.Match glob 으로,
 //     나머지(resource, 예: "secret:team-a/db-AbCdEf")를 이름 패턴 규칙으로 맞춘다. 그래서 "*" 가 다른 필드나
 //     "/" 를 넘지 않는다.
 func arnMatches(pattern, name string) bool {
@@ -245,20 +244,23 @@ func arnMatches(pattern, name string) bool {
 		return secretNameMatches(pattern, name)
 	}
 
-	p, n := strings.SplitN(pattern, ":", 6), strings.SplitN(name, ":", 6)
-	if len(p) != 6 || len(n) != 6 {
+	p, errP := arn.Parse(pattern)
+	n, errN := arn.Parse(name)
+	if errP != nil || errN != nil {
 
 		return false
 	}
 
-	for i := range 5 {
-		if ok, err := path.Match(p[i], n[i]); err != nil || !ok {
+	fields := [][2]string{{p.Partition, n.Partition}, {p.Service, n.Service}, {p.Region, n.Region},
+		{p.AccountID, n.AccountID}}
+	for _, f := range fields {
+		if ok, err := path.Match(f[0], f[1]); err != nil || !ok {
 
 			return false
 		}
 	}
 
-	return secretNameMatches(p[5], n[5])
+	return secretNameMatches(p.Resource, n.Resource)
 }
 
 // secretNameMatches name 이 pattern 에 맞는지. 대소문자를 구분한다.

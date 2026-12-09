@@ -14,14 +14,10 @@ import (
 	"time"
 
 	"github.com/octovault/octovault/internal/apierr"
+	"github.com/octovault/octovault/internal/httpbody"
 	"github.com/octovault/octovault/internal/lru"
 	ovmetrics "github.com/octovault/octovault/internal/metrics"
 )
-
-// maxErrorBodyBytes 오류 응답에서 읽어들일 최대 바이트.
-// 바디를 끝까지 읽지 않으면 Go transport 가 커넥션을 재사용하지 않으므로
-// 오류 경로에서도 반드시 드레인해야 한다.
-const maxErrorBodyBytes = 4 << 10
 
 // maxResponseBytes 성공 응답에서 읽는 최대 바이트. contents API 는 1MB 이하의 파일만 내용을 담아 주고(base64 와
 // JSON 을 더해 약 1.4MB), ConfigMap/Secret 도 1MiB 를 넘을 수 없다. 이보다 큰 응답은 GitHub 의 정상 응답이 아니므로
@@ -104,7 +100,6 @@ type Options struct {
 }
 
 type Fetcher struct {
-	baseURL            string
 	api                apiClient
 	ref                string
 	revisionFromCommit bool
@@ -160,13 +155,12 @@ func NewFetcher(opts Options) *Fetcher {
 
 	// rate limit 에 걸린 토큰은 리셋 전까지 GitHub 를 다시 부르지 않는다(TokenGate). 대상 변경 이벤트나 status
 	// 기록 재시도처럼 poll 주기와 무관하게 reconcile 이 돌아도 한도가 풀리기 전에는 요청이 나가지 않는다.
-	base, api := apiClientOptions{
+	api := apiClientOptions{
 		BaseURL: opts.BaseURL, HTTPClient: opts.HTTPClient, UserAgent: opts.UserAgent,
 		TokenGate: opts.TokenGate, Timeout: fetchTimeout,
 	}.build()
 
 	f := &Fetcher{
-		baseURL:            base,
 		api:                api,
 		ref:                strings.TrimSpace(opts.Ref),
 		revisionFromCommit: opts.RevisionFromCommit,
@@ -174,13 +168,7 @@ func NewFetcher(opts Options) *Fetcher {
 
 	if !opts.DisableConditionalRequests {
 
-		cacheBytes := opts.CacheBytes
-		if cacheBytes <= 0 {
-
-			cacheBytes = DefaultCacheBytes
-		}
-
-		f.cache = lru.New(opts.CacheEntries, lru.WithMaxCost(cacheBytes, etagEntryCost))
+		f.cache = lru.New(opts.CacheEntries, lru.WithMaxCost(positiveOr(opts.CacheBytes, DefaultCacheBytes), etagEntryCost))
 	}
 
 	return f
@@ -210,7 +198,7 @@ func (f *Fetcher) Fetch(ctx context.Context, src ContentRef, token string) ([]by
 	// 1) values.yaml
 	// 값 파일을 읽는 것이 Fetch 의 본래 작업이라 덧붙일 말이 없다. 무엇을 하다 실패했는지("failed to fetch values")는
 	// 부르는 쪽이 한 번 붙인다. 여기서도 붙이면 status 가 "failed to fetch values: fetch values.yaml failed: ..." 가 된다.
-	values, blobSHA, err := f.fetchContentBase64(ctx, f.contentRequest(src, src.path, refParam, token, kindContents))
+	values, blobSHA, err := f.fetchContentBase64(ctx, f.contentRequest(src, refParam, token))
 	if err != nil {
 
 		return nil, "", err
@@ -277,18 +265,18 @@ func (e *RevisionLookupError) Unwrap() error {
 	return e.Err
 }
 
-// contentRequest src 저장소의 fp 파일을 받는 contents API 요청.
-func (f *Fetcher) contentRequest(src ContentRef, fp, refParam, token, kind string) contentRequest {
+// contentRequest src 의 values 파일을 받는 contents API 요청.
+func (f *Fetcher) contentRequest(src ContentRef, refParam, token string) contentRequest {
 
-	u := f.apiURL(fmt.Sprintf("/repos/%s/%s/contents/%s",
-		url.PathEscape(src.owner), url.PathEscape(src.repo), escapePath(fp)))
+	u := f.api.url(fmt.Sprintf("/repos/%s/%s/contents/%s",
+		url.PathEscape(src.owner), url.PathEscape(src.repo), escapePath(src.path)))
 
 	if refParam != "" {
 
 		u += "?ref=" + url.QueryEscape(refParam)
 	}
 
-	return contentRequest{url: u, owner: src.owner, repo: src.repo, path: fp, token: token, kind: kind}
+	return contentRequest{url: u, owner: src.owner, repo: src.repo, path: src.path, token: token, kind: kindContents}
 }
 
 type contentRequest struct {
@@ -421,7 +409,7 @@ type commitRequest struct {
 
 func (f *Fetcher) fetchLatestCommitSHA(ctx context.Context, cr commitRequest) (string, error) {
 
-	u := f.apiURL(fmt.Sprintf("/repos/%s/%s/commits", url.PathEscape(cr.owner), url.PathEscape(cr.repo)))
+	u := f.api.url(fmt.Sprintf("/repos/%s/%s/commits", url.PathEscape(cr.owner), url.PathEscape(cr.repo)))
 
 	v := url.Values{}
 	v.Set("path", cr.path)
@@ -509,7 +497,7 @@ func request[B any](ctx context.Context, f *Fetcher, cr contentRequest, key stri
 
 		return resource{}, err
 	}
-	defer drainAndClose(resp)
+	defer httpbody.DrainAndClose(resp.Body)
 
 	switch resp.StatusCode {
 	case http.StatusOK:
@@ -575,11 +563,6 @@ func request[B any](ctx context.Context, f *Fetcher, cr contentRequest, key stri
 	}
 
 	return resource{}, err
-}
-
-func (f *Fetcher) apiURL(p string) string {
-
-	return strings.TrimRight(f.baseURL, "/") + p
 }
 
 func escapePath(pth string) string {

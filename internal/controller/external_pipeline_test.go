@@ -70,7 +70,7 @@ func TestResolveExternalItem_ReasonsAndMessagesAreUnchanged(t *testing.T) {
 	}
 	for _, tc := range cases {
 
-		_, _, f := tc.rec.resolveSecretItem(ctx, "K", tc.it)
+		_, _, f := tc.rec.resolveItem(ctx, "K", tc.it, true)
 		require.NotNil(t, f, tc.name)
 		assert.Equal(t, tc.reason, f.reason, tc.name)
 		assert.Equal(t, tc.msg, f.msg, tc.name)
@@ -113,7 +113,7 @@ func TestResolveExternalItem_JSONKeyRuleIsShared(t *testing.T) {
 	for typ, want := range map[string]string{"AwsSecretManager": "flat", "AwsParameterStore": "flat",
 		"NcpSecretManager": "flat"} {
 
-		val, _, f := rec.resolveSecretItem(ctx, "K", it(typ))
+		val, _, f := rec.resolveItem(ctx, "K", it(typ), true)
 		require.Nil(t, f, typ)
 		assert.Equal(t, want, string(val), typ)
 	}
@@ -127,7 +127,7 @@ func TestResolveExternalItem_ParameterStore(t *testing.T) {
 
 	for _, typ := range []string{"AwsParameterStore", " parameterstore ", "SSM"} {
 
-		val, ref, f := rec.resolveSecretItem(noAllowlistCtx(), "K", valuesItem{Type: typ, Name: " /p ", WithDecryption: &no})
+		val, ref, f := rec.resolveItem(noAllowlistCtx(), "K", valuesItem{Type: typ, Name: " /p ", WithDecryption: &no}, true)
 		require.Nil(t, f, typ)
 		assert.Equal(t, "v", string(val))
 		assert.Equal(t, &octovaultv1alpha1.ExternalRefStatus{Provider: "AwsParameterStore", Name: "/p", VersionID: "7",
@@ -135,7 +135,7 @@ func TestResolveExternalItem_ParameterStore(t *testing.T) {
 		assert.Equal(t, extsrc.Ref{Key: "K", Name: "/p"}, ps.last(), typ)
 	}
 
-	_, _, f := rec.resolveSecretItem(noAllowlistCtx(), "K", valuesItem{Type: "SSM", Name: "/p"})
+	_, _, f := rec.resolveItem(noAllowlistCtx(), "K", valuesItem{Type: "SSM", Name: "/p"}, true)
 	require.Nil(t, f)
 	assert.True(t, ps.last().WithDecryption, "withDecryption defaults to true")
 }
@@ -209,12 +209,12 @@ func TestResolveExternal_ProviderSetAfterFirstUse(t *testing.T) {
 	rec := &OctoVaultReconciler{}
 	it := valuesItem{Type: "NcpSecretManager", Name: "n"}
 
-	_, _, f := rec.resolveSecretItem(noAllowlistCtx(), "K", it)
+	_, _, f := rec.resolveItem(noAllowlistCtx(), "K", it, true)
 	require.NotNil(t, f)
 	assert.Equal(t, "NcpNotConfigured", f.reason)
 
 	rec.NcpSM = stagedSource("", map[string]map[string]string{"n": {"active": "v"}})
-	val, _, f := rec.resolveSecretItem(noAllowlistCtx(), "K", it)
+	val, _, f := rec.resolveItem(noAllowlistCtx(), "K", it, true)
 	require.Nil(t, f)
 	assert.Equal(t, "v", string(val))
 }
@@ -237,15 +237,15 @@ func TestExternalSources_DeniedLookupsAreCounted(t *testing.T) {
 	rec := &OctoVaultReconciler{AwsSM: sm}
 	list := &octovaultv1alpha1.ExternalSecretsAllowlist{AwsSecretsManager: rulesFor(anyNamespace, "team-a/*")}
 
-	_, _, f := rec.resolveSecretItem(allowlistCtx(list, false), "K",
-		valuesItem{Type: "AwsSecretManager", Name: "team-b/db"})
+	_, _, f := rec.resolveItem(allowlistCtx(list, false), "K",
+		valuesItem{Type: "AwsSecretManager", Name: "team-b/db"}, true)
 	require.NotNil(t, f)
 	assert.Equal(t, octovaultv1alpha1.ReasonExternalSecretNotAllowed, f.reason)
 	assert.Empty(t, sm.refs, "a denied lookup never reaches the provider")
 	assert.Equal(t, before+1, count())
 
-	_, _, f = rec.resolveSecretItem(allowlistCtx(list, false), "K",
-		valuesItem{Type: "AwsSecretManager", Name: "team-a/db"})
+	_, _, f = rec.resolveItem(allowlistCtx(list, false), "K",
+		valuesItem{Type: "AwsSecretManager", Name: "team-a/db"}, true)
 	require.Nil(t, f)
 	assert.Equal(t, before+1, count(), "an allowed lookup is not counted as denied")
 }

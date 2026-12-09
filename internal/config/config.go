@@ -92,7 +92,7 @@ func (n NCP) Cache() ttlcache.Config {
 
 const (
 	// DefaultExternalCacheTTL 외부 소스 캐시 TTL 의 기본값.
-	DefaultExternalCacheTTL = time.Minute
+	DefaultExternalCacheTTL = ttlcache.DefaultTTL
 
 	// MaxCacheEntries 외부 소스 캐시 크기(AWS_CACHE_MAX_ENTRIES, NCP_CACHE_MAX_ENTRIES)의 상한
 	// (provider 마다). 항목마다 조회한 시크릿/파라미터 값이 메모리에 남으므로, 실수로 큰 값을 넣어도

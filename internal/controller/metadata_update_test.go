@@ -13,8 +13,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
-// __analysis/2_METADATA.md > Red Task List > 5. 업데이트 - labels/annotations 갱신
-
 // 업데이트 시나리오의 1차/2차 reconcile 리비전
 const (
 	UpdateRevBefore = "rev1"
@@ -87,7 +85,6 @@ spec:
 // --- 헬퍼 ---
 
 func TestOctoVault_ConfigMap_Labels_AreUpdated_OnNextReconcile(t *testing.T) {
-	// __analysis/2_METADATA.md > Red Task List > 5. 업데이트 - labels/annotations 갱신
 	// values.yaml의 metadata.labels가 변경된 후 Reconcile 시 기존 ConfigMap의 labels가 갱신됨
 
 	const path = "values/cm-update.yaml"
@@ -122,7 +119,6 @@ func TestOctoVault_ConfigMap_Labels_AreUpdated_OnNextReconcile(t *testing.T) {
 }
 
 func TestOctoVault_ConfigMap_UserLabels_RemovedWhenNotInValues(t *testing.T) {
-	// __analysis/2_METADATA.md > Red Task List > 5. 업데이트 - labels/annotations 갱신
 	// values.yaml에서 metadata.labels 전체 제거 후 Reconcile 시 이전 사용자 labels가 제거됨 (시스템 labels 유지)
 
 	const path = "values/cm-remove-labels.yaml"
@@ -161,7 +157,6 @@ func TestOctoVault_ConfigMap_UserLabels_RemovedWhenNotInValues(t *testing.T) {
 }
 
 func TestOctoVault_ConfigMap_UserAnnotations_RemovedWhenNotInValues(t *testing.T) {
-	// __analysis/2_METADATA.md > Red Task List > 5. 업데이트 - labels/annotations 갱신
 	// values.yaml에서 metadata.annotations 전체 제거 후 Reconcile 시 이전 사용자 annotations가 제거됨 (시스템 annotations 유지)
 
 	const path = "values/cm-remove-annos.yaml"
@@ -199,7 +194,6 @@ func TestOctoVault_ConfigMap_UserAnnotations_RemovedWhenNotInValues(t *testing.T
 }
 
 func TestOctoVault_Secret_UserAnnotations_RemovedWhenNotInValues(t *testing.T) {
-	// __analysis/2_METADATA.md > Red Task List > 5. 업데이트 - labels/annotations 갱신
 	// values.yaml에서 metadata.annotations 전체 제거 후 Reconcile 시 이전 사용자 annotations가 제거됨 (시스템 annotations 유지)
 
 	const path = "values/secret-remove-annos.yaml"
@@ -238,7 +232,6 @@ func TestOctoVault_Secret_UserAnnotations_RemovedWhenNotInValues(t *testing.T) {
 }
 
 func TestOctoVault_Secret_UserLabels_RemovedWhenNotInValues(t *testing.T) {
-	// __analysis/2_METADATA.md > Red Task List > 5. 업데이트 - labels/annotations 갱신
 	// values.yaml에서 metadata.labels 전체 제거 후 Reconcile 시 이전 사용자 labels가 제거됨 (시스템 labels 유지)
 
 	const path = "values/secret-remove-labels.yaml"

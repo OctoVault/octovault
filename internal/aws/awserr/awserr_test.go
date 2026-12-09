@@ -51,7 +51,8 @@ func TestClassify_SummaryIsTheErrorCodeOnly(t *testing.T) {
 	assert.Contains(t, apierr.Detail(a), "req-1", "the request id stays available for logs")
 	assert.Contains(t, apierr.Detail(a), "assumed-role/octovault", "the service message stays available for logs")
 	assert.False(t, apierr.IsTemporary(a))
-	assert.True(t, errors.As(a, new(smithy.APIError)), "the SDK error stays in the chain")
+	_, ok := errors.AsType[smithy.APIError](a)
+	assert.True(t, ok, "the SDK error stays in the chain")
 }
 
 func TestClassify_Temporary(t *testing.T) {

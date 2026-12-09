@@ -61,8 +61,7 @@ func Extract(value []byte, jsonKey string) ([]byte, error) {
 // 위치(바이트 offset)만 남긴다.
 func decodeError(err error) error {
 
-	var syntax *json.SyntaxError
-	if errors.As(err, &syntax) {
+	if syntax, ok := errors.AsType[*json.SyntaxError](err); ok {
 
 		return fmt.Errorf("parse json: value is not valid JSON (syntax error at byte %d)", syntax.Offset)
 	}

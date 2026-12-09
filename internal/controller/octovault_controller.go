@@ -404,8 +404,7 @@ func (r *OctoVaultReconciler) loadRepoAccess(ctx context.Context, ov *octovaultv
 // contentRefFailure ParseContentRef 실패를 상태에 남길 실패로 바꾼다.
 func contentRefFailure(orepo *octovaultv1alpha1.OctoRepository, err error) error {
 
-	var mismatch *ghclient.OwnerMismatchError
-	if errors.As(err, &mismatch) {
+	if mismatch, ok := errors.AsType[*ghclient.OwnerMismatchError](err); ok {
 
 		return permanentFailure(octovaultv1alpha1.ReasonRepositoryOwnerMismatch,
 			fmt.Sprintf("repository owner %q does not match OctoRepository organization %q", mismatch.RepositoryOwner,

@@ -152,8 +152,8 @@ func TestFetch_ByNameListError(t *testing.T) {
 	p := newTestProvider(t, f)
 
 	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: "db-pass"})
-	var apiErr *APIError
-	require.True(t, errors.As(err, &apiErr))
+	_, ok := errors.AsType[*APIError](err)
+	require.True(t, ok)
 	require.Contains(t, err.Error(), "list secrets")
 	require.Contains(t, err.Error(), "View/getSecretList")
 }

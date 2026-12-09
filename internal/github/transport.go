@@ -5,13 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/octovault/octovault/internal/apierr"
+	"github.com/octovault/octovault/internal/httpbody"
 	"github.com/octovault/octovault/internal/redirect"
 )
 
@@ -74,7 +74,7 @@ type apiClientOptions struct {
 }
 
 // build 기본값을 채우고 GitHub API 클라이언트를 만든다. 게이트를 비우면 실제 시계를 쓰는 전용 게이트를 만든다.
-func (o apiClientOptions) build() (baseURL string, api apiClient) {
+func (o apiClientOptions) build() apiClient {
 
 	base := o.BaseURL
 	if base == nil {
@@ -100,7 +100,7 @@ func (o apiClientOptions) build() (baseURL string, api apiClient) {
 		gate = NewTokenGate(nil)
 	}
 
-	return strings.TrimRight(base.String(), "/"), newAPIClient(hc, base, ua, gate, o.Timeout)
+	return newAPIClient(hc, base, ua, gate, o.Timeout)
 }
 
 // newAPIClient hc 를 복사해 Transport 를 authTransport 로 감싼다. 호출자의 클라이언트는 바꾸지 않는다.
@@ -124,21 +124,13 @@ func newAPIClient(hc *http.Client, base *url.URL, userAgent string, gate *TokenG
 	c := redirect.SameOrigin(hc, origin)
 	c.Transport = &authTransport{origin: origin, userAgent: userAgent, next: next}
 
-	return apiClient{hc: c, gate: gate, timeout: timeout}
+	return apiClient{hc: c, gate: gate, timeout: timeout, base: strings.TrimRight(base.String(), "/")}
 }
 
-// maxDrainBytes drainAndClose 가 커넥션을 다시 쓰려고 읽어 버리는 바디의 최대 크기. 성공 응답(조직 저장소 목록
-// per_page=1 만 해도 6KB 를 넘는다)도 끝까지 읽을 만큼 크고, 큰 바디 때문에 오래 붙잡히지 않을 만큼 작게 잡는다.
-// 이보다 남았으면 그냥 닫고 커넥션을 버린다. 오류 바디를 들여다보는 한도(maxErrorBodyBytes)와는 목적이 다르다.
-const maxDrainBytes = 64 << 10
+// url API 경로 p(/ 로 시작한다)의 전체 주소.
+func (c apiClient) url(p string) string {
 
-// drainAndClose 커넥션 재사용을 위해 남은 바디를 버리고 닫는다. apiClient.do 가 돌려준 응답이면 닫을 때 그 토큰의
-// 요청 자리도 돌려준다. HTTP/1.1 은 바디를 끝까지 읽어야 커넥션을 풀에 돌려준다. Go 1.27 의 Transport 는 닫을 때
-// 스스로 읽지만 go.mod 가 허용하는 Go 1.26 은 그러지 않는다.
-func drainAndClose(resp *http.Response) {
-
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxDrainBytes))
-	_ = resp.Body.Close()
+	return c.base + p
 }
 
 // authTransport 인증과 공통 헤더를 붙인다.
@@ -191,7 +183,7 @@ var errTooLarge = errors.New("file is larger than 1MB: GitHub's contents API doe
 // isTooLarge 403 바디가 too_large 인지. 읽은 바디는 되돌려 놓는다.
 func isTooLarge(resp *http.Response) bool {
 
-	return bytes.Contains(peekBody(resp, maxErrorBodyBytes), []byte("too_large"))
+	return bytes.Contains(peekBody(resp, httpbody.MaxErrorBytes), []byte("too_large"))
 }
 
 // responseError 성공이 아닌 응답을 분류한다. Fetcher 와 AccessChecker 가 공유하는 단일 분류기다.
@@ -237,4 +229,14 @@ func responseError(resp *http.Response) error {
 	default:
 		return &AccessDeniedError{StatusCode: code, Message: fmt.Sprintf("%d unexpected: GitHub rejected the request", code)}
 	}
+}
+
+// positiveOr v 가 0 보다 크면 v, 아니면 def. 옵션의 0 이하 값은 기본값을 뜻한다.
+func positiveOr[T ~int | ~int64](v, def T) T {
+	if v > 0 {
+
+		return v
+	}
+
+	return def
 }

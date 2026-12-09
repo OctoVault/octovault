@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+
+	"github.com/octovault/octovault/internal/strutil"
 )
 
 // API Gateway 공통 오류 코드. 요청이 Secret Manager 서비스까지 가지 못했다는 뜻이다.
@@ -113,7 +115,7 @@ func newAPIError(id string, status int, body []byte) *APIError {
 	if json.Unmarshal(body, &eb) == nil {
 
 		e.Code = strings.TrimSpace(eb.Error.ErrorCode)
-		e.Message = truncate(strings.TrimSpace(eb.Error.Message), maxMessageLen)
+		e.Message = strutil.Truncate(strings.TrimSpace(eb.Error.Message), maxMessageLen, "...")
 	}
 	e.Hint = hint(status, e.Code)
 
@@ -150,16 +152,4 @@ func hint(status int, code string) string {
 	}
 
 	return ""
-}
-
-// truncate 최대 n 개 문자(rune). 멀티바이트 문자를 중간에 자르지 않는다.
-func truncate(s string, n int) string {
-
-	r := []rune(s)
-	if len(r) <= n {
-
-		return s
-	}
-
-	return string(r[:n]) + "..."
 }

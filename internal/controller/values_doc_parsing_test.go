@@ -6,10 +6,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// __analysis/2_METADATA.md > Red Task List > 1. valuesDoc 파싱 - Annotations/Labels 필드 인식
-
 func TestValuesDocParsing_AnnotationsAndLabels(t *testing.T) {
-	// __analysis/2_METADATA.md > Red Task List > 1. valuesDoc 파싱 - Annotations/Labels 필드 인식
 
 	t.Run("metadata.annotations가 있는 values.yaml 파싱 시 Annotations map이 채워짐", func(t *testing.T) {
 		input := []byte(`

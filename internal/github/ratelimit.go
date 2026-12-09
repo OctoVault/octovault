@@ -39,12 +39,11 @@ const (
 
 // RateLimit 응답 헤더에서 읽은 사용량 스냅샷
 type RateLimit struct {
-	Resource   string
-	Limit      int
-	Remaining  int
-	Reset      time.Time
-	Credential string
-	Known      bool
+	Resource  string
+	Limit     int
+	Remaining int
+	Reset     time.Time
+	Known     bool
 }
 
 // RateLimitError rate limit 으로 거절된 요청. 호출자는 RetryAfter 만큼 기다려야 한다.

@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/octovault/octovault/internal/apierr"
+	"github.com/octovault/octovault/internal/httpbody"
 	ovmetrics "github.com/octovault/octovault/internal/metrics"
 )
 
@@ -257,7 +258,7 @@ func TestTokenGate_HoldsTheSlotUntilTheBodyIsClosed(t *testing.T) {
 		resp, err := send()
 		if err == nil {
 
-			drainAndClose(resp)
+			httpbody.DrainAndClose(resp.Body)
 		}
 		second <- err
 	}()
@@ -268,7 +269,7 @@ func TestTokenGate_HoldsTheSlotUntilTheBodyIsClosed(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 
-	drainAndClose(first)
+	httpbody.DrainAndClose(first.Body)
 	require.NotPanics(t, func() { _ = first.Body.Close() }, "closing the body again does not release the slot twice")
 
 	require.Equal(t, "tok", <-srv.started)
@@ -399,7 +400,8 @@ func TestAccessChecker_DoesNotCacheTokenBusy(t *testing.T) {
 
 	err := checkErr(c.CheckAccess(ctx, "github.com/acme", "tok"))
 	require.ErrorIs(t, err, ErrTokenBusy)
-	require.False(t, errors.As(err, new(*AccessCheckError)), "not reported as GitHub failing to answer")
+	_, failed := errors.AsType[*AccessCheckError](err)
+	require.False(t, failed, "not reported as GitHub failing to answer")
 
 	srv.mu.Lock()
 	delete(srv.hold, "tok")
@@ -432,7 +434,7 @@ func TestFetcher_CommitLookupThatGaveUpWaitingFailsTheFetch(t *testing.T) {
 				req, _ := newRequest(context.Background(), "https://api.github.com/orgs/acme/repos", "test-other", "tok")
 				if resp, err := api.do(req); err == nil {
 
-					drainAndClose(resp)
+					httpbody.DrainAndClose(resp.Body)
 				}
 			}()
 			require.Eventually(t, func() bool {
@@ -461,7 +463,8 @@ func TestFetcher_CommitLookupThatGaveUpWaitingFailsTheFetch(t *testing.T) {
 
 	_, _, err := f.Fetch(ctx, valuesRef(t, 0), "tok")
 	require.ErrorIs(t, err, ErrTokenBusy)
-	require.False(t, errors.As(err, new(*RevisionLookupError)), "a lookup that was not sent is not a failed lookup")
+	_, failed := errors.AsType[*RevisionLookupError](err)
+	require.False(t, failed, "a lookup that was not sent is not a failed lookup")
 }
 
 // transport 가 panic 해도 자리는 돌려준다. 그러지 않으면 그 토큰의 요청은 다시 나가지 못한다.

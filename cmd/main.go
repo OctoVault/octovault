@@ -160,7 +160,7 @@ func main() {
 
 	// Metrics endpoint is enabled in 'config/default/kustomization.yaml'. The Metrics options configure the server.
 	// More info:
-	// - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.21.0/pkg/metrics/server
+	// - https://pkg.go.dev/sigs.k8s.io/controller-runtime/pkg/metrics/server
 	// - https://book.kubebuilder.io/reference/metrics.html
 	metricsServerOptions := metricsserver.Options{
 		BindAddress:   metricsAddr,
@@ -172,7 +172,7 @@ func main() {
 		// FilterProvider is used to protect the metrics endpoint with authn/authz.
 		// These configurations ensure that only authorized users and service accounts
 		// can access the metrics endpoint. The RBAC are configured in 'config/rbac/kustomization.yaml'. More info:
-		// https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.21.0/pkg/metrics/filters#WithAuthenticationAndAuthorization
+		// https://pkg.go.dev/sigs.k8s.io/controller-runtime/pkg/metrics/filters#WithAuthenticationAndAuthorization
 		metricsServerOptions.FilterProvider = filters.WithAuthenticationAndAuthorization
 	}
 
@@ -375,8 +375,13 @@ func run(ctx context.Context, restCfg *rest.Config, opts ctrl.Options, cfg confi
 		return fail(err, "unable to set up health check")
 	}
 	// 준비됨은 informer 캐시(기본 캐시와 대상 메타데이터 캐시)가 처음 동기화된 뒤다. Ping 만 보면 시작하자마자
-	// 준비됨이 되어, 롤링 업데이트가 아직 아무것도 보지 못한 새 Pod 로 넘어가고 옛 Pod 를 내린다. 리더가 아닌
-	// 복제본도 캐시는 채우므로 같은 기준으로 준비된다.
+	// 준비됨이 되어, 롤링 업데이트가 아직 아무것도 보지 못한 새 Pod 로 넘어가고 옛 Pod 를 내린다.
+	//
+	// WaitForCacheSync 는 이미 만들어진 informer 만 기다린다. 리더가 아닌 복제본은 컨트롤러(와 그 watch)를 시작하지
+	// 않으므로, 시작 전에 필드 인덱스가 만든 informer(OctoVault, OctoRepository)만 기다리고 대상 메타데이터 캐시는
+	// 비어 있어 곧바로 동기화된 것으로 본다. 리더가 되면 컨트롤러가 나머지 watch 를 시작하고 동기화를 기다린 뒤에
+	// reconcile 한다(CacheSyncTimeout). 리더가 되기 전에 미리 채우는 controller-runtime 의 EnableWarmup 은 아직 beta 라
+	// 쓰지 않는다.
 	if err := mgr.AddReadyzCheck("readyz", cachesSynced(mgr.GetCache(), targetMetadata)); err != nil {
 
 		return fail(err, "unable to set up ready check")

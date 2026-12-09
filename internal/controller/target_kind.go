@@ -86,16 +86,10 @@ func (configMapKind) newObject() client.Object { return &corev1.ConfigMap{} }
 
 func (configMapKind) newList() client.ObjectList { return &corev1.ConfigMapList{} }
 
-func (configMapKind) resolve(_ context.Context, _ *OctoVaultReconciler, key string,
+func (configMapKind) resolve(ctx context.Context, r *OctoVaultReconciler, key string,
 	it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *syncFailure) {
 
-	v, f := resolveConfigMapItem(key, it)
-	if f != nil {
-
-		return nil, nil, f
-	}
-
-	return []byte(v), nil, nil
+	return r.resolveItem(ctx, key, it, false)
 }
 
 func (configMapKind) build(meta metav1.ObjectMeta, data map[string][]byte) client.Object {
@@ -137,7 +131,7 @@ func (secretKind) newList() client.ObjectList { return &corev1.SecretList{} }
 func (secretKind) resolve(ctx context.Context, r *OctoVaultReconciler, key string,
 	it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *syncFailure) {
 
-	return r.resolveSecretItem(ctx, key, it)
+	return r.resolveItem(ctx, key, it, true)
 }
 
 func (secretKind) build(meta metav1.ObjectMeta, data map[string][]byte) client.Object {
@@ -189,6 +183,21 @@ func dropUndeclaredKeys[V, W any](have map[string]V, want map[string]W) bool {
 		if _, ok := want[k]; !ok {
 
 			delete(have, k)
+			changed = true
+		}
+	}
+
+	return changed
+}
+
+// deleteKeys m 에서 keys 를 지운다. 지웠으면 true.
+func deleteKeys(m map[string]string, keys ...string) bool {
+
+	changed := false
+	for _, k := range keys {
+		if _, ok := m[k]; ok {
+
+			delete(m, k)
 			changed = true
 		}
 	}

@@ -8,8 +8,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
-// __analysis/2_METADATA.md > Red Task List > 4. Secret 생성 - 사용자 labels/annotations 반영
-
 var sampleSecretWithMetaYAML = []byte(`
 metadata:
   type: Secret
@@ -45,7 +43,6 @@ spec:
 `)
 
 func TestOctoVault_Secret_UserLabels_AreIncluded(t *testing.T) {
-	// __analysis/2_METADATA.md > Red Task List > 4. Secret 생성 - 사용자 labels/annotations 반영
 	// values.yaml에 metadata.labels가 있을 때 생성된 Secret의 ObjectMeta.Labels에 포함됨
 
 	fx := newFixture(t, withValues("values/secret-meta.yaml", sampleSecretWithMetaYAML))
@@ -60,7 +57,6 @@ func TestOctoVault_Secret_UserLabels_AreIncluded(t *testing.T) {
 }
 
 func TestOctoVault_Secret_UserAnnotations_AreIncluded(t *testing.T) {
-	// __analysis/2_METADATA.md > Red Task List > 4. Secret 생성 - 사용자 labels/annotations 반영
 	// values.yaml에 metadata.annotations가 있을 때 생성된 Secret의 ObjectMeta.Annotations에 포함됨
 
 	fx := newFixture(t, withValues("values/secret-meta.yaml", sampleSecretWithMetaYAML))
@@ -77,7 +73,6 @@ func TestOctoVault_Secret_UserAnnotations_AreIncluded(t *testing.T) {
 }
 
 func TestOctoVault_Secret_SystemLabels_AlwaysPresent(t *testing.T) {
-	// __analysis/2_METADATA.md > Red Task List > 4. Secret 생성 - 사용자 labels/annotations 반영
 	// 시스템 labels/annotations는 항상 보존됨
 
 	fx := newFixture(t, withValues("values/secret-meta.yaml", sampleSecretWithMetaYAML))
@@ -95,7 +90,6 @@ func TestOctoVault_Secret_SystemLabels_AlwaysPresent(t *testing.T) {
 }
 
 func TestOctoVault_Secret_SystemLabels_NotOverriddenByUser(t *testing.T) {
-	// __analysis/2_METADATA.md > Red Task List > 4. Secret 생성 - 사용자 labels/annotations 반영
 	// 사용자가 시스템 키 덮어쓰기 시도해도 시스템 값 유지됨
 
 	fx := newFixture(t, withValues("values/secret-meta.yaml", sampleSecretWithSystemKeyOverrideYAML))

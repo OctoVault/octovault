@@ -46,10 +46,7 @@ type Source struct {
 func New[Out any](cache ttlcache.Config, api API[Out]) *Source {
 
 	return &Source{
-		cache: ttlcache.NewFromConfig(cache,
-			ttlcache.WithEvictHook[extsrc.Value](ovmetrics.CacheEvictHook(api.Provider)),
-			ttlcache.WithLoadHook[extsrc.Value](ovmetrics.ExternalLoadHook(api.Provider, ovmetrics.OperationGet)),
-			ttlcache.WithClone(extsrc.Value.Clone)),
+		cache:    ttlcache.NewFromConfig(cache, ovmetrics.SourceCacheOptions(api.Provider, extsrc.Value.Clone)...),
 		cacheKey: api.CacheKey,
 		load: func(ctx context.Context, ref extsrc.Ref) (extsrc.Value, error) {
 

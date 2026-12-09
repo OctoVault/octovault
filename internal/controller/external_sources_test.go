@@ -260,7 +260,8 @@ func TestResolveConfigMapItem(t *testing.T) {
 		{name: "aws", it: valuesItem{Type: "AwsSecretManager", Name: "x"}, wantReason: "UnsupportedDataType"},
 	}
 	for _, tc := range cases {
-		v, f := resolveConfigMapItem("K", tc.it)
+		v, ref, f := configMapKind{}.resolve(context.Background(), &OctoVaultReconciler{}, "K", tc.it)
+		assert.Nil(t, ref, tc.name)
 		if tc.wantReason != "" {
 
 			require.NotNil(t, f, tc.name)
@@ -268,7 +269,7 @@ func TestResolveConfigMapItem(t *testing.T) {
 			continue
 		}
 		require.Nil(t, f, tc.name)
-		assert.Equal(t, tc.want, v, tc.name)
+		assert.Equal(t, tc.want, string(v), tc.name)
 	}
 }
 
@@ -365,7 +366,7 @@ func TestResolveSecretItem(t *testing.T) {
 				VersionStages: []string{"ACTIVE"}, Key: "K"}},
 	}
 	for _, tc := range cases {
-		val, ref, f := tc.rec.resolveSecretItem(ctx, "K", tc.it)
+		val, ref, f := tc.rec.resolveItem(ctx, "K", tc.it, true)
 		if tc.wantReason != "" {
 
 			require.NotNil(t, f, tc.name)

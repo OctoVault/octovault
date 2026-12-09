@@ -14,6 +14,7 @@ import (
 
 	"github.com/octovault/octovault/internal/apierr"
 	"github.com/octovault/octovault/internal/extsrc"
+	"github.com/octovault/octovault/internal/ttlcache"
 )
 
 func counterValue(t *testing.T, c prometheus.Counter) float64 {
@@ -190,4 +191,30 @@ func TestCountDeniedLookups(t *testing.T) {
 	assert.Equal(t, 1.0, counterValue(t, ExternalLookupsDeniedTotal.WithLabelValues(provider)))
 	assert.Zero(t, seriesCount(ExternalRequestsTotal, provider), "a denied lookup is not a request")
 	assert.Zero(t, seriesCount(ExternalRequestDuration, provider), "a denied lookup has no request duration")
+}
+
+// 외부 소스의 값 캐시는 SourceCacheOptions 로 만들면 요청 지표와 eviction 지표가 함께 걸리고, 돌려준 값을 고쳐도 캐시에
+// 남은 값은 바뀌지 않는다.
+func TestSourceCacheOptions(t *testing.T) {
+
+	const provider = "SourceCacheOptionsTestProvider"
+	c := ttlcache.NewFromConfig(ttlcache.Config{TTL: time.Minute, MaxEntries: 1},
+		SourceCacheOptions(provider, func(v []byte) []byte { return append([]byte(nil), v...) })...)
+	load := func(v string) func(context.Context) ([]byte, error) {
+		return func(context.Context) ([]byte, error) { return []byte(v), nil }
+	}
+
+	got, err := c.Get(context.Background(), "a", load("v"))
+	require.NoError(t, err)
+	got[0] = 'X'
+	again, err := c.Get(context.Background(), "a", load("other"))
+	require.NoError(t, err)
+	assert.Equal(t, "v", string(again), "the cached value is cloned")
+
+	_, err = c.Get(context.Background(), "b", load("w"))
+	require.NoError(t, err)
+
+	requests, _ := externalRequests(t, provider, OperationGet)
+	assert.Equal(t, map[string]float64{ResultOK: 2, ResultTemporary: 0, ResultPermanent: 0}, requests)
+	assert.InDelta(t, 1, counterValue(t, ExternalCacheEvictionsTotal.WithLabelValues(provider)), 0)
 }

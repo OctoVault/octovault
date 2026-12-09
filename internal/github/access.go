@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/octovault/octovault/internal/httpbody"
 	"github.com/octovault/octovault/internal/lru"
 	ovmetrics "github.com/octovault/octovault/internal/metrics"
 	"github.com/octovault/octovault/internal/ttlcache"
@@ -63,7 +64,6 @@ type AccessOptions struct {
 // 자주 깨어나도 rate limit 을 소모하지 않게 하는 것이 목적이다. 캐시가 빈 키를 여러 reconcile 이
 // 동시에 검증하면 프로브는 한 번만 나가고 결과를 공유한다.
 type AccessChecker struct {
-	baseURL         string
 	api             apiClient
 	ttl             time.Duration
 	negativeTTL     time.Duration
@@ -173,35 +173,17 @@ type accessResult struct {
 
 func NewAccessChecker(opts AccessOptions) *AccessChecker {
 
-	base, api := apiClientOptions{
+	api := apiClientOptions{
 		BaseURL: opts.BaseURL, HTTPClient: opts.HTTPClient, UserAgent: opts.UserAgent,
 		TokenGate: opts.TokenGate, Timeout: probeTimeout,
 	}.build()
 
-	ttl := opts.TTL
-	if ttl <= 0 {
-
-		ttl = DefaultAccessTTL
-	}
-
-	negTTL := opts.NegativeTTL
-	if negTTL <= 0 {
-
-		negTTL = DefaultAccessNegativeTTL
-	}
-
-	checkFailureTTL := opts.CheckFailureTTL
-	if checkFailureTTL <= 0 {
-
-		checkFailureTTL = DefaultAccessCheckFailureTTL
-	}
-
+	ttl := positiveOr(opts.TTL, DefaultAccessTTL)
 	a := &AccessChecker{
-		baseURL:         base,
 		api:             api,
 		ttl:             ttl,
-		negativeTTL:     negTTL,
-		checkFailureTTL: checkFailureTTL,
+		negativeTTL:     positiveOr(opts.NegativeTTL, DefaultAccessNegativeTTL),
+		checkFailureTTL: positiveOr(opts.CheckFailureTTL, DefaultAccessCheckFailureTTL),
 		now:             api.gate.now,
 		userOwners:      lru.New[bool](opts.CacheEntries),
 	}
@@ -325,14 +307,14 @@ func (a *AccessChecker) probe(ctx context.Context, target probeTarget) (probeOut
 
 	owner := url.PathEscape(target.owner)
 	orgProbe := probeSpec{
-		url:     fmt.Sprintf("%s/orgs/%s/repos?per_page=1", a.baseURL, owner),
+		url:     a.api.url("/orgs/" + owner + "/repos?per_page=1"),
 		kind:    "org-probe",
 		subject: "organization",
 		owner:   target.owner,
 		token:   target.token,
 	}
 	userProbe := probeSpec{
-		url:     fmt.Sprintf("%s/users/%s/repos?per_page=1", a.baseURL, owner),
+		url:     a.api.url("/users/" + owner + "/repos?per_page=1"),
 		kind:    "user-probe",
 		subject: "user",
 		owner:   target.owner,
@@ -441,7 +423,7 @@ func (a *AccessChecker) probeList(ctx context.Context, spec probeSpec) (bool, er
 
 		return false, checkFailure(spec, err)
 	}
-	defer drainAndClose(resp)
+	defer httpbody.DrainAndClose(resp.Body)
 
 	if resp.StatusCode == http.StatusOK {
 

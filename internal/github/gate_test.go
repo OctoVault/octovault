@@ -12,6 +12,7 @@ import (
 	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/octovault/octovault/internal/httpbody"
 	ovmetrics "github.com/octovault/octovault/internal/metrics"
 )
 
@@ -27,7 +28,7 @@ func observeOn(g *TokenGate, token string, resp *http.Response) *RateLimitError 
 	var peek []byte
 	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
 
-		peek = peekBody(resp, maxErrorBodyBytes)
+		peek = peekBody(resp, httpbody.MaxErrorBytes)
 	}
 
 	return g.observe(meta, resp, peek)

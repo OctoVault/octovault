@@ -604,15 +604,7 @@ func (r *OctoVaultReconciler) cleanupTarget(ctx context.Context, obj client.Obje
 	return r.patchTarget(ctx, obj, ov, func(obj client.Object) bool {
 
 		changed := dropLegacyOwnerRef(obj, ov.UID)
-
-		ann := obj.GetAnnotations()
-		for _, k := range []string{AnnoOVAdopt, AnnoOVRetainedBy, AnnoOVRetainedFromUID} {
-			if _, ok := ann[k]; ok {
-
-				delete(ann, k)
-				changed = true
-			}
-		}
+		changed = deleteKeys(obj.GetAnnotations(), AnnoOVAdopt, AnnoOVRetainedBy, AnnoOVRetainedFromUID) || changed
 
 		return dropExtra() || changed
 	})

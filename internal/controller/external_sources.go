@@ -75,26 +75,13 @@ func isTextType(typ string) bool {
 	return t == "" || t == "text"
 }
 
-// resolveConfigMapItem ConfigMap 항목 하나의 값. ConfigMap 은 평문으로 저장되고 누구나 읽기 쉬우므로
-// 외부 시크릿 소스는 받지 않는다. 예전에는 type 을 보지 않아 외부 소스 항목이 빈 값으로 조용히 써졌다.
-func resolveConfigMapItem(key string, it valuesItem) (string, *syncFailure) {
-	if !isTextType(it.Type) {
-
-		return "", &syncFailure{reason: octovaultv1alpha1.ReasonUnsupportedDataType,
-			msg: fmt.Sprintf("data.type %q for key %q is only supported when metadata.type is Secret", it.Type, key)}
-	}
-	if f := unsupportedField(key, it, textField); f != nil {
-
-		return "", f
-	}
-
-	return it.Value, nil
-}
-
-// resolveSecretItem Secret 항목 하나의 값을 정한다. Text 는 values.yaml 의 값을 그대로 쓰고, 외부 소스
-// 타입은 resolveExternalItem 으로 가져온다. 외부 소스가 아니면 ref 는 nil 이다.
-func (r *OctoVaultReconciler) resolveSecretItem(ctx context.Context, key string,
-	it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *syncFailure) {
+// resolveItem 대상 항목 하나의 값을 정한다. Text 는 values.yaml 의 값을 그대로 쓰고, 외부 소스 타입은
+// resolveExternal 로 가져온다. 외부 소스가 아니면 ref 는 nil 이다.
+//
+// external 은 대상 종류가 외부 소스를 받는지다(Secret 만). ConfigMap 은 평문으로 저장되고 누구나 읽기 쉬우므로
+// 외부 시크릿 소스를 받지 않는다. 예전에는 type 을 보지 않아 외부 소스 항목이 빈 값으로 조용히 써졌다.
+func (r *OctoVaultReconciler) resolveItem(ctx context.Context, key string, it valuesItem,
+	external bool) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *syncFailure) {
 
 	if isTextType(it.Type) {
 		if f := unsupportedField(key, it, textField); f != nil {
@@ -105,12 +92,11 @@ func (r *OctoVaultReconciler) resolveSecretItem(ctx context.Context, key string,
 		return []byte(it.Value), nil, nil
 	}
 
-	return r.resolveExternalItem(ctx, key, it)
-}
+	if !external {
 
-// resolveExternalItem 외부 소스 항목을 컨트롤러의 Registry 로 푼다(resolveExternal).
-func (r *OctoVaultReconciler) resolveExternalItem(ctx context.Context, key string,
-	it valuesItem) ([]byte, *octovaultv1alpha1.ExternalRefStatus, *syncFailure) {
+		return nil, nil, &syncFailure{reason: octovaultv1alpha1.ReasonUnsupportedDataType,
+			msg: fmt.Sprintf("data.type %q for key %q is only supported when metadata.type is Secret", it.Type, key)}
+	}
 
 	return resolveExternal(ctx, r.externalSources(), key, it)
 }
@@ -162,8 +148,7 @@ func resolveExternal(ctx context.Context, sources *extsrc.Registry, key string,
 		Stage:          stage,
 		WithDecryption: it.WithDecryption == nil || *it.WithDecryption,
 	})
-	var denied *extsrc.DeniedError
-	if errors.As(err, &denied) {
+	if denied, ok := errors.AsType[*extsrc.DeniedError](err); ok {
 
 		// 정책이 막았다. provider 는 불리지 않았다.
 		return nil, nil, &syncFailure{reason: denied.Reason, msg: denied.Message}

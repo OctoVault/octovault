@@ -17,7 +17,7 @@ import (
 )
 
 // noAllowlistCtx 허용 목록이 없는 OctoRepository 의 정책을 담은 context. 기본 모드라 모든 이름을 허용한다.
-// 허용 목록과 무관한 파이프라인 테스트가 resolveSecretItem 을 직접 부를 때 쓴다.
+// 허용 목록과 무관한 파이프라인 테스트가 resolveItem 을 직접 부를 때 쓴다.
 func noAllowlistCtx() context.Context {
 	return allowlistCtx(nil, false)
 }
@@ -137,8 +137,8 @@ func TestExternalSecretAllowlist(t *testing.T) {
 
 		sm := nameEchoSource("v1")
 		rec := &OctoVaultReconciler{AwsSM: sm}
-		val, ref, f := rec.resolveSecretItem(allowlistCtx(tc.list, tc.requireList), "K",
-			valuesItem{Type: "AwsSecretManager", Name: tc.secret})
+		val, ref, f := rec.resolveItem(allowlistCtx(tc.list, tc.requireList), "K",
+			valuesItem{Type: "AwsSecretManager", Name: tc.secret}, true)
 
 		if tc.allowed {
 
@@ -168,10 +168,10 @@ func TestExternalSecretAllowlist_NcpMatchesWrittenNameOrID(t *testing.T) {
 	rec := &OctoVaultReconciler{NcpSM: ncp}
 	ctx := allowlistCtx(ncpAllowlist("team-a-*"), true)
 
-	_, _, f := rec.resolveSecretItem(ctx, "K", valuesItem{Type: "NcpSecretManager", Name: " team-a-db "})
+	_, _, f := rec.resolveItem(ctx, "K", valuesItem{Type: "NcpSecretManager", Name: " team-a-db "}, true)
 	require.Nil(t, f)
 
-	_, _, f = rec.resolveSecretItem(ctx, "K", valuesItem{Type: "NcpSecretManager", Name: ncpTestSecretID})
+	_, _, f = rec.resolveItem(ctx, "K", valuesItem{Type: "NcpSecretManager", Name: ncpTestSecretID}, true)
 	require.NotNil(t, f)
 	assert.Equal(t, octovaultv1alpha1.ReasonExternalSecretNotAllowed, f.reason)
 	assert.Equal(t, [][2]string{{"team-a-db", "active"}}, ncp.stages())
@@ -183,7 +183,7 @@ func TestExternalSecretAllowlist_NoPolicyDenies(t *testing.T) {
 	sm := nameEchoSource("v1")
 	rec := &OctoVaultReconciler{AwsSM: sm}
 
-	_, _, f := rec.resolveSecretItem(context.Background(), "K", valuesItem{Type: "AwsSecretManager", Name: "x"})
+	_, _, f := rec.resolveItem(context.Background(), "K", valuesItem{Type: "AwsSecretManager", Name: "x"}, true)
 	require.NotNil(t, f)
 	assert.Equal(t, octovaultv1alpha1.ReasonExternalSecretNotAllowed, f.reason)
 	assert.Empty(t, sm.names())
@@ -291,7 +291,7 @@ func TestExternalSecretAllowlist_ParameterStoreSecretsManagerReference(t *testin
 
 		ps := textSource("v")
 		rec := &OctoVaultReconciler{AwsPS: ps}
-		_, _, f := rec.resolveSecretItem(allowlistCtx(list, true), "K", valuesItem{Type: "AwsParameterStore", Name: tc.param})
+		_, _, f := rec.resolveItem(allowlistCtx(list, true), "K", valuesItem{Type: "AwsParameterStore", Name: tc.param}, true)
 		if tc.allowed {
 
 			require.Nil(t, f, tc.name)
@@ -317,13 +317,13 @@ func TestExternalSecretAllowlist_NcpIDNeedsExactEntry(t *testing.T) {
 	patterns := []string{ncpTestSecretID[:1] + "*", ncpTestSecretID[:4] + "**", ncpTestSecretID[:1] + "**", "*"}
 	for _, pattern := range patterns {
 
-		_, _, f := rec.resolveSecretItem(allowlistCtx(ncpAllowlist(pattern), true), "K", item)
+		_, _, f := rec.resolveItem(allowlistCtx(ncpAllowlist(pattern), true), "K", item, true)
 		require.NotNil(t, f, pattern)
 		assert.Equal(t, octovaultv1alpha1.ReasonExternalSecretNotAllowed, f.reason, pattern)
 	}
 	assert.Empty(t, ncp.refs)
 
-	_, _, f := rec.resolveSecretItem(allowlistCtx(ncpAllowlist(ncpTestSecretID), true), "K", item)
+	_, _, f := rec.resolveItem(allowlistCtx(ncpAllowlist(ncpTestSecretID), true), "K", item, true)
 	require.Nil(t, f)
 	assert.Len(t, ncp.refs, 1)
 }
@@ -346,8 +346,8 @@ func TestExternalSecretAllowlist_DoubleStarAllowsEveryProvider(t *testing.T) {
 
 	ncp := stagedSource("", map[string]map[string]string{ncpTestSecretID: {"active": "v"}})
 	rec := &OctoVaultReconciler{NcpSM: ncp}
-	_, _, f := rec.resolveSecretItem(allowlistCtx(ncpAllowlist("**"), true), "K",
-		valuesItem{Type: "NcpSecretManager", Name: ncpTestSecretID})
+	_, _, f := rec.resolveItem(allowlistCtx(ncpAllowlist("**"), true), "K",
+		valuesItem{Type: "NcpSecretManager", Name: ncpTestSecretID}, true)
 	require.Nil(t, f)
 	assert.Len(t, ncp.refs, 1)
 }
@@ -411,8 +411,8 @@ func TestExternalSecretAllowlist_Namespaces(t *testing.T) {
 		sm := nameEchoSource("v1")
 		rec := &OctoVaultReconciler{AwsSM: sm}
 		list := &octovaultv1alpha1.ExternalSecretsAllowlist{AwsSecretsManager: tc.rules}
-		_, _, f := rec.resolveSecretItem(allowlistCtxIn(tc.ns, list, tc.requireList), "K",
-			valuesItem{Type: "AwsSecretManager", Name: "team-a/db"})
+		_, _, f := rec.resolveItem(allowlistCtxIn(tc.ns, list, tc.requireList), "K",
+			valuesItem{Type: "AwsSecretManager", Name: "team-a/db"}, true)
 
 		if tc.allowed {
 
@@ -479,7 +479,7 @@ func TestExternalSecretAllowlist_ParameterARNKeepsTheAccount(t *testing.T) {
 		ps := textSource("v")
 		rec := &OctoVaultReconciler{AwsPS: ps}
 		list := &octovaultv1alpha1.ExternalSecretsAllowlist{AwsSecretsManager: rulesFor(anyNamespace, tc.pattern)}
-		_, _, f := rec.resolveSecretItem(allowlistCtx(list, true), "K", valuesItem{Type: "AwsParameterStore", Name: param})
+		_, _, f := rec.resolveItem(allowlistCtx(list, true), "K", valuesItem{Type: "AwsParameterStore", Name: param}, true)
 		if tc.allowed {
 
 			assert.Nil(t, f, tc.pattern)

@@ -391,33 +391,6 @@ func TestCacheSizeIsConfigurableAndEvictionsAreCounted(t *testing.T) {
 func contains(s, sub string) bool { return bytes.Contains([]byte(s), []byte(sub)) }
 
 // 돌려준 값을 호출자가 고쳐도 캐시한 값은 그대로여야 한다.
-func TestFetch_ReturnedValueIsACopy(t *testing.T) {
-
-	fh := &fakeHTTPClient{
-		defaultHandler: func(secretID string) *http.Response {
-			return httpResponse(200, nil, map[string]any{"Name": secretID, "SecretString": "v", "VersionId": "v1"})
-		},
-	}
-	p := newTestProvider(t, fh, ttlcache.Config{TTL: time.Minute})
-
-	v1, err := p.Fetch(context.Background(), extsrc.Ref{Name: "s"})
-	if err != nil {
-
-		t.Fatalf("Fetch failed: %v", err)
-	}
-	v1.Data[0] = 'X'
-
-	v2, err := p.Fetch(context.Background(), extsrc.Ref{Name: "s"})
-	if err != nil {
-
-		t.Fatalf("Fetch(2) failed: %v", err)
-	}
-	if string(v2.Data) != "v" {
-
-		t.Fatalf("cached value changed through a returned slice: %q", v2.Data)
-	}
-}
-
 // IRSA 도 Pod Identity 도 없고 노드의 IMDS 에도 닿지 않으면 요청을 보내지 못한 영구 실패다. SDK 가 감싼 IMDS 의
 // 접속 거부를 네트워크 오류(일시적)로 보면 설정을 고칠 때까지 Ready=Unknown 이 이어진다.
 func TestFetch_NoCredentialsIsNotSent(t *testing.T) {

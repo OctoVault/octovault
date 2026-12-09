@@ -135,7 +135,7 @@ func TestFetcher_NotModifiedWithoutCachedBody(t *testing.T) {
 	// 본문 없이 남은 캐시 항목으로는 조건부 요청을 하지 않는다.
 	stub := &stubRT{t: t, handler: func(r *http.Request) (*http.Response, error) { return ok(r), nil }}
 	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}})
-	cr := f.contentRequest(src, src.path, "", "tok", kindContents)
+	cr := f.contentRequest(src, "", "tok")
 	f.cache.Put(fingerprintOf("tok").scopedKey(cr.url), etagEntry{etag: `"e0"`})
 	_, _, err := f.Fetch(context.Background(), src, "tok")
 	require.NoError(t, err)

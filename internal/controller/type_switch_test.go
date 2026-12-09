@@ -201,8 +201,7 @@ func TestOctoVault_TypeSwitch_CleanupRetrySurvivesOtherFailures(t *testing.T) {
 	target := client.ObjectKey{Name: ov.Spec.TargetName, Namespace: ov.Namespace}
 	reconcileOnce := func() octovaultv1alpha1.OctoVault {
 		_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
-		var f *syncFailure
-		if errors.As(err, &f) && f.reason == octovaultv1alpha1.ReasonStaleTargetCleanupFailed {
+		if f, ok := errors.AsType[*syncFailure](err); ok && f.reason == octovaultv1alpha1.ReasonStaleTargetCleanupFailed {
 
 			requireTemporaryCleanupFailure(t, err)
 		} else {

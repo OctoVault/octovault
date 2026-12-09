@@ -82,14 +82,9 @@ func (r *OctoRepositoryReconciler) recheckInterval() time.Duration {
 	return DefaultCredentialRecheckInterval
 }
 
-// Reconcile is part of the main kubernetes reconciliation loop which aims to
-// move the current state of the cluster closer to the desired state.
-// the OctoRepository object against the actual cluster state, and then
-// perform operations to make the cluster state reflect the state specified by
-// the user.
-//
-// For more details, check Reconcile and its Result here:
-// - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.21.0/pkg/reconcile
+// Reconcile OctoRepository 의 자격증명을 검증한다: organization 형식, credentialsRef 의 Secret 과 토큰, 그 토큰으로
+// organization 에 접근할 수 있는지(GitHub 프로브). 결과는 Ready 와 phase 로 남기고 RecheckInterval 마다 다시 본다.
+// status 는 끝날 때 바뀐 것만 한 번 쓴다(writeStatus).
 func (r *OctoRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.Result, retErr error) {
 
 	var orepo octovaultv1alpha1.OctoRepository

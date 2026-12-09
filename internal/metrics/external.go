@@ -10,6 +10,7 @@ import (
 
 	"github.com/octovault/octovault/internal/apierr"
 	"github.com/octovault/octovault/internal/extsrc"
+	"github.com/octovault/octovault/internal/ttlcache"
 )
 
 // ExternalCacheEvictionsTotal 외부 시크릿 소스(AWS, NCP 등) 조회 캐시가 크기 한도 때문에 밀어낸 항목 수.
@@ -83,6 +84,18 @@ func init() {
 
 	metrics.Registry.MustRegister(ExternalCacheEvictionsTotal, ExternalRequestsTotal, ExternalLookupsDeniedTotal,
 		ExternalRequestDuration)
+}
+
+// SourceCacheOptions 외부 소스 provider 의 값 캐시에 거는 옵션: eviction 수(CacheEvictHook), 요청 지표
+// (ExternalLoadHook, get), 돌려줄 때마다 복사(clone). 지표는 캐시 뒤에서 센다. 모든 provider 가 값 캐시를 이것으로
+// 만들어, 새 provider 가 훅 하나를 빠뜨려 그 provider 의 지표가 조용히 비는 일이 없게 한다.
+func SourceCacheOptions[V any](provider string, clone func(V) V) []ttlcache.Option[V] {
+
+	return []ttlcache.Option[V]{
+		ttlcache.WithEvictHook[V](CacheEvictHook(provider)),
+		ttlcache.WithLoadHook[V](ExternalLoadHook(provider, OperationGet)),
+		ttlcache.WithClone(clone),
+	}
 }
 
 // CacheEvictHook provider 의 조회 캐시에 걸 eviction 훅(ttlcache.WithEvictHook)을 만든다.

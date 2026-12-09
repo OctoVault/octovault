@@ -311,8 +311,8 @@ func TestFetch_ValuesErrorAfterDetail(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = p.Fetch(context.Background(), extsrc.Ref{Name: testSecretID})
-	var apiErr *APIError
-	require.True(t, errors.As(err, &apiErr))
+	apiErr, ok := errors.AsType[*APIError](err)
+	require.True(t, ok)
 	require.True(t, apiErr.AuthenticationFailed())
 	require.Equal(t, []signer.Key{key}, got)
 	require.EqualValues(t, 2, f.calls.Load())
@@ -390,8 +390,8 @@ func TestFetch_ErrorClassification(t *testing.T) {
 		p := newTestProvider(t, f)
 
 		_, err := p.Fetch(context.Background(), extsrc.Ref{Name: testSecretID})
-		var apiErr *APIError
-		require.True(t, errors.As(err, &apiErr), tc.name)
+		apiErr, ok := errors.AsType[*APIError](err)
+		require.True(t, ok, tc.name)
 		require.Equal(t, tc.status, apiErr.HTTPStatus, tc.name)
 		require.Equal(t, tc.code, apiErr.Code, tc.name)
 		require.Contains(t, err.Error(), tc.hint, tc.name)
@@ -584,8 +584,8 @@ func TestFetch_DoesNotFollowRedirects(t *testing.T) {
 	p := newTestProvider(t, f)
 
 	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: testSecretID})
-	var apiErr *APIError
-	require.True(t, errors.As(err, &apiErr))
+	apiErr, ok := errors.AsType[*APIError](err)
+	require.True(t, ok)
 	require.Equal(t, http.StatusFound, apiErr.HTTPStatus)
 	require.Zero(t, leaked.Load())
 }
@@ -600,8 +600,8 @@ func TestFetch_LargeErrorBodyIsStillAPIError(t *testing.T) {
 	p := newTestProvider(t, f)
 
 	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: testSecretID})
-	var apiErr *APIError
-	require.True(t, errors.As(err, &apiErr))
+	_, ok := errors.AsType[*APIError](err)
+	require.True(t, ok)
 	require.True(t, apierr.IsTemporary(err))
 }
 
