@@ -3,6 +3,7 @@ package awssource
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -132,4 +133,46 @@ func TestSource_CountsRequestsBehindTheCache(t *testing.T) {
 	assert.Equal(t, okBefore+1, value(ovmetrics.ResultOK), "two of the three lookups were cache hits")
 	assert.Equal(t, tempBefore+1, value(ovmetrics.ResultTemporary))
 	assert.Equal(t, samplesBefore+2, samples())
+}
+
+// 캐시 설정(TTL, 시계, 크기 한도)이 그대로 쓰이고, 밀려난 항목 수는 API.Provider 라벨로 지표에 나간다.
+// 이전 AWS 지표에 함께 기록되는지는 metrics.CacheEvictHook 의 책임이라 metrics 패키지에서 검증한다.
+func TestSource_UsesTheCacheConfigAndCountsEvictions(t *testing.T) {
+
+	evictions := func() float64 {
+
+		var m dto.Metric
+		require.NoError(t, ovmetrics.ExternalCacheEvictionsTotal.WithLabelValues(extsrc.ProviderAwsSecretsManager).
+			Write(&m))
+
+		return m.GetCounter().GetValue()
+	}
+	before := evictions()
+
+	calls := 0
+	var clock atomic.Int64
+	s := New(ttlcache.Config{TTL: time.Minute, MaxEntries: 2, Now: func() time.Time { return time.Unix(0, clock.Load()) }},
+		testAPI(&calls, nil, plainValue))
+	fetch := func(name string) {
+
+		_, err := s.Fetch(context.Background(), extsrc.Ref{Name: name})
+		require.NoError(t, err)
+	}
+
+	// 마지막 두 항목만 남는다: 다시 읽어도 요청이 없고, 밀려난 항목은 다시 요청한다.
+	for _, name := range []string{"a", "b", "c", "d", "c", "d"} {
+		fetch(name)
+	}
+	assert.Equal(t, 4, calls)
+	assert.Equal(t, before+2, evictions())
+	fetch("a")
+	assert.Equal(t, 5, calls)
+	assert.Equal(t, before+3, evictions())
+
+	// TTL 이 지나기 전에는 캐시가 답하고, 지나면 다시 읽는다.
+	fetch("a")
+	assert.Equal(t, 5, calls)
+	clock.Add(int64(time.Minute))
+	fetch("a")
+	assert.Equal(t, 6, calls)
 }

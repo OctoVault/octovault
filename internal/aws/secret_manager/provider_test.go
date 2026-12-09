@@ -170,31 +170,6 @@ func TestFetch_String_CacheAndMeta(t *testing.T) {
 	}
 }
 
-// 캐시가 가진 VersionStages 를 호출자가 고쳐도 다음 호출자에게 보이지 않는다.
-func TestFetch_ReturnsCopies(t *testing.T) {
-	fh := &fakeHTTPClient{
-		handlers: map[string]func(string) *http.Response{
-			"s": func(_ string) *http.Response {
-				return httpResponse(200, nil, map[string]any{
-					"Name": "s", "SecretString": "v", "VersionId": "v1", "VersionStages": []string{"AWSCURRENT"},
-				})
-			},
-		},
-	}
-	p := newTestProvider(t, fh, ttlcache.Config{TTL: time.Minute})
-
-	v, err := p.Fetch(context.Background(), extsrc.Ref{Name: "s"})
-	require.NoError(t, err)
-	v.Data[0] = 'X'
-	v.VersionStages[0] = "CHANGED"
-
-	v, err = p.Fetch(context.Background(), extsrc.Ref{Name: "s"})
-	require.NoError(t, err)
-	require.Equal(t, "v", string(v.Data))
-	require.Equal(t, []string{"AWSCURRENT"}, v.VersionStages)
-	require.EqualValues(t, 1, atomic.LoadInt32(&fh.calls))
-}
-
 func TestFetch_Binary(t *testing.T) {
 	// SecretBinary는 JSON 내 base64로 전달되며 SDK가 []byte로 디코딩해준다.
 	raw := []byte{0x00, 0x01, 0xFE, 0xFF, 'X', 'Y'}
@@ -287,110 +262,38 @@ func TestFetch_UnreadableBody(t *testing.T) {
 	}
 }
 
-func TestCacheExpiry(t *testing.T) {
-	// TTL이 짧을 때 만료 후 재호출되는지 확인
-	fh := &fakeHTTPClient{
-		handlers: map[string]func(string) *http.Response{
-			"ttl/secret": func(_ string) *http.Response {
-				return httpResponse(200, nil, map[string]any{
-					"Name":         "ttl/secret",
-					"SecretString": `"v"`,
-					"VersionId":    "v-ttl",
-				})
-			},
-		},
-	}
-	var clock atomic.Int64
-	p := newTestProvider(t, fh,
-		ttlcache.Config{TTL: time.Minute, Now: func() time.Time { return time.Unix(0, clock.Load()) }})
-
-	// 1회 호출 → 네트워크
-	if _, err := p.Fetch(context.Background(), extsrc.Ref{Name: "ttl/secret"}); err != nil {
-		t.Fatalf("Fetch failed: %v", err)
-	}
-	// 캐시 적중
-	if _, err := p.Fetch(context.Background(), extsrc.Ref{Name: "ttl/secret"}); err != nil {
-		t.Fatalf("Fetch(2) failed: %v", err)
-	}
-	if calls := atomic.LoadInt32(&fh.calls); calls != 1 {
-		t.Fatalf("expected 1 http call before expiry, got %d", calls)
-	}
-
-	// TTL 지나면 다시 호출
-	clock.Add(int64(time.Minute))
-	if _, err := p.Fetch(context.Background(), extsrc.Ref{Name: "ttl/secret"}); err != nil {
-		t.Fatalf("Fetch after expiry failed: %v", err)
-	}
-	if calls := atomic.LoadInt32(&fh.calls); calls != 2 {
-		t.Fatalf("expected 2 http calls after expiry, got %d", calls)
-	}
-}
-
-// MaxEntries 를 넘으면 밀려나고, 그 수가 이 provider 라벨로 지표에 나가야 한다.
-// 이전 AWS 지표에 함께 기록되는지는 metrics.CacheEvictHook 의 책임이라 metrics 패키지에서 검증한다.
-func TestCacheSizeIsConfigurableAndEvictionsAreCounted(t *testing.T) {
+// 밀려난 항목 수는 이 provider 의 라벨로 지표에 나간다. 캐시 설정(TTL, 크기 한도)과 eviction 동작은 awssource 가
+// 검증한다.
+func TestEvictionsAreCountedUnderTheProviderName(t *testing.T) {
 
 	fh := &fakeHTTPClient{
 		defaultHandler: func(secretID string) *http.Response {
-			return httpResponse(200, nil, map[string]any{
-				"Name":         secretID,
-				"SecretString": "v",
-				"VersionId":    "v-1",
-			})
+			return httpResponse(200, nil, map[string]any{"Name": secretID, "SecretString": "v", "VersionId": "v-1"})
 		},
 	}
-	p := newTestProvider(t, fh, ttlcache.Config{TTL: time.Minute, MaxEntries: 2})
+	p := newTestProvider(t, fh, ttlcache.Config{TTL: time.Minute, MaxEntries: 1})
 
 	value := func(c interface{ Write(*dto.Metric) error }) float64 {
 
 		var m dto.Metric
-		if err := c.Write(&m); err != nil {
-
-			t.Fatalf("write metric: %v", err)
-		}
+		require.NoError(t, c.Write(&m))
 
 		return m.GetCounter().GetValue()
 	}
 	external := ovmetrics.ExternalCacheEvictionsTotal.WithLabelValues(extsrc.ProviderAwsSecretsManager)
-	beforeExternal := value(external)
+	before := value(external)
 
-	for _, name := range []string{"a", "b", "c", "d"} {
-		if _, err := p.Fetch(context.Background(), extsrc.Ref{Name: name}); err != nil {
-
-			t.Fatalf("Fetch(%s) failed: %v", name, err)
-		}
+	for _, name := range []string{"a", "b"} {
+		_, err := p.Fetch(context.Background(), extsrc.Ref{Name: name})
+		require.NoError(t, err)
 	}
-
-	// 마지막 두 항목만 남는다: 다시 읽어도 요청이 없고, 밀려난 항목은 다시 요청한다.
-	for _, name := range []string{"c", "d"} {
-		if _, err := p.Fetch(context.Background(), extsrc.Ref{Name: name}); err != nil {
-
-			t.Fatalf("Fetch(%s) failed: %v", name, err)
-		}
-	}
-	if calls := atomic.LoadInt32(&fh.calls); calls != 4 {
-
-		t.Fatalf("expected the last two entries to stay cached, got %d http calls", calls)
-	}
-	if _, err := p.Fetch(context.Background(), extsrc.Ref{Name: "a"}); err != nil {
-
-		t.Fatalf("Fetch(a) failed: %v", err)
-	}
-	if calls := atomic.LoadInt32(&fh.calls); calls != 5 {
-
-		t.Fatalf("expected the evicted entry to be fetched again, got %d http calls", calls)
-	}
-	if got := value(external) - beforeExternal; got != 3 {
-
-		t.Fatalf("external evictions +%v, want +3", got)
-	}
+	require.Equal(t, before+1, value(external))
 }
 
 // ---- helpers ----
 
 func contains(s, sub string) bool { return bytes.Contains([]byte(s), []byte(sub)) }
 
-// 돌려준 값을 호출자가 고쳐도 캐시한 값은 그대로여야 한다.
 // IRSA 도 Pod Identity 도 없고 노드의 IMDS 에도 닿지 않으면 요청을 보내지 못한 영구 실패다. SDK 가 감싼 IMDS 의
 // 접속 거부를 네트워크 오류(일시적)로 보면 설정을 고칠 때까지 Ready=Unknown 이 이어진다.
 func TestFetch_NoCredentialsIsNotSent(t *testing.T) {

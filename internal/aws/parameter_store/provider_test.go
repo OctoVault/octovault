@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -257,63 +256,18 @@ func TestProvider_Fetch_NoValue(t *testing.T) {
 	require.Contains(t, err.Error(), `has no value`)
 }
 
-func TestProvider_Cache_Expires(t *testing.T) {
-	call := 0
+// 밀려난 항목 수는 이 provider 의 라벨로 지표에 나간다. 캐시 설정(TTL, 크기 한도)과 eviction 동작은 awssource 가
+// 검증한다.
+func TestProvider_EvictionsAreCountedUnderTheProviderName(t *testing.T) {
+
 	handler := rtFunc(func(r *http.Request) (*http.Response, error) {
-		if r.Header.Get("X-Amz-Target") == "AmazonSSM.GetParameter" {
-			call++
-			return jsonResp(200, map[string]any{
-				"Parameter": map[string]any{
-					"Name":    "/ttl",
-					"Type":    "String",
-					"Value":   "v",
-					"Version": call, // 매 호출 버전 증가시키면 캐시 효과 확인 가능
-					"ARN":     "arn:aws:ssm:us-east-1:123:parameter/ttl",
-				},
-			}, nil), nil
-		}
-		return jsonResp(404, nil, nil), nil
-	})
-	var clock atomic.Int64
-	p := newProviderWithCache(t, handler,
-		ttlcache.Config{TTL: time.Minute, Now: func() time.Time { return time.Unix(0, clock.Load()) }})
-
-	// 1st
-	meta1, err := p.Fetch(context.Background(), extsrc.Ref{Name: "/ttl"})
-	require.NoError(t, err)
-	require.Equal(t, "1", meta1.VersionID)
-	require.Equal(t, 1, call)
-
-	// 캐시 유지 구간
-	meta2, err := p.Fetch(context.Background(), extsrc.Ref{Name: "/ttl"})
-	require.NoError(t, err)
-	require.Equal(t, "1", meta2.VersionID)
-	require.Equal(t, 1, call)
-
-	// 만료
-	clock.Add(int64(time.Minute))
-
-	// 캐시 만료 후 재호출 → call 증가 및 버전 변화
-	meta3, err := p.Fetch(context.Background(), extsrc.Ref{Name: "/ttl"})
-	require.NoError(t, err)
-	require.Equal(t, "2", meta3.VersionID)
-	require.Equal(t, 2, call)
-}
-
-// MaxEntries 를 넘으면 밀려나고, 그 수가 이 provider 라벨로 지표에 나가야 한다.
-// 이전 AWS 지표에 함께 기록되는지는 metrics.CacheEvictHook 의 책임이라 metrics 패키지에서 검증한다.
-func TestProvider_CacheSizeIsConfigurableAndEvictionsAreCounted(t *testing.T) {
-	var calls atomic.Int32
-	handler := rtFunc(func(r *http.Request) (*http.Response, error) {
-		calls.Add(1)
 		m := readJSONBody(t, r)
 
 		return jsonResp(200, map[string]any{
 			"Parameter": map[string]any{"Name": m["Name"], "Type": "String", "Value": "v", "Version": 1},
 		}, nil), nil
 	})
-
-	p := newProviderWithCache(t, handler, ttlcache.Config{TTL: time.Minute, MaxEntries: 2})
+	p := newProviderWithCache(t, handler, ttlcache.Config{TTL: time.Minute, MaxEntries: 1})
 
 	value := func(c prometheus.Counter) float64 {
 
@@ -323,41 +277,13 @@ func TestProvider_CacheSizeIsConfigurableAndEvictionsAreCounted(t *testing.T) {
 		return m.GetCounter().GetValue()
 	}
 	external := ovmetrics.ExternalCacheEvictionsTotal.WithLabelValues(extsrc.ProviderAwsParameterStore)
-	beforeExternal := value(external)
+	before := value(external)
 
-	for _, name := range []string{"/a", "/b", "/c", "/d"} {
+	for _, name := range []string{"/a", "/b"} {
 		_, err := p.Fetch(context.Background(), extsrc.Ref{Name: name})
 		require.NoError(t, err)
 	}
-	require.Equal(t, beforeExternal+2, value(external))
-
-	// 마지막 두 항목만 남는다: 다시 읽어도 요청이 없고, 밀려난 항목은 다시 요청한다.
-	for _, name := range []string{"/c", "/d"} {
-		_, err := p.Fetch(context.Background(), extsrc.Ref{Name: name})
-		require.NoError(t, err)
-	}
-	require.EqualValues(t, 4, calls.Load())
-	_, err := p.Fetch(context.Background(), extsrc.Ref{Name: "/a"})
-	require.NoError(t, err)
-	require.EqualValues(t, 5, calls.Load())
-}
-
-// 돌려준 값을 호출자가 고쳐도 캐시한 값은 그대로여야 한다.
-func TestProvider_ReturnedValueIsACopy(t *testing.T) {
-	handler := rtFunc(func(r *http.Request) (*http.Response, error) {
-		return jsonResp(200, map[string]any{
-			"Parameter": map[string]any{"Name": "/p", "Type": "String", "Value": "v", "Version": 1},
-		}, nil), nil
-	})
-	p := newProviderWithHTTP(t, handler, time.Minute)
-
-	v1, err := p.Fetch(context.Background(), extsrc.Ref{Name: "/p"})
-	require.NoError(t, err)
-	v1.Data[0] = 'X'
-
-	v2, err := p.Fetch(context.Background(), extsrc.Ref{Name: "/p"})
-	require.NoError(t, err)
-	require.Equal(t, []byte("v"), v2.Data)
+	require.Equal(t, before+1, value(external))
 }
 
 // IRSA 도 Pod Identity 도 없고 노드의 IMDS 에도 닿지 않으면 요청을 보내지 못한 영구 실패다. SDK 가 감싼 IMDS 의
