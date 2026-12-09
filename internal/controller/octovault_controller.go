@@ -80,6 +80,9 @@ type OctoVaultReconciler struct {
 	// states OctoVault 별로 reconcile 사이에 남겨 두는 것(object_state.go).
 	states objectStates
 
+	// ownWrites 대상에 마지막으로 쓴 resourceVersion. 그 쓰기로 생긴 watch 이벤트를 거른다(own_writes.go).
+	ownWrites ownWrites
+
 	// SecretCache 라벨로 범위를 좁힌 Secret 캐시. 자격증명 Secret 을 여기서 먼저 찾는다. nil 이면 API 서버만 쓴다.
 	SecretCache client.Reader
 
@@ -145,12 +148,6 @@ func (r *OctoVaultReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		}
 	}()
 
-	// 수동 요청으로 시작된 reconcile 이면 처리했다고 남긴다(결과와 함께 기록된다).
-	if v := reconcileRequestOf(&ov); v != "" {
-
-		ov.Status.LastHandledReconcileAt = v
-	}
-
 	if ov.Status.Phase == "" {
 
 		ov.Status.Phase = octovaultv1alpha1.OVPhasePending
@@ -165,14 +162,12 @@ func (r *OctoVaultReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	// tolerateTargetConflict 는 "연속" conflict 를 센다. 대상 쓰기 conflict 가 아닌 결과(성공, 다른 실패)로
 	// 끝나면 연속이 끊긴다. 대상을 쓰기 전에 실패한 reconcile(FetchFailed 등)도 마찬가지다.
-	if !apierrors.IsConflict(err) {
+	if !onlyConflicts(err) {
 
 		r.state(&ov, func(s *objectState) { s.targetConflicts = 0 })
 	}
 
-	return settle(ctx, res, err, poll, func(f *syncFailure) {
-		ov.Status = ovStatus.failed(ov.Status, ov.Generation, f)
-	})
+	return settle(ctx, res, err, poll, ovStatus.pass(&ov, &ov.Status, before.Status))
 }
 
 // finalize 삭제 중인 OctoVault 의 대상 리소스에서 소유 표시(owner-uid, 이전 버전의 ownerReference)를 지워 대상을
@@ -306,8 +301,9 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 	// 실패해도 ResolvedType 은 실제로 적용한 종류로 기록해 상태가 사실과 어긋나지 않게 한다.
 	// 정리는 이전 상태(ResolvedType 등)를 보므로 상태를 바꾸기 전에 한다(staleTargetExpected).
 	//
-	// 실패는 대상 쓰기와 같은 규칙으로 분류한다(kubeFailure). API 서버의 일시적인 실패(timeout, 5xx, 403)까지
-	// 영구 실패로 남기면 phase Failed 로 poll 주기 내내 기다린다.
+	// 실패는 대상 쓰기와 같은 규칙으로 분류한다(targetWriteFailure: conflict 는 몇 번 조용히 다시 시도하고, 그 밖은
+	// kubeFailure). API 서버의 일시적인 실패(timeout, 5xx, 403)까지 영구 실패로 남기면 phase Failed 로 poll 주기 내내
+	// 기다린다. 조용히 다시 시도하면 위에서 계산한 상태도 기록하지 않는다(settle).
 	var staleErrs []error
 	var staleMsgs []string
 	for _, stale := range otherTargetKinds(kind) {
@@ -331,7 +327,7 @@ func (r *OctoVaultReconciler) sync(ctx context.Context, ov *octovaultv1alpha1.Oc
 	ov.Status = r.syncedStatus(ov, applied)
 	if len(staleErrs) > 0 {
 
-		return ctrl.Result{}, kubeFailure(octovaultv1alpha1.ReasonStaleTargetCleanupFailed,
+		return ctrl.Result{}, r.targetWriteFailure(ov, octovaultv1alpha1.ReasonStaleTargetCleanupFailed,
 			fmt.Sprintf("applied %s but failed to clean up previous targets: %s", kind.name(), strings.Join(staleMsgs, "; ")),
 			errors.Join(staleErrs...))
 	}

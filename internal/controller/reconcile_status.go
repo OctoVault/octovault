@@ -64,6 +64,34 @@ func (statusRules[S, P]) failed(prev S, generation int64, f *syncFailure) S {
 	return next
 }
 
+// pass settle 이 이번 회차의 끝을 상태에 반영할 방법(passOutcome). obj 는 reconcile 하는 객체, status 는 그 status,
+// read 는 이번 회차가 읽었을 때의 status(사본)다.
+//
+// 결과가 있는 회차(record): 실패(f)면 failed 로 바꾸고, 성공이면 호출자(sync)가 이미 계산한 상태를 둔다. 결과가 없는
+// 회차(discard)는 status 를 read 로 되돌려, 결과 없이 곧 다시 시도하는 회차가 상태를 바꾸지 않게 한다.
+//
+// 수동 요청(requestedAt)을 처리했다는 기록(lastHandledReconcileAt)은 여기서, 결과와 함께 남긴다(Flux 와 같은 규칙:
+// 회차가 끝날 때 그 회차의 결과와 같은 쓰기로 남긴다). 회차를 시작할 때 남기면, 결과 없이 곧 다시 시도하는
+// 회차(토큰 차례 기다림, 허용한 대상 conflict, 취소)도 요청을 처리했다고 알린다. 그러면 값이 같아지기를 기다리는
+// 스크립트가 아직 이전 결과를 보여 주는 Ready 를 읽는다. 그런 회차는 settle 이 outcome 을 부르지 않으므로 요청은
+// 결과를 남기는 다음 회차가 처리한다.
+func (k statusRules[S, P]) pass(obj client.Object, status P, read S) passOutcome {
+	return passOutcome{
+		record: func(f *syncFailure) {
+			if f != nil {
+
+				*status = k.failed(*status, obj.GetGeneration(), f)
+			}
+
+			if v := reconcileRequestOf(obj); v != "" {
+
+				status.GetReconcileStatus().LastHandledReconcileAt = v
+			}
+		},
+		discard: func() { *status = read },
+	}
+}
+
 // result s 에서 결과가 아닌 기록을 지운 사본. 결과가 바뀌었는지(이벤트, OctoVault 의 LastSyncedTime) 볼 때 쓴다.
 //   - observedGeneration(status 와 Ready condition): 결과가 같은 spec 변경은 새 결과가 아니다.
 //   - lastHandledReconcileAt: 수동 요청(requestedAt)은 처리했다는 기록만 남긴다. 다시 확인한 결과가 같으면

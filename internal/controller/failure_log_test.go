@@ -81,7 +81,7 @@ func TestSyncFailure_ErrorNamesTheCauseOnce(t *testing.T) {
 		var f *syncFailure
 		dialErr := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connect: connection refused")}
 		_, _ = settle(ctx, ctrl.Result{}, fmt.Errorf("get configmap: %w", dialErr), time.Minute,
-			func(got *syncFailure) { f = got })
+			recordOnly(func(got *syncFailure) { f = got }))
 
 		require.NotNil(t, f)
 		assert.Equal(t, "kubernetes API request failed: network error", f.msg)

@@ -159,7 +159,7 @@ func (r *OctoVaultReconciler) setupWithManager(mgr ctrl.Manager) error {
 
 	// 대상이 지워지거나 컨트롤러가 책임지는 부분이 손으로 바뀌면 poll 주기를 기다리지 않고 바로
 	// 되돌린다. 어떤 변경에 반응하는지는 targetEventFilter 를 본다.
-	// 컨트롤러 자신의 갱신도 이벤트가 되지만, 다음 reconcile 에서 바뀐 것이 없어 끝난다.
+	// 컨트롤러 자신의 쓰기로 생긴 이벤트는 무시한다(ownWrites).
 	//
 	// 대상은 OctoVault 가 만든 것(managed-by 라벨)의 메타데이터만 watch 한다. ConfigMap 을 기본 캐시로 watch 하면
 	// 클러스터의 모든 ConfigMap 이 data 까지 메모리에 올라간다.
@@ -171,7 +171,7 @@ func (r *OctoVaultReconciler) setupWithManager(mgr ctrl.Manager) error {
 				obj *metav1.PartialObjectMetadata) []reconcile.Request {
 				return r.mapTargetToOctoVault(ctx, obj)
 			}),
-			targetEventFilter[*metav1.PartialObjectMetadata]()))
+			targetEventFilter[*metav1.PartialObjectMetadata](&r.ownWrites)))
 	}
 
 	return b.Complete(r)

@@ -204,8 +204,10 @@ value:
 kubectl annotate octovault -n demo app-config reconcile.octovault.it/requestedAt="$(date +%s)" --overwrite
 kubectl annotate octorepository my-org reconcile.octovault.it/requestedAt="$(date +%s)" --overwrite
 ```
-The value handled last is recorded in `status.lastHandledReconcileAt`, so a script can wait until it matches
-what it wrote. A request that finds nothing changed records only that, without a `Synced` event. A manual reconcile re-reads Git, but external source values and repository access checks are
+The value handled last is recorded in `status.lastHandledReconcileAt`, together with the result of the
+reconcile that handled it, so a script can wait until it matches what it wrote and then read `Ready`. A reconcile
+that is retried within seconds without a result (another request is using the same token, or the target was
+changed during the write) leaves the value unchanged until a later reconcile records one. A request that finds nothing changed records only that, without a `Synced` event. A manual reconcile re-reads Git, but external source values and repository access checks are
 still served from their caches until those expire (`AWS_SM_TTL`, `AWS_PS_TTL`,
 `NCP_SM_TTL`, `GIT_CRED_TTL`).
 ### `values.yaml` format
@@ -1139,8 +1141,8 @@ either, depending on the cause (`FetchFailed` is `False` for a `404` and `Unknow
 | `UnsupportedDataType` | OctoVault | False | An external source type in a `ConfigMap` |
 | `InvalidTargetNamespace` | OctoVault | False | `spec.targetNamespace` is not the `OctoVault`'s namespace |
 | `TargetNotOwned` | OctoVault | False | An object with the target name exists and is not this `OctoVault`'s |
-| `ApplyFailed` | OctoVault | False or Unknown | The target could not be written (`False` when the API server rejects it as invalid) |
-| `StaleTargetCleanupFailed` | OctoVault | False or Unknown | Applied, but the previous target (type or `targetName` change) was not cleaned up |
+| `ApplyFailed` | OctoVault | False or Unknown | The target could not be written (`False` when the API server rejects it as invalid). A write conflict (the target changed meanwhile) is retried quietly three times before it is reported |
+| `StaleTargetCleanupFailed` | OctoVault | False or Unknown | Applied, but the previous target (type or `targetName` change) was not cleaned up. Write conflicts are retried quietly first, as for `ApplyFailed` |
 | `ExternalSecretNotAllowed` | OctoVault | False | `spec.externalSecrets` does not allow the item (see [External secret allowlist](#external-secret-allowlist)) |
 | `AwsNotConfigured` | OctoVault | False | An `AwsSecretManager` item, but the controller has no AWS configuration |
 | `AwsSecretFetchFailed` | OctoVault | False or Unknown | AWS Secrets Manager lookup failed |

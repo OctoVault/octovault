@@ -78,12 +78,6 @@ func (r *OctoVaultReconciler) applyOutput(ctx context.Context, ov *octovaultv1al
 // applyError 대상 적용 실패를 상태에 남길 실패로 바꾼다. 재시도해도 결과가 같은 실패는 poll 주기에 다시 보고,
 // 일시적 실패는 rate limiter 간격으로 다시 시도한다.
 func (r *OctoVaultReconciler) applyError(ov *octovaultv1alpha1.OctoVault, kind string, err error) error {
-	// 상태를 바꾸지 않고 다시 시도한다(tolerateTargetConflict). 연속 횟수는 Reconcile 이 초기화한다.
-	if apierrors.IsConflict(err) && r.tolerateTargetConflict(ov) {
-
-		return silentRetry{err: err}
-	}
-
 	// 소유하지 않은 리소스는 재시도해도 결과가 같다. 사용자가 이름을 바꾸거나
 	// 기존 리소스를 정리할 때까지 poll 주기로 물러난다.
 	//
@@ -97,7 +91,52 @@ func (r *OctoVaultReconciler) applyError(ov *octovaultv1alpha1.OctoVault, kind s
 
 	cause := kubeCause(err)
 
-	return kubeFailure(octovaultv1alpha1.ReasonApplyFailed, fmt.Sprintf("failed to apply %s: %v", kind, cause), cause)
+	return r.targetWriteFailure(ov, octovaultv1alpha1.ReasonApplyFailed,
+		fmt.Sprintf("failed to apply %s: %v", kind, cause), cause)
+}
+
+// targetWriteFailure 대상 쓰기의 실패를 분류한다. 대상 쓰기는 대상 적용(apply, 이관/정리 patch), 이전 종류의 대상
+// 삭제(deleteStaleTarget), 이전 이름의 대상 놓아주기(releaseRenamedTargets)다. 셋 모두 소유를 판단할 때 읽은
+// 대상의 resourceVersion 이나 UID 를 전제 조건으로 보내므로, conflict(409)의 뜻이 같다: 대상이 그사이 바뀌었다.
+// 그래서 같은 규칙을 쓴다. 모든 원인이 conflict 이면 연속 maxSilentTargetConflicts 번까지는 상태를 바꾸지 않고
+// 다시 시도하고(tolerateTargetConflict), 그 밖은 kubeFailure 로 분류한다. 연속 횟수는 Reconcile 이 초기화한다.
+func (r *OctoVaultReconciler) targetWriteFailure(ov *octovaultv1alpha1.OctoVault, reason, msg string, err error) error {
+	if onlyConflicts(err) && r.tolerateTargetConflict(ov) {
+
+		return silentRetry{err: err}
+	}
+
+	return kubeFailure(reason, msg, err)
+}
+
+// onlyConflicts err 의 원인이 모두 conflict 인지. 감싼 에러(%w, syncFailure, silentRetry)를 따라 내려가고, 여러
+// 쓰기의 실패를 묶은 에러(errors.Join)는 하나라도 다른 실패가 있으면 false 다. 그 실패까지 조용히 다시 시도하면 상태에
+// 드러나지 않는다. apierrors.IsConflict 는 에러 트리에서 처음 찾은 API 에러만 보므로 묶은 순서에 따라 답이 달라진다.
+func onlyConflicts(err error) bool {
+
+	for err != nil {
+		if joined, ok := err.(interface{ Unwrap() []error }); ok {
+
+			errs := joined.Unwrap()
+			for _, e := range errs {
+				if !onlyConflicts(e) {
+
+					return false
+				}
+			}
+
+			return len(errs) > 0
+		}
+
+		if _, ok := err.(apierrors.APIStatus); ok {
+
+			return apierrors.IsConflict(err)
+		}
+
+		err = errors.Unwrap(err)
+	}
+
+	return false
 }
 
 // maxSilentTargetConflicts 대상 쓰기 conflict 를 실패로 기록하지 않고 다시 시도하는 연속 횟수.
@@ -105,10 +144,10 @@ const maxSilentTargetConflicts = 3
 
 // tolerateTargetConflict 대상 쓰기의 conflict 를 조용히 다시 시도해도 되면 true.
 //
-// 대상 쓰기(apply, 이관/정리 patch)는 소유를 판단한 객체의 resourceVersion 을 함께 보내므로, conflict 는 대상이
-// 그사이 바뀌었다는 뜻이다. 대부분 곧 풀린다(캐시가 방금 쓴 내용을 아직 받지 못한 경우). 하지만 다른 주체가
-// 같은 대상을 계속 고치면 영원히 이어지므로, 연속 maxSilentTargetConflicts 번을 넘으면 ApplyFailed 로
-// 드러낸다. conflict 가 아닌 결과(성공이나 다른 실패)가 나오면 초기화한다.
+// 대상 쓰기(targetWriteFailure)는 소유를 판단한 객체의 resourceVersion 이나 UID 를 함께 보내므로, conflict 는
+// 대상이 그사이 바뀌었다는 뜻이다. 대부분 곧 풀린다(캐시가 방금 쓴 내용을 아직 받지 못한 경우). 하지만 다른 주체가
+// 같은 대상을 계속 고치면 영원히 이어지므로, 연속 maxSilentTargetConflicts 번을 넘으면 그 쓰기의 실패
+// (ApplyFailed, StaleTargetCleanupFailed)로 드러낸다. conflict 가 아닌 결과(성공이나 다른 실패)가 나오면 초기화한다.
 func (r *OctoVaultReconciler) tolerateTargetConflict(ov *octovaultv1alpha1.OctoVault) bool {
 
 	n := 0
@@ -181,7 +220,10 @@ func (r *OctoVaultReconciler) applyTarget(ctx context.Context, ov *octovaultv1al
 		rev := r.revisionFor(ov, w.gitRev, nil, w.dataHash)
 		obj := w.kind.build(metav1.ObjectMeta{Labels: w.labels(ov, rev), Annotations: w.annotations(ov), Name: w.name,
 			Namespace: w.ns}, w.data)
-		err = r.Create(ctx, obj, client.FieldOwner(FieldOwner))
+		if err = r.Create(ctx, obj, client.FieldOwner(FieldOwner)); err == nil {
+
+			r.ownWrites.record(obj)
+		}
 
 		return obj.GetUID(), rev, err
 	} else if err != nil {
@@ -321,6 +363,7 @@ func (r *OctoVaultReconciler) serverSideApply(ctx context.Context, existing clie
 
 		return err
 	}
+	r.ownWrites.record(obj)
 
 	return runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, out)
 }
@@ -538,7 +581,13 @@ func (r *OctoVaultReconciler) upgradeManagedFields(ctx context.Context, obj clie
 		return err
 	}
 
-	return r.Patch(ctx, obj, client.RawPatch(types.JSONPatchType, patch))
+	if err := r.Patch(ctx, obj, client.RawPatch(types.JSONPatchType, patch)); err != nil {
+
+		return err
+	}
+	r.ownWrites.record(obj)
+
+	return nil
 }
 
 // cleanupTarget apply 로는 지울 수 없는(다른 field manager 가 가진) 것 중 대상에 남으면 안 되는 것을 지운다.
@@ -552,7 +601,7 @@ func (r *OctoVaultReconciler) upgradeManagedFields(ctx context.Context, obj clie
 func (r *OctoVaultReconciler) cleanupTarget(ctx context.Context, obj client.Object, ov *octovaultv1alpha1.OctoVault,
 	dropExtra func() bool) error {
 
-	return r.patchTarget(ctx, obj, func(obj client.Object) bool {
+	return r.patchTarget(ctx, obj, ov, func(obj client.Object) bool {
 
 		changed := dropLegacyOwnerRef(obj, ov.UID)
 
@@ -576,7 +625,11 @@ func (r *OctoVaultReconciler) cleanupTarget(ctx context.Context, obj client.Obje
 //   - obj 의 resourceVersion 을 함께 보낸다(optimistic lock). 소유 판단에 쓴 객체가 그사이 바뀌었으면 conflict 로
 //     실패해, 낡은 판단으로 남의 객체를 고치지 않는다.
 //   - 바뀐 것이 없으면 쓰지 않는다.
-func (r *OctoVaultReconciler) patchTarget(ctx context.Context, obj client.Object,
+//
+// 쓴 뒤에도 ov 가 대상을 가지고 있으면(ownedBy) 그 쓰기를 컨트롤러 자신의 쓰기로 남긴다(ownWrites). 그 변경에 반응할
+// OctoVault 는 ov 자신뿐이다. 놓아주는 쓰기(releaseTarget)는 남기지 않는다. 그 변경은 대상을 넘겨받으려고 기다리는
+// 다른 OctoVault(octovault.it/adopt, mayClaim)를 깨워야 한다.
+func (r *OctoVaultReconciler) patchTarget(ctx context.Context, obj client.Object, ov *octovaultv1alpha1.OctoVault,
 	mutate func(client.Object) bool) error {
 
 	before := obj.DeepCopyObject().(client.Object)
@@ -585,8 +638,17 @@ func (r *OctoVaultReconciler) patchTarget(ctx context.Context, obj client.Object
 		return nil
 	}
 
-	return r.Patch(ctx, obj, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}),
-		client.FieldOwner(FieldOwner))
+	if err := r.Patch(ctx, obj, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}),
+		client.FieldOwner(FieldOwner)); err != nil {
+
+		return err
+	}
+	if ownedBy(obj, ov) {
+
+		r.ownWrites.record(obj)
+	}
+
+	return nil
 }
 
 // deleteStaleTarget 이전 종류(kind)의 대상을 지운다. 이 OctoVault 가 소유한 것만 지운다.
@@ -672,7 +734,7 @@ func (r *OctoVaultReconciler) orphanTargets(ctx context.Context, ov *octovaultv1
 			continue
 		}
 
-		if err := r.patchTarget(ctx, obj, release); err != nil && !apierrors.IsNotFound(err) {
+		if err := r.patchTarget(ctx, obj, ov, release); err != nil && !apierrors.IsNotFound(err) {
 
 			errs = append(errs, err)
 		}

@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"fmt"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -144,8 +143,7 @@ type movedFetcher struct{}
 
 func (movedFetcher) Fetch(context.Context, ghclient.ContentRef, string) ([]byte, string, error) {
 
-	return nil, "", fmt.Errorf("fetch values.yaml failed: %w",
-		&ghclient.RepositoryMovedError{Requested: "test-org/test-repo", Actual: "other-org/test-repo"})
+	return nil, "", &ghclient.RepositoryMovedError{Requested: "test-org/test-repo", Actual: "other-org/test-repo"}
 }
 
 // 저장소가 organization 밖으로 옮겨졌으면 spec 의 owner 가 다를 때와 같은 이유로 거절한다. 대상은 쓰지 않는다.

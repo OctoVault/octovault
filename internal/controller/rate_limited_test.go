@@ -55,7 +55,7 @@ func TestRateLimited_SameFailureInBothControllers(t *testing.T) {
 func TestTokenBusy_SilentShortRetryInBothControllers(t *testing.T) {
 
 	ctx := context.Background()
-	busy := fmt.Errorf("fetch values.yaml failed: %w", ghclient.ErrTokenBusy)
+	busy := fmt.Errorf("commit lookup: %w", ghclient.ErrTokenBusy)
 
 	_, _, ovErr := (&OctoVaultReconciler{Git: failingFetcher{err: busy}}).tryFetch(ctx, repoAccess{})
 	_, repoErr := (&OctoRepositoryReconciler{Checker: failingChecker{err: ghclient.ErrTokenBusy}}).checkAccess(ctx,
@@ -64,7 +64,8 @@ func TestTokenBusy_SilentShortRetryInBothControllers(t *testing.T) {
 	for name, err := range map[string]error{"OctoVault": ovErr, "OctoRepository": repoErr} {
 
 		var recorded []*syncFailure
-		res, settled := settle(ctx, ctrl.Result{}, err, time.Hour, func(f *syncFailure) { recorded = append(recorded, f) })
+		res, settled := settle(ctx, ctrl.Result{}, err, time.Hour,
+			recordOnly(func(f *syncFailure) { recorded = append(recorded, f) }))
 
 		require.NoError(t, settled, "%s: not returned as an error (no backoff, no error log)", name)
 		assert.Empty(t, recorded, "%s: the status is left as it was", name)

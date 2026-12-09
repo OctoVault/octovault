@@ -22,10 +22,31 @@ import (
 //
 // 컨트롤러가 관리하는 키는 systemLabelKeys / systemAnnotationKeys(labels.go)다. 컨트롤러가 읽어 소유를 판단하는
 // 입력 가운데 사용자가 붙이는 adopt(adoptRequested, target_ownership.go)도 본다.
-func targetEventFilter[T client.Object]() predicate.TypedFuncs[T] {
+//
+// own 이 있으면 컨트롤러 자신의 쓰기로 생긴 변경은 무시한다(ownWrites).
+func targetEventFilter[T client.Object](own *ownWrites) predicate.TypedFuncs[T] {
 	return predicate.TypedFuncs[T]{
 		UpdateFunc: func(e event.TypedUpdateEvent[T]) bool {
+			if own != nil && own.ours(e.ObjectNew) {
+
+				return false
+			}
+
 			return targetChanged(e.ObjectOld, e.ObjectNew)
+		},
+		// 컨트롤러가 만든 대상의 Create 이벤트도 같은 쓰기다. 컨트롤러가 다시 시작하면 informer 가 모든 대상을 Create 로
+		// 다시 알리는데, 그때는 기록이 비어 있어 평소대로 reconcile 한다.
+		CreateFunc: func(e event.TypedCreateEvent[T]) bool {
+
+			return own == nil || !own.ours(e.Object)
+		},
+		DeleteFunc: func(e event.TypedDeleteEvent[T]) bool {
+			if own != nil {
+
+				own.forget(e.Object)
+			}
+
+			return true
 		},
 	}
 }

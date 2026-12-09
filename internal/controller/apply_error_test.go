@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/client-go/tools/events"
 
 	octovaultv1alpha1 "github.com/octovault/octovault/api/v1alpha1"
 
@@ -226,4 +228,86 @@ func TestOctoVault_ApplyError_PersistentConflictBecomesApplyFailed(t *testing.T)
 	cond := meta.FindStatusCondition(updated.Status.Conditions, CondReady)
 	require.NotNil(t, cond)
 	assert.Equal(t, "ApplyFailed", cond.Reason)
+}
+
+// 이전 대상을 지우는 쓰기(종류 전환 뒤 deleteStaleTarget 의 UID 전제 조건, 이름 변경 뒤 releaseRenamedTargets 의
+// optimistic lock)도 대상 쓰기다. 그 conflict(그사이 다른 주체가 대상을 고침)는 적용의 conflict 와 같은 규칙으로 몇
+// 번은 조용히 다시 시도하고, 계속되면 StaleTargetCleanupFailed 로 드러낸다. 곧바로 실패로 남기면 한 번의 경합으로
+// Ready 가 Unknown 으로 바뀌고 Warning 이벤트가 남는다. 조용히 다시 시도하는 회차는 상태도 이벤트도 남기지 않는다.
+// 새 종류의 대상은 이미 적용했지만, 정리가 끝나지 않은 동기화를 Synced 로 알리면 안 된다.
+func TestOctoVault_CleanupConflict_FollowsTheTargetConflictRule(t *testing.T) {
+
+	ctx := context.Background()
+	const path = "values/type-switch.yaml"
+	fx := newFixture(t, withValues(path, sampleConfigMapYAML))
+	rec, cl, ov := fx.rec, fx.cl, fx.ov
+	key := client.ObjectKeyFromObject(ov)
+	_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	require.NoError(t, err)
+
+	var current octovaultv1alpha1.OctoVault
+	require.NoError(t, cl.Get(ctx, key, &current))
+	require.Equal(t, "ConfigMap", current.Status.ResolvedType)
+	statusBefore := current.Status
+	recorder := rec.Recorder.(*events.FakeRecorder)
+	eventsBefore := len(recorder.Events)
+
+	rec.Git = &staticFetcher{files: map[string][]byte{path: []byte(
+		"metadata:\n  type: Secret\nspec:\n  data:\n    - key: k\n      value: v\n")}, rev: "rev2"}
+	conflict := apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, ov.Spec.TargetName,
+		errors.New("the object has been modified"))
+	rec.Client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if _, ok := obj.(*corev1.ConfigMap); ok {
+
+				return conflict
+			}
+
+			return c.Delete(ctx, obj, opts...)
+		},
+	})
+
+	readyReason := func() string {
+
+		var updated octovaultv1alpha1.OctoVault
+		require.NoError(t, cl.Get(ctx, key, &updated))
+		if cond := meta.FindStatusCondition(updated.Status.Conditions, CondReady); cond != nil {
+
+			return cond.Reason
+		}
+
+		return ""
+	}
+
+	for range maxSilentTargetConflicts {
+		_, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		require.Error(t, err)
+		require.True(t, apierrors.IsConflict(err))
+
+		var got octovaultv1alpha1.OctoVault
+		require.NoError(t, cl.Get(ctx, key, &got))
+		require.Equal(t, statusBefore, got.Status, "a pass without a result leaves the status as it was read")
+		require.Len(t, recorder.Events, eventsBefore, "and records no event")
+	}
+
+	_, err = rec.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	require.Error(t, err)
+	assert.Equal(t, octovaultv1alpha1.ReasonStaleTargetCleanupFailed, readyReason())
+}
+
+func TestOnlyConflicts(t *testing.T) {
+
+	conflict := apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, "x", errors.New("modified"))
+	internal := apierrors.NewInternalError(errors.New("etcd"))
+
+	assert.True(t, onlyConflicts(conflict))
+	assert.True(t, onlyConflicts(errors.Join(conflict, conflict)))
+	assert.False(t, onlyConflicts(errors.Join(conflict, internal)), "another failure must surface")
+	assert.False(t, onlyConflicts(internal))
+	assert.False(t, onlyConflicts(errors.Join()))
+	assert.False(t, onlyConflicts(fmt.Errorf("cleanup: %w", errors.Join(conflict, internal))),
+		"a join under a wrapper is still walked")
+	assert.False(t, onlyConflicts(silentRetry{err: errors.Join(internal, conflict)}),
+		"the order of the join does not matter")
+	assert.True(t, onlyConflicts(silentRetry{err: errors.Join(conflict, conflict)}))
 }

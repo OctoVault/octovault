@@ -208,10 +208,12 @@ func (f *Fetcher) Fetch(ctx context.Context, src ContentRef, token string) ([]by
 	}
 
 	// 1) values.yaml
+	// 값 파일을 읽는 것이 Fetch 의 본래 작업이라 덧붙일 말이 없다. 무엇을 하다 실패했는지("failed to fetch values")는
+	// 부르는 쪽이 한 번 붙인다. 여기서도 붙이면 status 가 "failed to fetch values: fetch values.yaml failed: ..." 가 된다.
 	values, blobSHA, err := f.fetchContentBase64(ctx, f.contentRequest(src, src.path, refParam, token, kindContents))
 	if err != nil {
 
-		return nil, "", fmt.Errorf("fetch values.yaml failed: %w", err)
+		return nil, "", err
 	}
 
 	// 2) revision — 기본은 blob SHA. RevisionFromCommit 일 때만 커밋을 추가 조회한다.
@@ -236,14 +238,14 @@ func (f *Fetcher) Fetch(ctx context.Context, src ContentRef, token string) ([]by
 		// 내용은 ETag 로 304 를 받으므로 한도를 쓰지 않는다.
 		if errors.Is(cErr, ErrTokenBusy) {
 
-			return nil, "", fmt.Errorf("fetch commit revision: %w", cErr)
+			return nil, "", fmt.Errorf("commit lookup: %w", cErr)
 		}
 
 		// 내용을 받은 뒤 그사이 저장소가 다른 owner 로 옮겨졌다. revision 만 모르는 것이 아니라, 받은 내용도 더는
 		// organization 의 저장소 것이라고 할 수 없다.
 		if _, moved := errors.AsType[*RepositoryMovedError](cErr); moved {
 
-			return nil, "", fmt.Errorf("fetch commit revision: %w", cErr)
+			return nil, "", fmt.Errorf("commit lookup: %w", cErr)
 		}
 
 		if cErr != nil {

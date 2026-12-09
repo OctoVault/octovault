@@ -442,7 +442,7 @@ func (r *OctoVaultReconciler) updateOwnedTargets(ctx context.Context, ov *octova
 				}
 			}
 
-			if err := r.patchTarget(ctx, obj, mutate); err != nil && !apierrors.IsNotFound(err) {
+			if err := r.patchTarget(ctx, obj, ov, mutate); err != nil && !apierrors.IsNotFound(err) {
 
 				errs = append(errs, fmt.Errorf("%s %s: %w", lowerName(kind), obj.GetName(), err))
 			}

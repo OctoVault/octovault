@@ -82,7 +82,7 @@ func TestFetcher_MalformedOKIsPermanentAndNotCached(t *testing.T) {
 		_, classified := errors.AsType[*apierr.Error](err)
 		require.True(t, classified, name)
 		require.False(t, apierr.IsTemporary(err), name)
-		require.Equal(t, "fetch values.yaml failed: malformed GitHub response", err.Error(), name)
+		require.Equal(t, "malformed GitHub response", err.Error(), name)
 
 		v, _, err := f.Fetch(context.Background(), src, "tok")
 		require.NoError(t, err, name)

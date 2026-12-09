@@ -244,7 +244,7 @@ func TestFetcher_Fetch_404_OnValues(t *testing.T) {
 	_, _, err := f.Fetch(ctx, mustContentRef(t,
 		ContentSpec{Organization: "github.com/org", Repository: "repo", Path: "values.yaml", Ref: ""}), "t")
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "fetch values.yaml failed")
+	require.NotContains(t, err.Error(), "fetch", "the caller says what failed (failed to fetch values)")
 	require.Contains(t, err.Error(), "404 not found")
 }
 

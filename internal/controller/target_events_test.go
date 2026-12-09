@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -99,7 +100,7 @@ func TestTargetChanged(t *testing.T) {
 
 	// managed-by 를 떼면 라벨로 범위를 좁힌 캐시에서는 삭제 이벤트로도 보이는데, 삭제는 항상 반응한다.
 	deleted := event.TypedDeleteEvent[*metav1.PartialObjectMetadata]{Object: base()}
-	assert.True(t, targetEventFilter[*metav1.PartialObjectMetadata]().Delete(deleted),
+	assert.True(t, targetEventFilter[*metav1.PartialObjectMetadata](nil).Delete(deleted),
 		"deletes (including dropping out of the label-scoped cache) always reconcile")
 }
 
@@ -130,7 +131,7 @@ func TestTargetEventFilter(t *testing.T) {
 		}
 	}
 
-	p := targetEventFilter[*metav1.PartialObjectMetadata]()
+	p := targetEventFilter[*metav1.PartialObjectMetadata](nil)
 	update := func(oldObj, newObj *metav1.PartialObjectMetadata) bool {
 		return p.Update(event.TypedUpdateEvent[*metav1.PartialObjectMetadata]{ObjectOld: oldObj, ObjectNew: newObj})
 	}
@@ -179,4 +180,36 @@ func TestTargetChanged_Adopt(t *testing.T) {
 		"release writes it while the releasing OctoVault already targets another name")
 	assert.False(t, targetChanged(base(map[string]string{AnnoOVRetainedFromUID: "ov-uid"}), base(nil)),
 		"taking the target back removes it")
+}
+
+// 컨트롤러가 쓴 바로 그 버전의 이벤트는 거른다. 쓰고 나면 그 이벤트로 OctoVault 를 한 번 더 reconcile 해(GitHub 에
+// 다시 묻고) 바뀐 것 없이 끝났다. 그 뒤 다른 주체가 쓴 버전은 평소대로 본다. 지워지면 기록을 지운다.
+func TestTargetEventFilter_IgnoresTheControllersOwnWrite(t *testing.T) {
+
+	var own ownWrites
+	p := targetEventFilter[*metav1.PartialObjectMetadata](&own)
+	version := func(rv string, labels map[string]string) *metav1.PartialObjectMetadata {
+		return &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{
+			Name: "t", Namespace: "ns", UID: "target-uid", ResourceVersion: rv, Labels: labels,
+		}}
+	}
+	update := func(oldObj, newObj *metav1.PartialObjectMetadata) bool {
+		return p.Update(event.TypedUpdateEvent[*metav1.PartialObjectMetadata]{ObjectOld: oldObj, ObjectNew: newObj})
+	}
+
+	before := version("1", map[string]string{LabelRevision: "a"})
+	written := version("2", map[string]string{LabelRevision: "b"})
+	require.True(t, update(before, written), "without a record, a revision change wakes the OctoVault")
+
+	own.record(written)
+	assert.False(t, update(before, written), "the controller's own write")
+	assert.False(t, p.Create(event.TypedCreateEvent[*metav1.PartialObjectMetadata]{Object: written}),
+		"the create event of a target the controller created")
+
+	edited := version("3", map[string]string{LabelRevision: "x"})
+	assert.True(t, update(written, edited), "a later write by someone else")
+
+	assert.True(t, p.Delete(event.TypedDeleteEvent[*metav1.PartialObjectMetadata]{Object: written}))
+	assert.False(t, own.ours(written), "deleting the target forgets it")
+	assert.True(t, update(before, written))
 }

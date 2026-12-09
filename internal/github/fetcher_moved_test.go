@@ -160,7 +160,7 @@ func TestFetcher_ResponseWithoutURLIsMalformed(t *testing.T) {
 	f := NewFetcher(Options{HTTPClient: &http.Client{Transport: stub}})
 
 	_, _, err := f.Fetch(context.Background(), appRef(t), "tok")
-	require.EqualError(t, err, "fetch values.yaml failed: malformed GitHub response")
+	require.EqualError(t, err, "malformed GitHub response")
 	require.False(t, apierr.IsTemporary(err))
 }
 

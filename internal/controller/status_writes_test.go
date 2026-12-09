@@ -93,13 +93,14 @@ func TestSettle_LogsTerminalFailuresOnly(t *testing.T) {
 	}, funcr.Options{}))
 	noop := func(*syncFailure) {}
 
-	_, err := settle(ctx, ctrl.Result{}, permanentFailure("ApplyFailed", "invalid configmap"), time.Minute, noop)
+	_, err := settle(ctx, ctrl.Result{}, permanentFailure("ApplyFailed", "invalid configmap"), time.Minute,
+		recordOnly(noop))
 	require.NoError(t, err)
 	require.Len(t, lines, 1)
 	assert.Contains(t, lines[0], "invalid configmap")
 
 	lines = nil
-	_, err = settle(ctx, ctrl.Result{}, errConflict, time.Minute, noop)
+	_, err = settle(ctx, ctrl.Result{}, errConflict, time.Minute, recordOnly(noop))
 	require.Error(t, err)
 	assert.Empty(t, lines, "controller-runtime logs returned errors")
 }
@@ -126,15 +127,29 @@ func TestControllerOptions_UseTheRateLimiter(t *testing.T) {
 		"OctoRepository retries never wait longer than its recheck interval")
 }
 
+// recordOnly 결과가 있는 회차만 보는 테스트의 passOutcome. 결과가 없는 회차는 아무것도 하지 않는다.
+func recordOnly(record func(*syncFailure)) passOutcome {
+	return passOutcome{record: record, discard: func() {}}
+}
+
 func TestSettle(t *testing.T) {
 
 	poll := 5 * time.Minute
 	var recorded []string
-	recordFailure := func(f *syncFailure) { recorded = append(recorded, f.reason+": "+f.msg) }
+	recordFailure := func(f *syncFailure) {
+		if f == nil {
+
+			recorded = append(recorded, "success")
+			return
+		}
+
+		recorded = append(recorded, f.reason+": "+f.msg)
+	}
 
 	t.Run("permanent failures are recorded and polled, not retried", func(t *testing.T) {
 		recorded = nil
-		res, err := settle(context.Background(), ctrl.Result{}, permanentFailure("FetchFailed", "boom"), poll, recordFailure)
+		res, err := settle(context.Background(), ctrl.Result{}, permanentFailure("FetchFailed", "boom"), poll,
+			recordOnly(recordFailure))
 		require.NoError(t, err, "returning the error would make controller-runtime drop the poll requeue")
 		assertRequeueAfter(t, poll, res.RequeueAfter)
 		assert.Equal(t, []string{"FetchFailed: boom"}, recorded)
@@ -143,7 +158,7 @@ func TestSettle(t *testing.T) {
 	t.Run("retryAfter overrides the poll interval", func(t *testing.T) {
 		recorded = nil
 		f := &syncFailure{reason: "RateLimited", msg: "wait", retryAfter: time.Minute}
-		res, err := settle(context.Background(), ctrl.Result{}, reconcile.TerminalError(f), poll, recordFailure)
+		res, err := settle(context.Background(), ctrl.Result{}, reconcile.TerminalError(f), poll, recordOnly(recordFailure))
 		require.NoError(t, err)
 		assertRequeueAfter(t, time.Minute, res.RequeueAfter)
 		assert.Equal(t, []string{"RateLimited: wait"}, recorded)
@@ -153,7 +168,7 @@ func TestSettle(t *testing.T) {
 		recorded = nil
 		cause := apierrors.NewInternalError(errors.New("etcd"))
 		_, err := settle(context.Background(), ctrl.Result{}, &syncFailure{reason: "ApplyFailed", msg: "x", err: cause},
-			poll, recordFailure)
+			poll, recordOnly(recordFailure))
 		require.ErrorIs(t, err, cause)
 		assert.Equal(t, []string{"ApplyFailed: x"}, recorded)
 	})
@@ -161,7 +176,7 @@ func TestSettle(t *testing.T) {
 	t.Run("unclassified errors are returned and recorded as temporary", func(t *testing.T) {
 		recorded = nil
 		var got *syncFailure
-		_, err := settle(context.Background(), ctrl.Result{}, errConflict, poll, func(f *syncFailure) { got = f })
+		_, err := settle(context.Background(), ctrl.Result{}, errConflict, poll, recordOnly(func(f *syncFailure) { got = f }))
 		require.ErrorIs(t, err, errConflict)
 		require.NotNil(t, got, "a failure only in the logs leaves the previous Ready=True in place")
 		assert.Equal(t, octovaultv1alpha1.ReasonReconcileError, got.reason)
@@ -173,27 +188,30 @@ func TestSettle(t *testing.T) {
 		var got *syncFailure
 		dialErr := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connect: connection refused")}
 		_, err := settle(context.Background(), ctrl.Result{}, fmt.Errorf("get configmap: %w", dialErr), poll,
-			func(f *syncFailure) { got = f })
+			recordOnly(func(f *syncFailure) { got = f }))
 		require.Error(t, err)
 		require.NotNil(t, got)
 		assert.Equal(t, "kubernetes API request failed: network error", got.msg)
 	})
 
-	t.Run("silent retries and cancellation are not recorded", func(t *testing.T) {
+	t.Run("silent retries and cancellation are not recorded and discard the pass", func(t *testing.T) {
 		recorded = nil
-		_, err := settle(context.Background(), ctrl.Result{}, silentRetry{err: errConflict}, poll, recordFailure)
+		discarded := 0
+		o := passOutcome{record: recordFailure, discard: func() { discarded++ }}
+		_, err := settle(context.Background(), ctrl.Result{}, silentRetry{err: errConflict}, poll, o)
 		require.ErrorIs(t, err, errConflict)
-		_, err = settle(context.Background(), ctrl.Result{}, context.Canceled, poll, recordFailure)
+		_, err = settle(context.Background(), ctrl.Result{}, context.Canceled, poll, o)
 		require.ErrorIs(t, err, context.Canceled)
 		assert.Empty(t, recorded)
+		assert.Equal(t, 2, discarded)
 	})
 
-	t.Run("success passes through", func(t *testing.T) {
+	t.Run("success passes through and is recorded as an outcome", func(t *testing.T) {
 		recorded = nil
-		res, err := settle(context.Background(), ctrl.Result{RequeueAfter: poll}, nil, poll, recordFailure)
+		res, err := settle(context.Background(), ctrl.Result{RequeueAfter: poll}, nil, poll, recordOnly(recordFailure))
 		require.NoError(t, err)
 		assertRequeueAfter(t, poll, res.RequeueAfter)
-		assert.Empty(t, recorded)
+		assert.Equal(t, []string{"success"}, recorded)
 	})
 }
 
@@ -280,19 +298,20 @@ func TestSettle_JittersRequeue(t *testing.T) {
 	for range 50 {
 
 		res, err := settle(context.Background(), ctrl.Result{RequeueAfter: DefaultPollInterval}, nil,
-			DefaultPollInterval, func(*syncFailure) {})
+			DefaultPollInterval, recordOnly(func(*syncFailure) {}))
 		require.NoError(t, err)
 		assertRequeueAfter(t, DefaultPollInterval, res.RequeueAfter)
 		seen[res.RequeueAfter] = true
 
 		limited := reconcile.TerminalError(&syncFailure{reason: "RateLimited", msg: "m", retryAfter: time.Minute})
-		res, err = settle(context.Background(), ctrl.Result{}, limited, DefaultPollInterval, func(*syncFailure) {})
+		res, err = settle(context.Background(), ctrl.Result{}, limited, DefaultPollInterval,
+			recordOnly(func(*syncFailure) {}))
 		require.NoError(t, err)
 		assertRequeueAfter(t, time.Minute, res.RequeueAfter, "never earlier than the rate limit reset")
 	}
 
 	assert.Greater(t, len(seen), 1, "requeues must not all land on the same instant")
 
-	res, _ := settle(context.Background(), ctrl.Result{}, nil, DefaultPollInterval, func(*syncFailure) {})
+	res, _ := settle(context.Background(), ctrl.Result{}, nil, DefaultPollInterval, recordOnly(func(*syncFailure) {}))
 	assert.Zero(t, res.RequeueAfter, "no requeue stays no requeue")
 }

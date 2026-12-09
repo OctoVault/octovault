@@ -107,12 +107,6 @@ func (r *OctoRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		}
 	}()
 
-	// 수동 요청으로 시작된 reconcile 이면 처리했다고 남긴다(결과와 함께 기록된다).
-	if v := reconcileRequestOf(&orepo); v != "" {
-
-		orepo.Status.LastHandledReconcileAt = v
-	}
-
 	// 아직 결과가 없다. 첫 검증이 일시적으로 실패하면(phase 를 바꾸지 않는다) 이 값이 남는다.
 	if orepo.Status.Phase == "" {
 
@@ -121,9 +115,7 @@ func (r *OctoRepositoryReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	res, err := r.sync(ctx, &orepo)
 
-	return settle(ctx, res, err, r.recheckInterval(), func(f *syncFailure) {
-		orepo.Status = orepoStatus.failed(orepo.Status, orepo.Generation, f)
-	})
+	return settle(ctx, res, err, r.recheckInterval(), orepoStatus.pass(&orepo, &orepo.Status, before.Status))
 }
 
 // sync 자격증명을 검증하고 orepo.Status 를 고친다(기록은 Reconcile 이 한다). 실패는 에러로 알린다(settle).
