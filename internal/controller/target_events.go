@@ -2,12 +2,14 @@ package controller
 
 import (
 	"encoding/json"
+	"slices"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/structured-merge-diff/v4/fieldpath"
 )
 
 // 대상 리소스 watch 가 반응할 변경만 고른다.
@@ -74,11 +76,68 @@ func targetChanged(oldObj, newObj client.Object) bool {
 	// watch 는 메타데이터만 받으므로 값(data, binaryData)은 보이지 않는다. 값을 바꾼 쓰기는 managedFields 에 쓴 주체의
 	// 항목으로 남으므로, 컨트롤러가 아닌 주체가 값 필드에 쓴 기록이 바뀌었는지로 손으로 고친 값을 알아챈다. 다른 주체가
 	// 메타데이터만 고친 쓰기는 값 필드를 갖지 않아 여기에 걸리지 않는다.
-	return !equality.Semantic.DeepEqual(foreignValueWrites(oldObj), foreignValueWrites(newObj))
+	if !equality.Semantic.DeepEqual(foreignValueWrites(oldObj), foreignValueWrites(newObj)) {
+
+		return true
+	}
+
+	// 키를 지우기만 한 쓰기는 쓴 주체의 항목에 남지 않는다. API 서버는 지워진 필드를 모든 주체의 소유에서 빼고, 쓴 주체는
+	// 얻은 필드가 없어 항목이 생기지도, 시각이 바뀌지도 않는다. 그래서 컨트롤러가 소유한 값 필드가 줄었는지로 본다.
+	// 컨트롤러 자신이 키를 빼고 쓴 것(values.yaml 에서 키를 지움)도 줄지만, 그 쓰기는 ownWrites 가 먼저 거른다.
+	return ownValueFieldsShrank(oldObj, newObj)
 }
 
-// valueFields 대상의 값이 담기는 최상위 필드(managedFields 표기). Secret 의 stringData 는 저장되지 않고 data 로 남는다.
-var valueFields = []string{"f:data", "f:binaryData"}
+// valueFields 대상의 값이 담기는 최상위 필드. Secret 의 stringData 는 저장되지 않고 data 로 남는다.
+var valueFields = []string{"data", "binaryData"}
+
+// ownValueFieldsShrank 컨트롤러(FieldOwner)가 소유한 값 필드 가운데 oldObj 에 있고 newObj 에 없는 것이 있는지.
+//
+// Create 가 남긴 Update 항목과 Apply 항목을 합쳐 본다. upgradeManagedFields 가 Update 항목을 Apply 항목으로 옮겨도
+// 합은 줄지 않는다. 읽을 수 없는 항목이 있으면 줄었을 수 있는 것으로 본다(놓치는 것보다 한 번 더 reconcile 하는 편이 낫다).
+func ownValueFieldsShrank(oldObj, newObj client.Object) bool {
+
+	before, err := ownValueFields(oldObj)
+	if err != nil {
+
+		return true
+	}
+
+	after, err := ownValueFields(newObj)
+	if err != nil {
+
+		return true
+	}
+
+	return !before.Difference(after).Empty()
+}
+
+// ownValueFields 컨트롤러가 소유한 값 필드(data, binaryData 의 키).
+func ownValueFields(obj client.Object) (*fieldpath.Set, error) {
+
+	owned := fieldpath.NewSet()
+	for _, e := range obj.GetManagedFields() {
+		if e.Manager != FieldOwner || e.FieldsV1 == nil {
+
+			continue
+		}
+
+		s, err := fieldsOf(e)
+		if err != nil {
+
+			return nil, err
+		}
+
+		// 맵 자체(data)는 빼고 그 아래 키만 본다. 키를 모두 지워도 줄어든 키로 드러난다.
+		s.Iterate(func(p fieldpath.Path) {
+			if len(p) > 1 && p[0].FieldName != nil && slices.Contains(valueFields, *p[0].FieldName) {
+
+				owned.Insert(p)
+			}
+		})
+	}
+
+	return owned, nil
+}
 
 // foreignValueWrites 컨트롤러가 아닌 field manager 가 값 필드에 쓴 managedFields 항목.
 //
@@ -105,7 +164,7 @@ func foreignValueWrites(obj client.Object) []metav1.ManagedFieldsEntry {
 		}
 
 		for _, f := range valueFields {
-			if _, ok := top[f]; ok {
+			if _, ok := top["f:"+f]; ok {
 
 				out = append(out, e)
 

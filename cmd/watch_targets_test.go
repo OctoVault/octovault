@@ -177,6 +177,16 @@ func TestDeletedTargetsAreRestoredByWatch(t *testing.T) {
 	}, 20*time.Second, 100*time.Millisecond,
 		"a hand edit to managed data must be reverted without waiting for the poll interval")
 
+	// 키를 손으로 지워도 바로 되살린다. 지우기만 한 쓰기는 쓴 주체의 managedFields 항목에 남지 않고 컨트롤러의 항목에서
+	// 그 키가 빠지는 것으로만 드러난다.
+	require.NoError(t, direct.Get(ctx, cmKey, &cm))
+	delete(cm.Data, "a")
+	require.NoError(t, direct.Update(ctx, &cm))
+	require.Eventually(t, func() bool {
+		return direct.Get(ctx, cmKey, &cm) == nil && cm.Data["a"] == "b"
+	}, 20*time.Second, 100*time.Millisecond,
+		"a managed key removed by hand must be restored without waiting for the poll interval")
+
 	// Secret 에서 ConfigMap 으로 바꾸면 남은 Secret 이 지워진다. 직전 출력이 Secret 이므로 이 정리는
 	// 메타데이터 캐시가 아니라 API 로 직접 확인하는 경로를 탄다(라벨이 바뀐 Secret 도 찾기 위해).
 	secKey := client.ObjectKey{Name: "out-sec", Namespace: ns}

@@ -104,6 +104,88 @@ func TestTargetChanged(t *testing.T) {
 		"deletes (including dropping out of the label-scoped cache) always reconcile")
 }
 
+// 키를 지우기만 한 쓰기는 쓴 주체의 managedFields 항목에 남지 않고, 컨트롤러 항목에서 그 키가 빠지는 것으로만 드러난다
+// (API 서버는 지워진 필드를 모든 주체의 소유에서 빼고, 얻은 필드가 없는 주체의 항목은 만들지 않는다).
+func TestTargetChanged_RemovedValues(t *testing.T) {
+
+	at := metav1.NewTime(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	entry := func(op metav1.ManagedFieldsOperationType, fields string) metav1.ManagedFieldsEntry {
+		return metav1.ManagedFieldsEntry{
+			Manager: FieldOwner, Operation: op, APIVersion: "v1", Time: &at, FieldsType: "FieldsV1",
+			FieldsV1: metav1.NewFieldsV1(fields),
+		}
+	}
+	target := func(entries ...metav1.ManagedFieldsEntry) *metav1.PartialObjectMetadata {
+		return &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{ManagedFields: entries}}
+	}
+	const meta = `"f:metadata":{"f:labels":{".":{},"f:app.kubernetes.io/managed-by":{}}}`
+	apply := entry(metav1.ManagedFieldsOperationApply, `{"f:data":{"f:a":{},"f:b":{}},"f:binaryData":{"f:c":{}},`+meta+`}`)
+	created := entry(metav1.ManagedFieldsOperationUpdate, `{"f:data":{".":{},"f:a":{},"f:b":{}},`+meta+`}`)
+
+	tests := []struct {
+		name     string
+		oldObj   *metav1.PartialObjectMetadata
+		newObj   *metav1.PartialObjectMetadata
+		expected bool
+	}{
+		{
+			name:     "a key removed from the apply entry",
+			oldObj:   target(apply),
+			newObj:   target(entry(metav1.ManagedFieldsOperationApply, `{"f:data":{"f:b":{}},"f:binaryData":{"f:c":{}},`+meta+`}`)),
+			expected: true,
+		},
+		{
+			name:     "every key removed: data leaves the apply entry",
+			oldObj:   target(apply),
+			newObj:   target(entry(metav1.ManagedFieldsOperationApply, `{"f:binaryData":{"f:c":{}},`+meta+`}`)),
+			expected: true,
+		},
+		{
+			name:     "a binaryData key removed",
+			oldObj:   target(apply),
+			newObj:   target(entry(metav1.ManagedFieldsOperationApply, `{"f:data":{"f:a":{},"f:b":{}},`+meta+`}`)),
+			expected: true,
+		},
+		{
+			name:     "a key removed from the update entry that Create left",
+			oldObj:   target(created),
+			newObj:   target(entry(metav1.ManagedFieldsOperationUpdate, `{"f:data":{".":{},"f:a":{}},`+meta+`}`)),
+			expected: true,
+		},
+		{
+			name:     "the update entry moved to the apply entry (upgradeManagedFields)",
+			oldObj:   target(created),
+			newObj:   target(entry(metav1.ManagedFieldsOperationApply, `{"f:data":{".":{},"f:a":{},"f:b":{}},`+meta+`}`)),
+			expected: false,
+		},
+		{
+			name:     "the controller added a key",
+			oldObj:   target(created),
+			newObj:   target(entry(metav1.ManagedFieldsOperationApply, `{"f:data":{".":{},"f:a":{},"f:b":{},"f:d":{}},`+meta+`}`)),
+			expected: false,
+		},
+		{
+			name:     "only the controller's metadata fields changed",
+			oldObj:   target(apply),
+			newObj:   target(entry(metav1.ManagedFieldsOperationApply, `{"f:data":{"f:a":{},"f:b":{}},"f:binaryData":{"f:c":{}}}`)),
+			expected: false,
+		},
+		{
+			name:     "an unreadable entry",
+			oldObj:   target(apply),
+			newObj:   target(entry(metav1.ManagedFieldsOperationApply, `{"f:data":`)),
+			expected: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+
+			assert.Equal(t, tt.expected, targetChanged(tt.oldObj, tt.newObj))
+		})
+	}
+}
+
 // 대상 watch 에 거는 predicate 자체를 본다. Update 는 targetChanged 로 거르고 생성, 삭제, generic 은 항상 반응한다.
 // cmd 의 TestDeletedTargetsAreRestoredByWatch 가 실제 watch 로 거칠게 보는 경우(다른 주체가 붙인 라벨, 손으로 고친 값)를
 // 시간 창 없이 같은 모양의 old/new 객체로 본다.

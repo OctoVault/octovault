@@ -28,9 +28,9 @@ It also supports external secret sources referenced from your Git-backed `values
     - records status and emits Events.
 
 It keeps the target resource in sync on a timer (`spec.pollInterval`), and also reacts right away when the
-target `ConfigMap`/`Secret` is deleted, when anyone else writes its data (`data`, or `binaryData` on a
-`ConfigMap`; seen in the target's `managedFields`), when OctoVault's own labels/annotations on it are changed
-(including the ownership mark `octovault.it/owner-uid`, see [Permissions & security](#permissions--security)), or
+target `ConfigMap`/`Secret` is deleted, when anyone else writes its data, removing keys included (`data`, or
+`binaryData` on a `ConfigMap`; seen in the target's `managedFields`), when OctoVault's own labels/annotations on it
+are changed (including the ownership mark `octovault.it/owner-uid`, see [Permissions & security](#permissions--security)), or
 when `octovault.it/adopt: "true"` is added. Labels and annotations that others add are left alone and do not
 trigger a reconcile, so labels injected by mutating webhooks or policy engines don't cause a reconcile loop.
 Something that keeps rewriting the target's data will still trigger a reconcile
