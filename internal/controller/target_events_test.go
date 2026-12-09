@@ -122,6 +122,7 @@ func TestTargetChanged_RemovedValues(t *testing.T) {
 	apply := entry(metav1.ManagedFieldsOperationApply, `{"f:data":{"f:a":{},"f:b":{}},"f:binaryData":{"f:c":{}},`+meta+`}`)
 	created := entry(metav1.ManagedFieldsOperationUpdate, `{"f:data":{".":{},"f:a":{},"f:b":{}},`+meta+`}`)
 
+	applyOp, updateOp := metav1.ManagedFieldsOperationApply, metav1.ManagedFieldsOperationUpdate
 	tests := []struct {
 		name     string
 		oldObj   *metav1.PartialObjectMetadata
@@ -131,49 +132,49 @@ func TestTargetChanged_RemovedValues(t *testing.T) {
 		{
 			name:     "a key removed from the apply entry",
 			oldObj:   target(apply),
-			newObj:   target(entry(metav1.ManagedFieldsOperationApply, `{"f:data":{"f:b":{}},"f:binaryData":{"f:c":{}},`+meta+`}`)),
+			newObj:   target(entry(applyOp, `{"f:data":{"f:b":{}},"f:binaryData":{"f:c":{}},`+meta+`}`)),
 			expected: true,
 		},
 		{
 			name:     "every key removed: data leaves the apply entry",
 			oldObj:   target(apply),
-			newObj:   target(entry(metav1.ManagedFieldsOperationApply, `{"f:binaryData":{"f:c":{}},`+meta+`}`)),
+			newObj:   target(entry(applyOp, `{"f:binaryData":{"f:c":{}},`+meta+`}`)),
 			expected: true,
 		},
 		{
 			name:     "a binaryData key removed",
 			oldObj:   target(apply),
-			newObj:   target(entry(metav1.ManagedFieldsOperationApply, `{"f:data":{"f:a":{},"f:b":{}},`+meta+`}`)),
+			newObj:   target(entry(applyOp, `{"f:data":{"f:a":{},"f:b":{}},`+meta+`}`)),
 			expected: true,
 		},
 		{
 			name:     "a key removed from the update entry that Create left",
 			oldObj:   target(created),
-			newObj:   target(entry(metav1.ManagedFieldsOperationUpdate, `{"f:data":{".":{},"f:a":{}},`+meta+`}`)),
+			newObj:   target(entry(updateOp, `{"f:data":{".":{},"f:a":{}},`+meta+`}`)),
 			expected: true,
 		},
 		{
 			name:     "the update entry moved to the apply entry (upgradeManagedFields)",
 			oldObj:   target(created),
-			newObj:   target(entry(metav1.ManagedFieldsOperationApply, `{"f:data":{".":{},"f:a":{},"f:b":{}},`+meta+`}`)),
+			newObj:   target(entry(applyOp, `{"f:data":{".":{},"f:a":{},"f:b":{}},`+meta+`}`)),
 			expected: false,
 		},
 		{
 			name:     "the controller added a key",
 			oldObj:   target(created),
-			newObj:   target(entry(metav1.ManagedFieldsOperationApply, `{"f:data":{".":{},"f:a":{},"f:b":{},"f:d":{}},`+meta+`}`)),
+			newObj:   target(entry(applyOp, `{"f:data":{".":{},"f:a":{},"f:b":{},"f:d":{}},`+meta+`}`)),
 			expected: false,
 		},
 		{
 			name:     "only the controller's metadata fields changed",
 			oldObj:   target(apply),
-			newObj:   target(entry(metav1.ManagedFieldsOperationApply, `{"f:data":{"f:a":{},"f:b":{}},"f:binaryData":{"f:c":{}}}`)),
+			newObj:   target(entry(applyOp, `{"f:data":{"f:a":{},"f:b":{}},"f:binaryData":{"f:c":{}}}`)),
 			expected: false,
 		},
 		{
 			name:     "an unreadable entry",
 			oldObj:   target(apply),
-			newObj:   target(entry(metav1.ManagedFieldsOperationApply, `{"f:data":`)),
+			newObj:   target(entry(applyOp, `{"f:data":`)),
 			expected: true,
 		},
 	}

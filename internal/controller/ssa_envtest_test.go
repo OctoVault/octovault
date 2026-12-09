@@ -248,14 +248,16 @@ var _ = Describe("target Server-Side Apply", func() {
 
 	// watch 는 메타데이터만 받는다. 키를 지우기만 한 쓰기는 쓴 주체의 managedFields 항목을 만들지 않고 컨트롤러의 항목에서
 	// 그 키를 뺀다. 그래도 대상 watch 필터가 반응해야 poll 주기를 기다리지 않고 되돌린다.
-	DescribeTable("sees a managed data key removed by hand", func(owned metav1.ManagedFieldsOperationType, remove func(map[string]string)) {
+	DescribeTable("sees a managed data key removed by hand", func(owned metav1.ManagedFieldsOperationType,
+		remove func(map[string]string)) {
 		// 만든 직후에는 Create 가 남긴 Update 항목이, 선언이 한 번 바뀐 뒤에는 Apply 항목이 값을 소유한다.
 		if owned == metav1.ManagedFieldsOperationApply {
 
 			setValues("rev0", "metadata:\n  type: ConfigMap\nspec:\n  data:\n    - key: a\n      value: \"1\"\n")
 			reconcileOK()
 		}
-		setValues("rev1", "metadata:\n  type: ConfigMap\nspec:\n  data:\n    - key: a\n      value: \"1\"\n    - key: b\n      value: \"2\"\n")
+		setValues("rev1", "metadata:\n  type: ConfigMap\nspec:\n  data:\n    - key: a\n      value: \"1\"\n"+
+			"    - key: b\n      value: \"2\"\n")
 		reconcileOK()
 
 		before := getConfigMap()
